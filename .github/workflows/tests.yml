@@ -1,7 +1,8 @@
 name: Tests
 
 # On every push and pull request:
-#   1. WordPress.org's Plugin Check on the directory build (must pass with no errors).
+#   1. WordPress's Plugin Check coding-standards tool (must pass with no errors), run on a
+#      build without the self-updater, which Plugin Check would otherwise flag.
 #   2. The end-to-end suite (tests/run.sh) on every supported PHP version, with real
 #      WordPress, MySQL and the page builders / plugins from WordPress.org.
 
@@ -23,7 +24,7 @@ jobs:
         with:
           php-version: '8.3'
           tools: wp-cli
-      - name: Build the WordPress.org version
+      - name: Build (without the updater) for Plugin Check
         run: |
           bin/build.sh
           mkdir -p build && unzip -q dist/livepull-wordpress-org.zip -d build

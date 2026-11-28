@@ -1,14 +1,11 @@
 name: Release
 
-# When the version in livepull.php changes on main:
-#   1. Build livepull.zip (GitHub download, updates itself from GitHub releases) and
-#      livepull-wordpress-org.zip (WordPress.org version), and publish a GitHub Release.
-#   2. If WordPress.org SVN credentials are set (repository secrets SVN_USERNAME and
-#      SVN_PASSWORD), also publish the new version to the WordPress.org plugin directory.
+# When the version in livepull.php changes on main: build livepull.zip (updates itself from
+# these GitHub releases), sign it and publish a GitHub Release.
 #
 # Every download is signed with the repository secret LIVEPULL_SIGNING_KEY. Without it the
-# job stops at "Sign" and nothing is published (not even to WordPress.org), on purpose:
-# installed copies refuse unsigned updates. See SECURITY.md.
+# job stops at "Sign" and nothing is published, on purpose: installed copies refuse
+# unsigned updates. See SECURITY.md.
 
 on:
   push:
@@ -53,7 +50,11 @@ jobs:
 
       - name: Build
         if: steps.exists.outputs.skip != 'true' || github.event_name == 'workflow_dispatch'
-        run: bin/build.sh
+        run: |
+          bin/build.sh
+          # The build also makes a copy without the updater, used only for Plugin Check in the
+          # Tests workflow. It isn't published.
+          rm -f dist/livepull-wordpress-org.zip*
 
       # Every download is signed so the plugin's updater can tell it really came from here.
       # Needs the repository secret LIVEPULL_SIGNING_KEY (Settings → Secrets → Actions).
@@ -76,9 +77,8 @@ jobs:
             --title "LivePull ${{ steps.v.outputs.version }}" \
             --notes-file notes.txt
 
-      # Runs for new versions, and when started by hand (Actions → Release → Run workflow),
-      # e.g. to publish the current version right after WordPress.org approves the plugin.
-      # Started by hand for a version that's already released: refresh its downloads and notes.
+      # Started by hand (Actions → Release → Run workflow) for a version that's already
+      # released: refresh its downloads and notes.
       - name: Refresh existing GitHub release
         if: steps.exists.outputs.skip == 'true' && github.event_name == 'workflow_dispatch'
         env:
@@ -88,25 +88,3 @@ jobs:
           { cat .github/release-header.md; echo; cat changes.txt; } > notes.txt
           gh release upload "v${{ steps.v.outputs.version }}" dist/*.zip dist/*.sha256 dist/*.sig --clobber
           gh release edit "v${{ steps.v.outputs.version }}" --notes-file notes.txt
-
-      - name: Check for WordPress.org credentials
-        id: svn
-        if: steps.exists.outputs.skip != 'true' || github.event_name == 'workflow_dispatch'
-        env:
-          SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
-        run: '[ -n "$SVN_USERNAME" ] && echo "ok=true" >> "$GITHUB_OUTPUT" || echo "No SVN credentials yet: skipping WordPress.org."'
-
-      - name: Unpack the WordPress.org build
-        if: steps.svn.outputs.ok == 'true'
-        run: mkdir -p build && unzip -q dist/livepull-wordpress-org.zip -d build
-
-      - name: Publish to WordPress.org
-        if: steps.svn.outputs.ok == 'true'
-        uses: 10up/action-wordpress-plugin-deploy@stable
-        env:
-          SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
-          SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
-          SLUG: livepull
-          VERSION: ${{ steps.v.outputs.version }}
-          BUILD_DIR: build/livepull
-          ASSETS_DIR: .wordpress-org

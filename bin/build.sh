@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build the two LivePull downloads into dist/:
+# Build LivePull into dist/:
 #
-#   livepull.zip                  GitHub download: updates itself from GitHub releases.
-#   livepull-wordpress-org.zip    WordPress.org version: no self-updater (WordPress.org
-#                                 handles updates), no "Update URI" header, no dev files.
+#   livepull.zip                  The download: updates itself from GitHub releases.
+#   livepull-wordpress-org.zip    Same plugin without the self-updater or "Update URI" header.
+#                                 Only used for Plugin Check in CI; never published.
 #   wp-sync.zip                   Placeholder for sites on the old WP Sync name.
 #
 # Usage: bin/build.sh
