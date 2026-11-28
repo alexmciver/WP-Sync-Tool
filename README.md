@@ -1,20 +1,22 @@
 <p align="center"><img src="docs/logo.png" alt="LivePull" width="380"></p>
 
-**Pull your client's content changes from a live WordPress site into your local copy — without overwriting your own work.**
-
-Changed in both places? It's flagged as a conflict, never overwritten. And it only ever reads from live: your client's content and settings there are never changed.
+**Pull your client's content changes from a live WordPress site into your local or staging copy, without overwriting your own work.**
 
 You're building or fixing something on a local or staging copy. Meanwhile the client keeps adding posts, pages, products and images on the live site. Normally you either work on stale content or copy the whole database down again and lose your changes. LivePull gives you a third option: bring across just what changed on live, and leave anything you've changed locally alone.
 
-- **Pull changes** – new and edited posts, pages, custom post types, media, categories/tags, custom fields, menus and key site settings. Optionally templates, forms, comments and ACF options pages.
-- **You choose what comes across** – *Check for changes* lists every change with a tick box; unticked items are held back for later.
-- **Never overwrites your work** – if something changed on live *and* locally, it's left alone and flagged as a conflict. Compare both versions side by side, then decide.
-- **History and scheduled pulls** – see what every pull brought across, and pull automatically with an email summary.
-- **Fix it** – if the connection fails, a step-by-step check says what's wrong and how to fix it.
-- **Copy everything from live** – a full database + uploads copy when you want to start fresh, with URLs rewritten safely.
-- **Undo** – a backup is taken before every pull and copy; restore from the dashboard.
-- **Works from WordPress or the terminal** – *Tools → LivePull*, or `wp livepull` (WP-CLI).
-- **Never changes your live content or settings** – on live, LivePull only keeps its own small change log and ID tags.
+Changed in both places? It's flagged as a conflict, never overwritten. And it only ever reads from live: your client's content and settings there are never changed.
+
+> **Status: beta.** LivePull is used on real client sites and every release is tested end to end, but it's still young. Bug reports and feedback are very welcome via [Issues](https://github.com/alexmciver/WP-Sync-Tool/issues). It's distributed here on GitHub only, not in the WordPress.org plugin directory (see [Why not WordPress.org?](#why-not-wordpressorg)).
+
+- **Pull changes**: new and edited posts, pages, custom post types, media, categories/tags, custom fields, menus and key site settings. Optionally templates, forms, comments and ACF options pages.
+- **You choose what comes across**: *Check for changes* lists every change with a tick box; unticked items are held back for later.
+- **Never overwrites your work**: if something changed on live *and* locally, it's left alone and flagged as a conflict. Compare both versions side by side, then decide.
+- **History and scheduled pulls**: see what every pull brought across, and pull automatically with an email summary.
+- **Fix it**: if the connection fails, a step-by-step check says what's wrong and how to fix it.
+- **Copy everything from live**: a full database + uploads copy when you want to start fresh, with URLs rewritten safely.
+- **Undo**: a backup is taken before every pull and copy; restore from the dashboard.
+- **Works from WordPress or the terminal**: *Tools → LivePull*, or `wp livepull` (WP-CLI).
+- **Never changes your live content or settings**: on live, LivePull only keeps its own small change log and ID tags.
 
 > LivePull is tested end to end on every change (see [Tested with](#tested-with)), but every site is different. It backs up your local site before every pull, and it's worth trying it on a copy first. See [Limitations](#limitations).
 
@@ -31,11 +33,10 @@ You're building or fixing something on a local or staging copy. Meanwhile the cl
 
 ## Install
 
-**From WordPress.org** (once it's listed): *Plugins → Add New*, search for **LivePull**, **Install** and **Activate**, on both sites.
+1. Download **`livepull.zip`** from the [latest release](https://github.com/alexmciver/WP-Sync-Tool/releases/latest). Use this file, not GitHub's "Source code" zip.
+2. On **both** sites go to *Plugins → Add New → Upload Plugin*, choose the zip and click **Activate**.
 
-**From GitHub:** download **`livepull.zip`** from the [latest release](https://github.com/alexmciver/WP-Sync-Tool/releases/latest) (use this file, not GitHub's "Source code" zip). On **both** sites go to *Plugins → Add New → Upload Plugin*, choose the zip and click **Activate**. The GitHub download announces its own updates (*Tools → LivePull → Check for updates*, or the Plugins screen).
-
-Update both sites so they stay on the same version.
+LivePull then tells you about new versions itself, on the Plugins screen and under *Tools → LivePull → Check for updates*, and installs them like any other plugin. Every update is checked against a signature before it's installed (see [Security](#security)). Keep both sites on the same version.
 
 ## Set up (2 minutes)
 
@@ -45,7 +46,7 @@ Update both sites so they stay on the same version.
 The status line now shows how many changes are waiting on live.
 
 **Starting point matters.** LivePull records changes on live from the moment it's installed there. The easiest setup is:
-- Install on live first, then make your local copy (Local, WP Migrate, All-in-One, …) – or use **Copy everything from live** (below). LivePull detects that the database is a fresh copy and pulls only what changes after that.
+- Install on live first, then make your local copy (Local, WP Migrate, All-in-One, …), or use **Copy everything from live** (below). LivePull detects that the database is a fresh copy and pulls only what changes after that.
 - Already had a local copy before installing? Do your first pull with **More options → Compare all content with live** (or catch up from the date you made the copy).
 
 ## Everyday use
@@ -76,14 +77,27 @@ The status line at the top says where things stand, e.g. *Connected to client.co
 
 Optional, switched on under **Settings → What to pull** (or `wp livepull groups --on=…`):
 
-- **Page-builder templates** – Divi Library and Theme Builder, Elementor, Beaver Builder and Bricks templates. Elementor's site kit is never pulled.
-- **Forms** – Contact Form 7 and WPForms forms (not entries), including who they email, so test submissions from your copy reach those addresses. Form shortcodes and blocks point at the local form.
-- **Comments and reviews** – approved and awaiting approval, with replies kept together. Commenters' names and emails come across; spam, IP addresses and anti-spam data never do, and live only sends comments to sites that pull them.
-- **ACF options pages** – these sometimes hold API keys or tracking scripts, so they're off until you switch them on.
+- **Page-builder templates**: Divi Library and Theme Builder, Elementor, Beaver Builder and Bricks templates. Elementor's site kit is never pulled.
+- **Forms**: Contact Form 7 and WPForms forms (not entries), including who they email, so test submissions from your copy reach those addresses. Form shortcodes and blocks point at the local form.
+- **Comments and reviews**: approved and awaiting approval, with replies kept together. Commenters' names and emails come across; spam, IP addresses and anti-spam data never do, and live only sends comments to sites that pull them.
+- **ACF options pages**: these sometimes hold tracking scripts or settings you don't want on a test site, so they're off until you switch them on. Anything that looks like a credential is never pulled (see below).
 
-IDs that point at other content are re-pointed to the matching local items – featured images, galleries, ACF image/relationship/taxonomy fields, Gutenberg blocks, `[gallery]`, Divi galleries, WooCommerce galleries/upsells, Elementor data, menu items, homepage setting. Live URLs are rewritten to your local URL.
+IDs that point at other content are re-pointed to the matching local items: featured images, galleries, ACF image/relationship/taxonomy fields, Gutenberg blocks, `[gallery]`, Divi galleries, WooCommerce galleries/upsells, Elementor data, menu items, homepage setting. Live URLs are rewritten to your local URL.
 
 If a live item isn't linked to anything locally yet, LivePull looks for the same thing (same post type + slug, same media file, same category slug) and links them instead of creating a duplicate.
+
+### Scripts and embed codes
+
+Pulled content follows WordPress's own rule for the person running the pull (the `unfiltered_html` permission):
+
+- **Administrators** get content exactly as it is on live, including scripts, embed codes and Custom HTML blocks, just as if they had pasted it in themselves.
+- **Anyone else** gets everything (content, titles, custom fields, page-builder data and settings) through WordPress's HTML filter, so scripts and similar code are removed. The pull report lists which items were affected.
+
+Scheduled pulls run as the administrator who set them up. In the terminal, add `--user=<admin>`.
+
+### Never pulled
+
+Settings that look like credentials (API keys, including WordPress's AI connector keys, secrets, tokens, passwords and licence keys) are never pulled or shown in *Compare*, whatever the configuration says. Nor are users, sessions or orders in a normal pull.
 
 ## Copy everything from live
 
@@ -126,14 +140,14 @@ wp livepull key                        # (on live) show the connection code
 ## Security
 
 - The key only allows **reading** from live. It's compared in constant time and must be 32+ characters. Treat the connection code like a password.
-- Use `https://` for the live site; LivePull warns if the key would travel over plain HTTP to a public host.
+- Use `https://` for the live site. LivePull warns if the key would travel over plain HTTP to a public host, and if an https live site redirects to plain http it stops rather than send the key unencrypted.
 - *Copy everything* is opt-in and can be time-limited; logged-in sessions are never copied.
-- Backups are kept in a protected LivePull folder in uploads: an unguessable folder name, deny rules for Apache, LiteSpeed and IIS, and backup files that stop if requested over the web (so they can't be downloaded on nginx either). They hold the tables as data and are restored with prepared queries only.
-- Files from live are only written inside uploads and never as executable or server-config files (`.php`, `.phar`, `.htaccess`, `.user.ini`…). Media is only downloaded from the live site or public addresses – never private, internal or cloud-metadata addresses.
-- Updates are only installed from this GitHub repository over HTTPS, and only if the download matches its published checksum **and** carries a valid signature from the release workflow (Ed25519; the private key is a repository secret, the public key is in the plugin).
+- Backups are compressed data files (never PHP) in a protected LivePull folder in uploads, with an unguessable folder name, unguessable file names and deny rules for Apache, LiteSpeed and IIS. On nginx, which ignores those rules, the random names are what protect them, so consider `LIVEPULL_BACKUP_DIR` to keep backups outside the web root. Every write is checked, so a full disk stops a pull rather than leaving an incomplete backup. Restores use prepared queries only.
+- Files from live are only written inside uploads and never as executable or server-config files (`.php`, `.phar`, `.htaccess`, `.user.ini`…). Media is only downloaded from the live site or public addresses, never private, internal or cloud-metadata addresses.
+- Updates are only installed from this repository's releases over HTTPS, and only if the download matches its published checksum **and** carries a valid signature from the release workflow (Ed25519; the private key is a repository secret, the public key is in the plugin). Set `LIVEPULL_DISABLE_UPDATER` to turn update checks off.
 - Deleting the plugin removes its settings, log, ID tags and backups.
 
-Found a vulnerability? Please report it privately – see [SECURITY.md](SECURITY.md).
+Found a vulnerability? Please report it privately: see [SECURITY.md](SECURITY.md).
 
 ## Configuration
 
@@ -187,7 +201,7 @@ Every release is checked by an end-to-end test suite that builds a real live sit
 
 \* Divi is a paid theme, so it isn't in the repo. Without it the suite checks Divi's saved content arrives intact; add `LIVEPULL_TEST_THEME=/path/to/Divi.zip` to also check pages display, Theme Builder and Theme Options. Divi 5 pages are checked for content only. Bricks, Oxygen, WPBakery and Brizy data is handled the same way but not yet covered by tests.
 
-The suite runs automatically on GitHub on every change, on PHP 7.4, 8.0, 8.1, 8.2, 8.3 and 8.4, together with WordPress.org's Plugin Check.
+The suite runs automatically on GitHub on every change, on PHP 7.4, 8.0, 8.1, 8.2, 8.3 and 8.4, together with WordPress's [Plugin Check](https://wordpress.org/plugins/plugin-check/) coding-standards tool.
 
 **Big sites.** `tests/perf.sh` builds a live site with 10,000 posts, 1,500 images and 300 categories. Latest results:
 
@@ -207,20 +221,24 @@ tests/perf.sh                        # big-site test
 
 ## Limitations
 
-- **One direction.** LivePull pulls live → local. Pushing local changes up to live isn't supported (yet) – deploy those your usual way.
-- Not supported yet: **multisite**, **WPML** (Polylang content works as normal posts/terms), **Gravity Forms** forms and other data kept in plugin-specific tables during normal pulls – use *Copy everything* for those.
+- **One direction.** LivePull pulls live → local. Pushing local changes up to live isn't supported (yet), so deploy those your usual way.
+- Not supported yet: **multisite**, **WPML** (Polylang content works as normal posts/terms), **Gravity Forms** forms and other data kept in plugin-specific tables during normal pulls. Use *Copy everything* for those.
 - Conflicts are per item (a whole post or term), not per field.
 - Must-use-plugin installs work but can't update themselves.
+
+## Why not WordPress.org?
+
+LivePull went through the WordPress.org plugin review. Their rules don't allow a plugin to save scripts into a site, even when an administrator runs it, and keeping a client's content exactly as it is on live (tracking snippets, embeds, Custom HTML) is the point of LivePull. Rather than ship a version that quietly changes content, it's distributed here, with signed updates. The review did lead to several security improvements, all of which are in this version.
 
 ## FAQ / troubleshooting
 
 **Something's not working.** *Settings → Report a problem* gathers your set-up and recent pulls (never keys) and opens a GitHub issue with them filled in. For connection trouble, press **Fix it** (or `wp livepull doctor`) first.
 
-**"You're up to date" but I changed something on live.** On live, *Tools → LivePull → Key, full copies and recent changes → Recent changes recorded on this site*. If your edit isn't listed, it's a kind of change normal pulls don't track (see the table above) – use *Copy everything*. If it is listed, check both sites run the same LivePull version.
+**"You're up to date" but I changed something on live.** On live, *Tools → LivePull → Key, full copies and recent changes → Recent changes recorded on this site*. If your edit isn't listed, it's a kind of change normal pulls don't track (see the table above), so use *Copy everything*. If it is listed, check both sites run the same LivePull version.
 
 **"Invalid sync key".** Copy the connection code from live again.
 
-**"The live site returned a web page instead of data".** A page cache or firewall on live is answering instead of WordPress. Exclude `/wp-json/` and URLs containing `rest_route=` from caching (host cache, cache plugin, Cloudflare rules). Quick check: open `https://your-live-site/wp-json/livepull/v1/status` – you should see `"Invalid sync key."`, which means LivePull is running and protected.
+**"The live site returned a web page instead of data".** A page cache or firewall on live is answering instead of WordPress. Exclude `/wp-json/` and URLs containing `rest_route=` from caching (host cache, cache plugin, Cloudflare rules). Quick check: open `https://your-live-site/wp-json/livepull/v1/status`: you should see `"Invalid sync key."`, which means LivePull is running and protected.
 
 **"Another pull is already running".** If nothing is running (the tab was closed mid-pull), click **Unlock and pull again**. It also unlocks itself after 15 minutes.
 
@@ -228,8 +246,8 @@ tests/perf.sh                        # big-site test
 
 ## Contributing
 
-Bug reports and pull requests are welcome – see [CONTRIBUTING.md](CONTRIBUTING.md). Please include your WordPress, PHP and LivePull versions, and what you expected vs what happened.
+Bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Please include your WordPress, PHP and LivePull versions, and what you expected vs what happened.
 
 ## Licence
 
-GPL-2.0-or-later – see [LICENSE](LICENSE). Made by [Alex McIver / Alex M Web Design](https://alexmwebdesign.co.uk). LivePull is provided as-is, without warranty; always keep backups.
+GPL-2.0-or-later, see [LICENSE](LICENSE). Made by [Alex McIver / Alex M Web Design](https://alexmwebdesign.co.uk). LivePull is provided as is, without warranty. Always keep backups.

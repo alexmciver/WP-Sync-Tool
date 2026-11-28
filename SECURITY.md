@@ -34,4 +34,4 @@ The private key is the repository secret `LIVEPULL_SIGNING_KEY`. If it is missin
 
 **Rotating the key.** Installed copies trust only the public key they shipped with. To change keys, release one version signed with the old key that contains the new public key, then switch the secret. If the old private key is lost, sites can't auto-update and need the new version uploaded by hand. Keep a copy of the key somewhere safe.
 
-The WordPress.org version has no self-updater; WordPress.org delivers its updates.
+LivePull is distributed through this repository's releases only. Updates are installed only after both the checksum and the Ed25519 signature check pass.
