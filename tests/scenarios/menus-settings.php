@@ -57,6 +57,26 @@ if ( 'verify_change' === $phase ) {
 	$titles = wp_list_pluck( (array) $items, 'title' );
 	t_ok( in_array( 'What we do', $titles, true ), 'menu item rename on live came through' );
 	t_ok( ! in_array( 'Menu category', $titles, true ), 'menu item removal on live came through' );
+
+	// Names people can read, in conflicts, lists and reports.
+	$contact = 0;
+	foreach ( (array) $items as $it ) {
+		if ( 'Contact form' === $it->title ) {
+			$contact = (int) $it->ID;
+		}
+	}
+	$i1 = t_local( $s['i1'] );
+	t_eq( LivePull_Importer::display_label( 'post:' . $s['i1'], $i1, 'x' ), 'Menu link "What we do" in the "Test main menu" menu', 'menu links are named by their text and menu' );
+	t_eq( LivePull_Importer::display_label( 'term:' . $s['menu'], t_local( $s['menu'], 'term' ), 'x' ), 'Menu "Test main menu"', 'menus are called menus' );
+	t_eq( LivePull_Importer::display_label( 'post:' . $s['svc'], t_local( $s['svc'] ), 'x' ), 'Page "Menu services"', 'pages are called pages, without ID numbers' );
+
+	// "Use live menu": the menu and its link in one go, with one backup.
+	wp_update_post( array( 'ID' => $i1, 'post_title' => 'Changed here' ) );
+	$before = wp_list_pluck( LivePull_Backup::all(), 'file' );
+	$r      = LivePull_Puller::take_many( array( 'term:' . $s['menu'], 'post:' . $s['i1'] ) );
+	t_ok( ! is_wp_error( $r ) && 'What we do' === get_post_field( 'post_title', $i1 ), 'using live\'s menu brings back live\'s links' );
+	t_eq( count( array_diff( wp_list_pluck( LivePull_Backup::all(), 'file' ), $before ) ), 1, 'one backup for the whole menu' );
+	unset( $contact );
 }
 
 if ( 'verify_full' === $phase ) {

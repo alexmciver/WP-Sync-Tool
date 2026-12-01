@@ -579,7 +579,10 @@
 		var keep = e.target.closest( '.livepull-keep' );
 		if ( ! take && ! keep ) { return; }
 		var row = e.target.closest( 'tr' );
-		if ( take && ! window.confirm( __( 'Replace your local version of this item with the live version? (A backup is made first.)', 'livepull' ) ) ) { return; }
+		var isMenu = ( row.getAttribute( 'data-key' ) || '' ).indexOf( ',' ) !== -1;
+		if ( take && ! window.confirm( isMenu
+			? __( 'Replace this menu and its links here with live\'s version? (A backup is made first.)', 'livepull' )
+			: __( 'Replace your local version of this item with the live version? (A backup is made first.)', 'livepull' ) ) ) { return; }
 		$$( 'button', row ).forEach( function ( b ) { b.disabled = true; } );
 		var cell = $( '.livepull-row-actions', row );
 		post( 'livepull_resolve', { key: row.getAttribute( 'data-key' ), mode: take ? 'take' : 'keep' } ).then( function ( d ) {

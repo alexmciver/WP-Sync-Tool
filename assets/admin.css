@@ -74,6 +74,9 @@
 .livepull-table { margin-top: 8px; }
 .livepull-row-actions { white-space: nowrap; text-align: right; }
 .livepull-table tr.is-resolved td { opacity: .6; }
+.livepull-menu-links { margin-top: 4px; color: #50575e; }
+.livepull-menu-links summary { cursor: pointer; }
+.livepull-menu-links ul { margin: 4px 0 0 18px; list-style: disc; }
 .livepull-empty { color: #646970; }
 .livepull-copy { display: flex; gap: 6px; align-items: center; max-width: 100%; }
 .livepull-copy input { flex: 1; min-width: 0; }

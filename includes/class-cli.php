@@ -346,8 +346,8 @@ class LivePull_CLI {
 			$term   = 0 === strpos( $key, 'term:' );
 			$ref    = $c['local_id'] ? $c['local_id'] : substr( $key, strpos( $key, ':' ) + 1 );
 			$rows[] = array(
-				'item'              => $c['label'],
-				'reason'            => $c['reason'],
+				'item'              => LivePull_Importer::display_label( $key, $c['local_id'], $c['label'] ),
+				'reason'            => str_replace( 'AND changed locally', 'and on this site', $c['reason'] ),
 				'take live version' => 'wp livepull take ' . $ref . ( $term ? ' --term' : '' ),
 				'keep yours'        => 'wp livepull keep ' . $ref . ( $term ? ' --term' : '' ),
 			);

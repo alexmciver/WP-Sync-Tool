@@ -1124,7 +1124,7 @@ final class LivePull_Full {
 					'key'      => $key,
 					'label'    => $d['label'],
 					'local_id' => $id,
-					'reason'   => empty( $i['deleted'] ) ? 'changed on live AND changed locally (your version was kept by Copy everything)' : 'changed on live, but you deleted it locally',
+					'reason'   => empty( $i['deleted'] ) ? 'changed on live and on this site (Copy everything kept yours)' : 'changed on live, but you deleted it locally',
 				);
 			}
 		}

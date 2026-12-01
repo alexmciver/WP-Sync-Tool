@@ -657,18 +657,38 @@ final class LivePull_Puller {
 
 	/** Overwrite one local item with live's version. @return array|WP_Error report */
 	public static function take( $key ) {
-		list( $kind, $sid ) = array_pad( explode( ':', (string) $key, 2 ), 2, '' );
-		if ( ! in_array( $kind, array( 'post', 'term', 'option', 'comment' ), true ) || ! preg_match( '/^[a-f0-9]{32}$/', $sid ) ) {
+		return self::take_many( array( $key ) );
+	}
+
+	/**
+	 * Use live's version of several items at once (a menu and its links), with one backup.
+	 *
+	 * @param string[] $keys
+	 */
+	public static function take_many( array $keys ) {
+		$keys = array_values( array_unique( array_map( 'strval', $keys ) ) );
+		if ( ! $keys ) {
 			return new WP_Error( 'livepull_bad_key', 'Unknown item.' );
+		}
+		foreach ( $keys as $key ) {
+			list( $kind, $sid ) = array_pad( explode( ':', $key, 2 ), 2, '' );
+			if ( ! in_array( $kind, array( 'post', 'term', 'option', 'comment' ), true ) || ! preg_match( '/^[a-f0-9]{32}$/', $sid ) ) {
+				return new WP_Error( 'livepull_bad_key', 'Unknown item.' );
+			}
 		}
 		$notices = array();
 		$remote  = self::connect( $notices, true );
 		if ( is_wp_error( $remote ) ) {
 			return $remote;
 		}
-		$obj = self::client()->get( 'object', array( 'type' => $kind, 'id' => $sid ) );
-		if ( is_wp_error( $obj ) ) {
-			return new WP_Error( 'livepull_gone', 'Could not fetch it from live (' . $obj->get_error_message() . '). If it was deleted on live, delete it here too, then choose "Keep mine" to dismiss.' );
+		$objs = array();
+		foreach ( $keys as $key ) {
+			list( $kind, $sid ) = explode( ':', $key, 2 );
+			$obj = self::client()->get( 'object', array( 'type' => $kind, 'id' => $sid ) );
+			if ( is_wp_error( $obj ) ) {
+				return new WP_Error( 'livepull_gone', 'Could not fetch it from live (' . $obj->get_error_message() . '). If it was deleted on live, delete it here too, then choose "Keep mine" to dismiss.' );
+			}
+			$objs[] = $obj;
 		}
 		$lock = self::lock_acquire( 'take' );
 		if ( '' === $lock ) {
@@ -680,10 +700,12 @@ final class LivePull_Puller {
 			return $file;
 		}
 		LivePull_Importer::reset_cache();
-		$importer = new LivePull_Importer( self::client(), $remote, array( 'force' => array( $key ) ) );
-		$report   = $importer->run( array( $obj ) );
+		$importer = new LivePull_Importer( self::client(), $remote, array( 'force' => $keys ) );
+		$report   = $importer->run( $objs );
 		self::lock_release( $lock );
-		self::forget_conflict( $key );
+		foreach ( $keys as $key ) {
+			self::forget_conflict( $key );
+		}
 		self::store_conflicts( $report );
 		self::after_pull( $report );
 		return $report;

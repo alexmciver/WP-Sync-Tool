@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.3.6
+Stable tag: 1.3.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -92,6 +92,10 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 
 == Changelog ==
 
+= 1.3.7 =
+* Clearer names everywhere: "Page "About"", "Menu link "Services" in the "Header" menu", "Category "News"", with no internal ID numbers.
+* Conflicts group a menu and its links into one row, with "Use live menu" or "Keep mine" for the whole menu (one backup).
+
 = 1.3.6 =
 * Copy everything keeps your local work: pages, posts, media, menus, categories and comments changed on this site since the last pull are put back after the copy. Items live also changed keep your version and are listed under Conflicts. Untick "Keep my changes on this site" (or use --discard-local) for an exact copy.
 
@@ -164,6 +168,9 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 * First release.
 
 == Upgrade Notice ==
+
+= 1.3.7 =
+Easier-to-read conflicts and lists. Update both sites.
 
 = 1.3.6 =
 Copy everything no longer overwrites your local changes. Update both sites.

@@ -2,6 +2,11 @@
 
 All notable changes to LivePull. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.3.7
+- **Plain names.** Items are named the way people know them, in conflicts, the pick list, reports and history: `Page "About"`, `Category "News"`, `Media "logo"`, `Menu "Header"`, and menu links by their text and menu (`Menu link "Services" in the "Header" menu`) instead of `nav_menu_item "(no title)" (local #1361)`. Conflicts saved by earlier versions show the new names too.
+- **One row per menu in Conflicts.** A menu and its conflicting links are shown together, with the links listed underneath, and decided together: *Use live menu* replaces the menu and those links with one backup; *Keep mine* keeps them all.
+- Conflict reasons read "Changed on live and on this site".
+
 ## 1.3.6
 - **Copy everything keeps your local work.** Before copying, LivePull saves everything changed on this site since the last pull (pages, posts, media, menus, categories, comments, and things that only exist here, plus local deletions) and puts it back on the fresh copy. Items live also changed since the last pull keep your version and are listed under *Conflicts* (*Use live version* still works). Kept items still count as local changes, so later pulls protect them too. Settings always come from live: themes and plugins rewrite their own settings, so they aren't a reliable sign of an edit, and any setting a theme changes while content is put back (Divi does) is reset to live's. Untick *Keep my changes on this site*, or use `wp livepull clone --discard-local`, for an exact copy.
 

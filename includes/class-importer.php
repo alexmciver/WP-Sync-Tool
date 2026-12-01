@@ -290,24 +290,79 @@ final class LivePull_Importer {
 	private static function label( $item, $local_id = 0 ) {
 		if ( 'comment' === $item['type'] ) {
 			if ( isset( $item['comment'] ) ) {
-				return sprintf( 'comment by %s on "%s"', $item['comment']['comment_author'] ? $item['comment']['comment_author'] : 'someone', isset( $item['post_title'] ) ? $item['post_title'] : '' );
+				return sprintf( 'Comment by %s on "%s"', $item['comment']['comment_author'] ? $item['comment']['comment_author'] : 'someone', isset( $item['post_title'] ) ? $item['post_title'] : '' );
 			}
 			$c = $local_id ? get_comment( $local_id ) : null;
-			return $c ? sprintf( 'comment by %s on "%s"', $c->comment_author, get_the_title( $c->comment_post_ID ) ) : 'comment';
+			return $c ? sprintf( 'Comment by %s on "%s"', $c->comment_author, get_the_title( $c->comment_post_ID ) ) : 'Comment';
 		}
 		if ( 'option' === $item['type'] ) {
 			return self::setting_label( isset( $item['option']['name'] ) ? $item['option']['name'] : self::option_name( $item['sync_id'] ) );
 		}
 		if ( 'term' === $item['type'] ) {
-			$t = isset( $item['term'] ) ? $item['term'] : array();
-			return sprintf( '%s "%s"%s', isset( $t['taxonomy'] ) ? $t['taxonomy'] : 'term', isset( $t['name'] ) ? $t['name'] : $item['sync_id'], $local_id ? " (local #{$local_id})" : '' );
+			$t    = isset( $item['term'] ) ? $item['term'] : array();
+			$tax  = isset( $t['taxonomy'] ) ? $t['taxonomy'] : '';
+			$name = isset( $t['name'] ) ? $t['name'] : '';
+			if ( ( '' === $tax || '' === $name ) && $local_id ) {
+				$lt = get_term( $local_id );
+				if ( $lt && ! is_wp_error( $lt ) ) {
+					$tax  = $lt->taxonomy;
+					$name = $lt->name;
+				}
+			}
+			return sprintf( '%s "%s"', self::kind_name( $tax, true ), '' !== $name ? $name : '(no name)' );
 		}
 		$p = isset( $item['post'] ) ? $item['post'] : array();
 		if ( ! $p && $local_id ) {
 			$post = get_post( $local_id );
 			$p    = $post ? array( 'post_type' => $post->post_type, 'post_title' => $post->post_title ) : array();
 		}
-		return sprintf( '%s "%s"%s', isset( $p['post_type'] ) ? $p['post_type'] : 'post', isset( $p['post_title'] ) && '' !== $p['post_title'] ? $p['post_title'] : '(no title)', $local_id ? " (local #{$local_id})" : '' );
+		$type = isset( $p['post_type'] ) ? $p['post_type'] : 'post';
+		if ( 'nav_menu_item' === $type ) {
+			return self::menu_link_label( $item, $local_id );
+		}
+		return sprintf( '%s "%s"', self::kind_name( $type, false ), isset( $p['post_title'] ) && '' !== $p['post_title'] ? $p['post_title'] : '(no title)' );
+	}
+
+	/** "Page", "Product", "Category", "Menu": what people call this kind of thing. */
+	public static function kind_name( $kind, $is_taxonomy ) {
+		$special = array( 'nav_menu' => 'Menu', 'nav_menu_item' => 'Menu link', 'attachment' => 'Media', 'wp_block' => 'Reusable block', 'wp_template' => 'Template', 'wp_template_part' => 'Template part', 'wp_navigation' => 'Navigation menu' );
+		if ( isset( $special[ $kind ] ) ) {
+			return $special[ $kind ];
+		}
+		$obj = $is_taxonomy ? get_taxonomy( $kind ) : get_post_type_object( $kind );
+		if ( $obj && ! empty( $obj->labels->singular_name ) ) {
+			return $obj->labels->singular_name;
+		}
+		return ucfirst( str_replace( array( '_', '-' ), ' ', (string) $kind ) );
+	}
+
+	/** Menu link "Services" in the "Header" menu: the link's own text, or what it points to. */
+	private static function menu_link_label( array $item, $local_id ) {
+		$text = isset( $item['post']['post_title'] ) ? (string) $item['post']['post_title'] : '';
+		$menu = '';
+		$post = $local_id ? get_post( $local_id ) : null;
+		if ( $post && 'nav_menu_item' === $post->post_type ) {
+			$setup = wp_setup_nav_menu_item( $post );
+			if ( '' === $text && ! empty( $setup->title ) ) {
+				$text = $setup->title;
+			}
+			$menus = wp_get_object_terms( $post->ID, 'nav_menu', array( 'fields' => 'names' ) );
+			$menu  = is_array( $menus ) && $menus ? (string) $menus[0] : '';
+		}
+		if ( '' === $text && ! empty( $item['meta']['_menu_item_url'][0] ) ) {
+			$text = (string) $item['meta']['_menu_item_url'][0];
+		}
+		$out = '' !== $text ? sprintf( 'Menu link "%s"', wp_strip_all_tags( $text ) ) : 'A menu link';
+		return '' !== $menu ? $out . sprintf( ' in the "%s" menu', $menu ) : $out;
+	}
+
+	/** A readable name for a stored item (conflicts saved by older versions), from what's here. */
+	public static function display_label( $key, $local_id, $fallback ) {
+		list( $type ) = explode( ':', (string) $key, 2 );
+		if ( ! $local_id || ! in_array( $type, array( 'post', 'term', 'comment' ), true ) ) {
+			return (string) $fallback;
+		}
+		return self::label( array( 'type' => $type, 'sync_id' => '' ), (int) $local_id );
 	}
 
 	/**
@@ -377,7 +432,7 @@ final class LivePull_Importer {
 			return 0;
 		}
 		if ( $conflict ) {
-			$this->conflict( $key, $item, $local, 'changed on live AND changed locally' );
+			$this->conflict( $key, $item, $local, 'changed on live and on this site' );
 			return $local;
 		}
 		if ( ! isset( $item['comment'] ) || ! is_array( $item['comment'] ) ) {
@@ -461,7 +516,7 @@ final class LivePull_Importer {
 		$conflict = isset( $this->local_changed[ $key ] ) && ! $forced;
 		$this->handled[ $key ] = 0;
 		if ( $conflict ) {
-			$this->conflict( $key, $item, 0, ! empty( $item['deleted'] ) ? 'removed on live, but you changed it locally' : 'changed on live AND changed locally' );
+			$this->conflict( $key, $item, 0, ! empty( $item['deleted'] ) ? 'removed on live, but you changed it locally' : 'changed on live and on this site' );
 			return 0;
 		}
 		if ( ! empty( $item['deleted'] ) ) {
@@ -614,7 +669,7 @@ final class LivePull_Importer {
 		if ( $conflict ) {
 			$reason = 'delete' === $this->local_changed[ $key ] || ! $local
 				? 'changed on live, but you deleted it locally'
-				: 'changed on live AND changed locally';
+				: 'changed on live and on this site';
 			$this->conflict( $key, $item, $local, $reason );
 			$this->handled[ $key ] = $local;
 			return $local;

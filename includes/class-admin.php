@@ -697,6 +697,49 @@ final class LivePull_Admin {
 			return;
 		}
 		printf( '<table class="widefat striped livepull-table"><thead><tr><th>%s</th><th>%s</th><th></th></tr></thead><tbody>', esc_html__( 'Item', 'livepull' ), esc_html__( 'What happened', 'livepull' ) );
+
+		// A menu and its links are one decision: show them as one row per menu.
+		$menus = array();
+		foreach ( $conflicts as $key => $c ) {
+			$menu_id = 0;
+			if ( ! empty( $c['local_id'] ) && 0 === strpos( $key, 'post:' ) && 'nav_menu_item' === get_post_type( (int) $c['local_id'] ) ) {
+				$ids     = wp_get_object_terms( (int) $c['local_id'], 'nav_menu', array( 'fields' => 'ids' ) );
+				$menu_id = is_array( $ids ) && $ids ? (int) $ids[0] : 0;
+			} elseif ( ! empty( $c['local_id'] ) && 0 === strpos( $key, 'term:' ) ) {
+				$t       = get_term( (int) $c['local_id'] );
+				$menu_id = $t && ! is_wp_error( $t ) && 'nav_menu' === $t->taxonomy ? (int) $t->term_id : 0;
+			}
+			if ( $menu_id ) {
+				$menus[ $menu_id ][ $key ] = $c;
+				unset( $conflicts[ $key ] );
+			}
+		}
+		foreach ( $menus as $menu_id => $items ) {
+			$menu  = get_term( $menu_id );
+			$name  = $menu && ! is_wp_error( $menu ) ? $menu->name : __( '(menu)', 'livepull' );
+			$links = array();
+			foreach ( $items as $key => $c ) {
+				if ( 0 === strpos( $key, 'post:' ) ) {
+					$l       = LivePull_Importer::display_label( $key, $c['local_id'], $c['label'] );
+					$links[] = preg_replace( '/ in the ".*" menu$/', '', $l );
+				}
+			}
+			$what = $links
+				? sprintf( /* translators: %d: number of links */ _n( 'The menu and %d of its links', 'The menu and %d of its links', count( $links ), 'livepull' ), count( $links ) )
+				: __( 'The menu', 'livepull' );
+			printf(
+				'<tr data-key="%1$s"><td><a href="%2$s">%3$s</a><details class="livepull-menu-links"><summary>%4$s</summary><ul>%5$s</ul></details></td><td>%6$s</td><td class="livepull-row-actions"><button type="button" class="button livepull-take">%7$s</button> <button type="button" class="button-link livepull-keep">%8$s</button></td></tr>',
+				esc_attr( implode( ',', array_keys( $items ) ) ),
+				esc_url( admin_url( 'nav-menus.php?action=edit&menu=' . $menu_id ) ),
+				esc_html( sprintf( /* translators: %s: menu name */ __( 'Menu "%s"', 'livepull' ), $name ) ),
+				esc_html( $what ),
+				implode( '', array_map( function ( $l ) { return '<li>' . esc_html( $l ) . '</li>'; }, $links ) ),
+				esc_html__( 'Changed on live and on this site. Use live\'s menu, or keep yours.', 'livepull' ),
+				esc_html__( 'Use live menu', 'livepull' ),
+				esc_html__( 'Keep mine', 'livepull' )
+			);
+		}
+
 		foreach ( $conflicts as $key => $c ) {
 			$edit = '';
 			if ( ! empty( $c['local_id'] ) ) {
@@ -711,8 +754,8 @@ final class LivePull_Admin {
 			printf(
 				'<tr data-key="%1$s"><td>%2$s</td><td>%3$s</td><td class="livepull-row-actions"><button type="button" class="button-link livepull-compare-btn">%6$s</button> <button type="button" class="button livepull-take">%4$s</button> <button type="button" class="button-link livepull-keep">%5$s</button></td></tr>',
 				esc_attr( $key ),
-				$edit ? '<a href="' . esc_url( $edit ) . '">' . esc_html( $c['label'] ) . '</a>' : esc_html( $c['label'] ),
-				esc_html( ucfirst( $c['reason'] ) ),
+				$edit ? '<a href="' . esc_url( $edit ) . '">' . esc_html( LivePull_Importer::display_label( $key, isset( $c['local_id'] ) ? $c['local_id'] : 0, $c['label'] ) ) . '</a>' : esc_html( LivePull_Importer::display_label( $key, isset( $c['local_id'] ) ? $c['local_id'] : 0, $c['label'] ) ),
+				esc_html( ucfirst( str_replace( 'AND changed locally', 'and on this site', $c['reason'] ) ) ),
 				esc_html__( 'Use live version', 'livepull' ),
 				esc_html__( 'Keep mine', 'livepull' ),
 				esc_html__( 'Compare', 'livepull' )
@@ -1126,12 +1169,15 @@ final class LivePull_Admin {
 		check_ajax_referer( 'livepull' );
 		self::guard();
 		$key  = isset( $_POST['key'] ) ? sanitize_text_field( wp_unslash( $_POST['key'] ) ) : '';
+		$keys = array_filter( array_map( 'trim', explode( ',', $key ) ) ); // A menu row covers the menu and its links.
 		$mode = isset( $_POST['mode'] ) ? sanitize_key( wp_unslash( $_POST['mode'] ) ) : '';
 		if ( 'keep' === $mode ) {
-			LivePull_Puller::keep( $key );
+			foreach ( $keys as $k ) {
+				LivePull_Puller::keep( $k );
+			}
 			$message = __( 'Kept your version.', 'livepull' );
 		} else {
-			$r = LivePull_Puller::take( $key );
+			$r = LivePull_Puller::take_many( $keys );
 			if ( is_wp_error( $r ) ) {
 				wp_send_json_error( array( 'message' => $r->get_error_message() ) );
 			}
