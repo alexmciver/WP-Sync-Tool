@@ -2,6 +2,9 @@
 
 All notable changes to LivePull. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.3.6
+- **Copy everything keeps your local work.** Before copying, LivePull saves everything changed on this site since the last pull (pages, posts, media, menus, categories, comments, and things that only exist here, plus local deletions) and puts it back on the fresh copy. Items live also changed since the last pull keep your version and are listed under *Conflicts* (*Use live version* still works). Kept items still count as local changes, so later pulls protect them too. Settings always come from live: themes and plugins rewrite their own settings, so they aren't a reliable sign of an edit, and any setting a theme changes while content is put back (Divi does) is reset to live's. Untick *Keep my changes on this site*, or use `wp livepull clone --discard-local`, for an exact copy.
+
 ## 1.3.5
 - **"Already on this site" in the pick list.** When staging already has something live lists as changed (the same image file, or a page, post or term with the same slug, typically because staging was copied before LivePull was installed), *Check for changes* now shows it under its own heading instead of as new. Pulling it links the two: no duplicate, and files aren't downloaded again; pages and posts take live's latest version. In the terminal the action reads `already here: link`.
 

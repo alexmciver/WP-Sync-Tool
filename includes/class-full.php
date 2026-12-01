@@ -385,7 +385,7 @@ final class LivePull_Full {
 	/** @return array|WP_Error state */
 	public static function start( array $opts ) {
 		global $wpdb;
-		$opts    = wp_parse_args( $opts, array( 'files' => true, 'backup' => true ) );
+		$opts    = wp_parse_args( $opts, array( 'files' => true, 'backup' => true, 'keep_local' => true ) );
 		$notices = array();
 		$remote  = LivePull_Puller::connect( $notices, true );
 		if ( is_wp_error( $remote ) ) {
@@ -418,6 +418,16 @@ final class LivePull_Full {
 			}
 		}
 
+		// Your local edits since the last pull: saved now, put back after the copy.
+		$kept = $opts['keep_local'] ? self::save_local_edits() : array( 'file' => '', 'count' => 0 );
+		if ( is_wp_error( $kept ) ) {
+			LivePull_Puller::lock_release( $lock );
+			return $kept;
+		}
+		if ( $kept['count'] ) {
+			$notices[] = sprintf( 'Your %d local change(s) since the last pull will be kept and put back after the copy.', $kept['count'] );
+		}
+
 		$tables = array();
 		foreach ( $list['tables'] as $t ) {
 			$t['done_rows'] = 0;
@@ -433,6 +443,8 @@ final class LivePull_Full {
 			'cursor'   => '',
 			'created'  => false,
 			'keep'     => $keep,
+			'kept'     => $kept,
+			'cursor0'  => (int) get_option( 'livepull_cursor', 0 ),
 			'opts'     => $opts,
 			'phase'    => $opts['backup'] ? 'backup' : 'tables',
 			'files_offset' => 0,
@@ -981,6 +993,163 @@ final class LivePull_Full {
 		update_option( 'livepull_last_full_copy', gmdate( 'Y-m-d H:i:s' ), false );
 		LivePull_Puller::lock_release_source( 'copy' ); // Live's options table may have brought one along.
 		wp_cache_flush();
+
+		if ( ! empty( $state['kept']['file'] ) ) {
+			$put = self::restore_local_edits( $state['kept']['file'], (int) $state['cursor0'] );
+			if ( is_wp_error( $put ) ) {
+				$state['errors'][] = $put->get_error_message();
+			} else {
+				$state['kept_back']      = $put['kept'];
+				$state['kept_conflicts'] = $put['conflicts'];
+				$state['errors']         = array_merge( $state['errors'], $put['errors'] );
+			}
+		}
 		return true;
+	}
+
+	/* ====================================================== Keeping local edits
+	 *
+	 * Copy everything replaces the whole database, but anything changed on this site since the
+	 * last pull is saved first and put back afterwards, exactly as you left it. Items live also
+	 * changed in the meantime keep your version and are listed as conflicts, as in a pull.
+	 */
+
+	/**
+	 * Content only (posts, pages, media, menus, categories, comments). Settings come from live:
+	 * themes and plugins rewrite their own settings on their own, so "changed here" isn't a
+	 * reliable sign of an edit, and putting them back can undo live's (menu locations, theme
+	 * options).
+	 *
+	 * @return array{file:string,count:int}|WP_Error
+	 */
+	private static function save_local_edits() {
+		$changed = array_filter( LivePull_Importer::locally_changed(), function ( $key ) {
+			return 0 !== strpos( $key, 'option:' );
+		}, ARRAY_FILTER_USE_KEY );
+		if ( ! $changed ) {
+			return array( 'file' => '', 'count' => 0 );
+		}
+		$maps  = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ), 'comment' => LivePull_Ids::map( 'comment' ) );
+		$items = array();
+		foreach ( $changed as $key => $action ) {
+			list( $type, $sid ) = explode( ':', $key, 2 );
+			$item = null;
+			if ( 'delete' !== $action ) {
+				if ( isset( $maps[ $type ][ $sid ] ) ) {
+					$id   = $maps[ $type ][ $sid ];
+					$item = 'post' === $type ? LivePull_Exporter::post( $id ) : ( 'term' === $type ? LivePull_Exporter::term( $id ) : LivePull_Exporter::comment( $id ) );
+				}
+			}
+			$items[] = $item ? $item : array( 'type' => $type, 'sync_id' => $sid, 'deleted' => true );
+		}
+		$dir  = LivePull_Config::work_dir( 'lists' );
+		$file = $dir . '/local-edits-' . wp_generate_password( 16, false ) . '.json';
+		$json = wp_json_encode( $items );
+		if ( ! $dir || false === $json || strlen( $json ) !== (int) file_put_contents( $file, $json ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			return new WP_Error( 'livepull_keep_local', 'Couldn\'t save your local changes before copying (is the disk full?), so nothing was copied.' );
+		}
+		return array( 'file' => $file, 'count' => count( $items ) );
+	}
+
+	/**
+	 * Put saved local edits back onto the fresh copy.
+	 *
+	 * @param string $file    Saved edits.
+	 * @param int    $cursor0 This site's position in live's change log before the copy: anything
+	 *                        live changed after it is a conflict with a local edit.
+	 * @return array{kept:int,conflicts:int,errors:string[]}|WP_Error
+	 */
+	private static function restore_local_edits( $file, $cursor0 ) {
+		global $wpdb;
+		$items = json_decode( (string) @file_get_contents( $file ), true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		wp_delete_file( $file );
+		if ( ! is_array( $items ) ) {
+			return new WP_Error( 'livepull_keep_local', 'Your local changes couldn\'t be read back after the copy. They are in the backup taken before it (Backups tab).' );
+		}
+		// The copied change log is live's: rows after this site's old position are live edits.
+		$live_changed = array();
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE source = 'local' AND id > %d", LivePull_Config::table(), $cursor0 ) ) as $r ) {
+			$live_changed[ $r->object_type . ':' . $r->sync_id ] = true;
+		}
+
+		// Putting content back must not change any settings, but themes and plugins still hold
+		// this site's old settings in memory from before the copy and may save them while posts
+		// are written (Divi does). Note every setting now, and undo any such change afterwards.
+		$opts_before = array();
+		foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT option_name, option_value FROM %i', $wpdb->options ) ) as $o ) {
+			$opts_before[ $o->option_name ] = $o->option_value;
+		}
+
+		LivePull_Importer::reset_cache();
+		$here = array(
+			'home'           => home_url(),
+			'siteurl'        => site_url(),
+			'upload_baseurl' => wp_get_upload_dir()['baseurl'],
+		);
+		$imp = new LivePull_Importer( LivePull_Puller::client(), $here, array( 'theirs' => true, 'url_replace' => false ) );
+		$put = array_values( array_filter( $items, function ( $i ) { return empty( $i['deleted'] ); } ) );
+		$rep = $put ? $imp->run( $put ) : array( 'errors' => array(), 'skipped' => array() );
+
+		LivePull_Logger::suspend();
+		$maps = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ), 'comment' => LivePull_Ids::map( 'comment' ) );
+		foreach ( $items as $i ) {
+			if ( empty( $i['deleted'] ) || ! isset( $maps[ $i['type'] ][ $i['sync_id'] ] ) ) {
+				continue;
+			}
+			$id = $maps[ $i['type'] ][ $i['sync_id'] ];
+			if ( 'post' === $i['type'] ) {
+				wp_delete_post( $id, true );
+			} elseif ( 'comment' === $i['type'] ) {
+				wp_delete_comment( $id, true );
+			} elseif ( 'term' === $i['type'] ) {
+				$t = get_term( $id );
+				if ( $t && ! is_wp_error( $t ) ) {
+					wp_delete_term( $id, $t->taxonomy );
+				}
+			}
+		}
+		LivePull_Logger::resume();
+
+		// Still your edits: record them as local changes again (after the importer's own
+		// "synced" rows), so pulls keep protecting them, and list the ones live also changed.
+		$maps      = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ), 'comment' => LivePull_Ids::map( 'comment' ) );
+		$conflicts = array();
+		foreach ( $items as $i ) {
+			$key = $i['type'] . ':' . $i['sync_id'];
+			$id  = isset( $maps[ $i['type'] ][ $i['sync_id'] ] ) ? $maps[ $i['type'] ][ $i['sync_id'] ] : 0;
+			LivePull_Logger::insert( $i['type'], $i['sync_id'], $id, empty( $i['deleted'] ) ? 'upsert' : 'delete', 'local' );
+			if ( isset( $live_changed[ $key ] ) ) {
+				$d                 = LivePull_Importer::describe( $i );
+				$conflicts[ $key ] = array(
+					'key'      => $key,
+					'label'    => $d['label'],
+					'local_id' => $id,
+					'reason'   => empty( $i['deleted'] ) ? 'changed on live AND changed locally (your version was kept by Copy everything)' : 'changed on live, but you deleted it locally',
+				);
+			}
+		}
+		LivePull_Puller::store_conflicts( array( 'conflicts' => $conflicts ) );
+		LivePull_Importer::reset_cache();
+
+		$reverted = 0;
+		foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT option_name, option_value FROM %i', $wpdb->options ) ) as $o ) {
+			$n = $o->option_name;
+			if ( ! array_key_exists( $n, $opts_before ) || $opts_before[ $n ] === $o->option_value
+				|| 0 === strpos( $n, 'livepull_' ) || 0 === strpos( $n, '_transient' ) || 0 === strpos( $n, '_site_transient' )
+				|| '_children' === substr( $n, -9 ) ) { // Category/term hierarchy caches: WordPress keeps those right.
+				continue;
+			}
+			$wpdb->update( $wpdb->options, array( 'option_value' => $opts_before[ $n ] ), array( 'option_name' => $n ) );
+			$reverted++;
+		}
+		unset( $opts_before );
+		if ( $reverted ) {
+			wp_cache_flush();
+		}
+		return array(
+			'kept'      => count( $items ),
+			'conflicts' => count( $conflicts ),
+			'errors'    => array_merge( (array) $rep['errors'], array_map( function ( $s ) { return 'Not put back: ' . $s; }, (array) $rep['skipped'] ) ),
+		);
 	}
 }

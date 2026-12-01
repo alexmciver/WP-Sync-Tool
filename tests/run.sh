@@ -129,7 +129,8 @@ say "   Checking on local"
 run_phase "$LOCAL" verify_change | tee "$WORK/out-change.txt"; count "$WORK/out-change.txt"
 
 say "3. Copy everything from live (full copy) and render check"
-wp --path="$LOCAL" livepull clone --yes 2>&1 | tail -1
+run_phase "$LIVE" before_copy | grep -v PASS || true
+wp --path="$LOCAL" livepull clone --yes 2>&1 | tail -2
 run_phase "$LOCAL" verify_full | tee "$WORK/out-full.txt"; count "$WORK/out-full.txt"
 
 say "Result: $pass passed, $fail failed"

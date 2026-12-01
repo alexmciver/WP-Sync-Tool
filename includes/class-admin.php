@@ -420,6 +420,7 @@ final class LivePull_Admin {
 					<li><?php self::kses_e( __( 'Theme and plugin <em>files</em> aren\'t copied – keep those in Git.', 'livepull' ) ); ?></li>
 					<li><?php self::kses_e( __( 'Afterwards, log in with your <strong>live site\'s</strong> username and password.', 'livepull' ) ); ?></li>
 				</ul>
+				<p><label><input type="checkbox" id="livepull-full-keep" checked> <?php self::kses_e( __( '<strong>Keep my changes on this site</strong> since the last pull (pages, posts, media, menus, categories and comments). They\'re put back after the copy; anything live also changed keeps your version and is listed under <em>Conflicts</em>. Settings (theme, plugin and site settings) come from live.', 'livepull' ) ); ?></label></p>
 				<p><label><input type="checkbox" id="livepull-full-files" checked> <?php esc_html_e( 'Also copy the uploads folder (images and other files; only missing or changed files are downloaded)', 'livepull' ); ?></label></p>
 				<p><button type="button" class="button" id="livepull-full-start"><?php esc_html_e( 'Copy everything from live…', 'livepull' ); ?></button>
 				<button type="button" class="button-link livepull-danger" id="livepull-full-cancel" hidden><?php esc_html_e( 'Cancel', 'livepull' ); ?></button></p>
@@ -1050,7 +1051,7 @@ final class LivePull_Admin {
 		}
 		if ( 'start' === $step ) {
 			delete_transient( $tkey );
-			$state = LivePull_Full::start( array( 'files' => ! empty( $_POST['files'] ) ) );
+			$state = LivePull_Full::start( array( 'files' => ! empty( $_POST['files'] ), 'keep_local' => ! empty( $_POST['keep'] ) ) );
 		} else {
 			$state = get_transient( $tkey );
 			if ( ! $state ) {
@@ -1086,6 +1087,8 @@ final class LivePull_Admin {
 			'files_got' => $state['files_got'],
 			'errors'    => array_slice( $state['errors'], 0, 20 ),
 			'backup'    => $state['backup_file'] ? basename( $state['backup_file'] ) : '',
+			'kept'      => isset( $state['kept_back'] ) ? (int) $state['kept_back'] : 0,
+			'kept_conflicts' => isset( $state['kept_conflicts'] ) ? (int) $state['kept_conflicts'] : 0,
 			'notices'   => ! empty( $state['notices'] ) && 'start' === $step ? $state['notices'] : array(),
 			'login'     => $login,
 		) );

@@ -103,6 +103,8 @@ Settings that look like credentials (API keys, including WordPress's AI connecto
 
 *Tools → LivePull → Copy everything from live* replaces the local database with a copy of live and downloads missing or changed files from live's uploads folder.
 
+**Your local work isn't overwritten.** Anything you've changed on this site since the last pull (pages, posts, media, menus, categories, comments, including things that only exist here) is saved before the copy and put back afterwards. If live changed the same item in the meantime, your version is kept and it's listed under *Conflicts*, where you can compare and choose, just like a pull. Settings (theme, plugin and site settings) always come from live. To get an exact copy of live instead, untick **Keep my changes on this site** (or use `wp livepull clone --discard-local`).
+
 - Off by default on live, because it shares the whole database: on live, *Tools → LivePull → Key, full copies and recent changes* → **Allow for 1 hour** (or **Always allow**).
 - Your local database is fully backed up first; everything loads into temporary tables and is switched in at the very end, so **Cancel** leaves your site untouched.
 - URLs and server paths are rewritten, including inside serialized and JSON data; a different table prefix is handled; a different WordPress version is reconciled automatically.
@@ -130,7 +132,8 @@ wp livepull conflicts                  # list conflicts
 wp livepull take <id> [--term]         # use live's version
 wp livepull keep <id> [--term]         # keep yours
 wp livepull local-changes              # what you've changed locally
-wp livepull clone                      # copy everything from live
+wp livepull clone                      # copy everything from live (keeps your local changes)
+wp livepull clone --discard-local      # exact copy of live
 wp livepull backups                    # list backups
 wp livepull restore [<file>]           # undo
 wp livepull connect <connection-code>  # connect without the admin screen

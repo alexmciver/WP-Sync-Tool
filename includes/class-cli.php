@@ -422,14 +422,20 @@ class LivePull_CLI {
 	 * [--skip-files]
 	 * : Don't copy live's uploads folder.
 	 *
+	 * [--discard-local]
+	 * : Don't keep your local content changes since the last pull (by default pages, posts,
+	 * media, menus, categories and comments you changed are put back after the copy, and
+	 * anything live also changed is listed as a conflict). Settings always come from live.
+	 *
 	 * [--yes]
 	 * : Don't ask for confirmation.
 	 *
 	 * @subcommand clone
 	 */
 	public function clone_( $args, $assoc ) {
-		WP_CLI::confirm( "Replace this site's WHOLE database with a copy of live? (It's backed up first.)", $assoc );
-		$state = LivePull_Full::start( array( 'files' => ! \WP_CLI\Utils\get_flag_value( $assoc, 'skip-files', false ) ) );
+		$discard = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'discard-local', false );
+		WP_CLI::confirm( $discard ? "Replace this site's WHOLE database with a copy of live, discarding your local changes? (It's backed up first.)" : "Replace this site's database with a copy of live, keeping your local changes since the last pull? (It's backed up first.)", $assoc );
+		$state = LivePull_Full::start( array( 'files' => ! \WP_CLI\Utils\get_flag_value( $assoc, 'skip-files', false ), 'keep_local' => ! $discard ) );
 		if ( is_wp_error( $state ) ) {
 			WP_CLI::error( $state->get_error_message() );
 		}
@@ -450,6 +456,9 @@ class LivePull_CLI {
 		}
 		if ( $state['backup_file'] ) {
 			WP_CLI::log( 'Previous database backed up to ' . basename( $state['backup_file'] ) );
+		}
+		if ( ! empty( $state['kept_back'] ) ) {
+			WP_CLI::log( sprintf( 'Kept %d of your local changes.%s', $state['kept_back'], $state['kept_conflicts'] ? sprintf( ' %d were also changed on live: see `wp livepull conflicts`.', $state['kept_conflicts'] ) : '' ) );
 		}
 		WP_CLI::success( sprintf( 'This site is now a copy of live: %d tables, %d rows, %d files downloaded. Log in with your live username and password.', count( $state['tables'] ), $state['rows_done'], $state['files_got'] ) );
 	}

@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.3.5
+Stable tag: 1.3.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -26,7 +26,7 @@ You're building new features on a local copy of a site. Meanwhile, your client k
 * **Undo and history.** LivePull backs up your local database before every pull, and you can restore it with one click. The History tab lists every pull and what it brought across.
 * **Pull automatically.** Pull every hour, twice a day, daily or weekly, with an email when something came across or needs a decision.
 * **Fix it.** If the connection fails, one click checks each step (address, firewall, caching, key) and says how to fix what's wrong.
-* **Copy everything.** When you want local to be an exact copy of live, one button copies the whole database and uploads. Live has to allow this first.
+* **Copy everything.** One button copies live's whole database and uploads, while keeping the pages, posts, media and menus you've changed locally (anything live also changed is flagged as a conflict). Live has to allow this first.
 * **Point and click or terminal.** Use Tools → LivePull, or `wp livepull pull` with WP-CLI.
 
 = What gets pulled =
@@ -91,6 +91,9 @@ Not yet. WPML and Gravity Forms aren't supported yet either.
 Go to Tools → LivePull → Settings and click **Report a problem**. It gathers the details that help (your set-up and recent pulls, never passwords or keys) and opens a GitHub issue with them filled in.
 
 == Changelog ==
+
+= 1.3.6 =
+* Copy everything keeps your local work: pages, posts, media, menus, categories and comments changed on this site since the last pull are put back after the copy. Items live also changed keep your version and are listed under Conflicts. Untick "Keep my changes on this site" (or use --discard-local) for an exact copy.
 
 = 1.3.5 =
 * Check for changes lists items that are already on your site (same image file, or same page or term slug) under their own heading, "Already on this site", instead of as new. Pulling them links the two; nothing is copied twice and files aren't downloaded again.
@@ -161,6 +164,9 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 * First release.
 
 == Upgrade Notice ==
+
+= 1.3.6 =
+Copy everything no longer overwrites your local changes. Update both sites.
 
 = 1.3.5 =
 Clearer list when items are already on your site. Update both sites.
