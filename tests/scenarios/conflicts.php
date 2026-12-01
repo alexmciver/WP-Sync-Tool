@@ -10,17 +10,46 @@ if ( 'create' === $phase ) {
 }
 
 if ( 'local_change' === $phase ) {
+	// Made separately on both sites (as if staging was copied before LivePull was installed):
+	// a page with the same slug, and an image with the same file.
+	LivePull_Logger::suspend(); // Already there before LivePull was watching: not a local edit.
+	wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Already here page', 'post_name' => 'already-here-page', 'post_content' => 'made on both' ) );
+	wp_insert_post( array( 'post_type' => 'attachment', 'post_status' => 'inherit', 'post_title' => 'already-here', 'post_mime_type' => 'image/jpeg', 'meta_input' => array( '_wp_attached_file' => '2020/01/already-here.jpg' ) ) );
+	LivePull_Logger::resume();
 	$s = t_load( 'conflict' );
 	wp_update_post( array( 'ID' => t_local( $s['p'] ), 'post_content' => 'edited locally' ) );
 	wp_update_post( array( 'ID' => t_local( $s['q'] ), 'post_content' => 'edited locally only' ) );
 }
 
 if ( 'change' === $phase ) {
+	wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Already here page', 'post_name' => 'already-here-page', 'post_content' => 'made on both' ) );
+	wp_insert_post( array( 'post_type' => 'attachment', 'post_status' => 'inherit', 'post_title' => 'already-here', 'post_mime_type' => 'image/jpeg', 'meta_input' => array( '_wp_attached_file' => '2020/01/already-here.jpg' ) ) );
 	$s = t_load( 'conflict' );
 	wp_update_post( array( 'ID' => t_local( $s['p'] ), 'post_content' => 'edited on live' ) );
 }
 
+if ( 'verify_preview' === $phase ) {
+	// Check for changes: items already here are listed as "already here", not as new.
+	$state = LivePull_Puller::start( array( 'dry_run' => true ) );
+	do {
+		$state = LivePull_Puller::step( $state, 5 );
+	} while ( ! is_wp_error( $state ) && ! $state['done'] );
+	$by_label = array();
+	foreach ( is_wp_error( $state ) ? array() : $state['preview'] as $p ) {
+		$by_label[ $p['label'] ] = $p['action'];
+	}
+	$page = array_values( array_filter( array_keys( $by_label ), function ( $l ) { return false !== strpos( $l, 'Already here page' ); } ) );
+	$img  = array_values( array_filter( array_keys( $by_label ), function ( $l ) { return false !== strpos( $l, 'already-here' ) && false === strpos( $l, 'page' ); } ) );
+	t_eq( $page ? $by_label[ $page[0] ] : 'missing', 'match', 'a page already on this site is listed as "already here", not new' );
+	t_eq( $img ? $by_label[ $img[0] ] : 'missing', 'match', 'an image already on this site is listed as "already here", not new' );
+}
+
 if ( 'verify_change' === $phase ) {
+	$pages = get_posts( array( 'post_type' => 'page', 'name' => 'already-here-page', 'post_status' => 'any', 'numberposts' => -1 ) );
+	t_eq( count( $pages ), 1, 'pulling it links the two: no duplicate page' );
+	$imgs = get_posts( array( 'post_type' => 'attachment', 'post_status' => 'any', 'numberposts' => -1, 'meta_key' => '_wp_attached_file', 'meta_value' => '2020/01/already-here.jpg' ) );
+	t_eq( count( $imgs ), 1, 'no duplicate image either' );
+
 	$s = t_load( 'conflict' );
 	$p = t_local( $s['p'] );
 	t_eq( get_post_field( 'post_content', $p ), 'edited locally', 'edited on both sides: local version kept' );

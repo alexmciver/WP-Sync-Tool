@@ -40,6 +40,7 @@ final class LivePull_Importer {
 		'conflicts' => array(),
 		'skipped'   => array(),
 		'errors'    => array(),
+		'matched'   => array(), // Keys of live items found already here and linked, not copied.
 		'files'     => 0,
 		'downloads' => array(), // Queued media files when 'defer_files' is on.
 	);
@@ -577,6 +578,7 @@ final class LivePull_Importer {
 			if ( $local ) {
 				$matched = true;
 				$this->relink( $type, $local, $sid );
+				$this->report['matched'][] = $key;
 			}
 		}
 		$forced   = $this->opts['theirs'] || in_array( $key, (array) $this->opts['force'], true );

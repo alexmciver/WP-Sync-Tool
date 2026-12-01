@@ -2,6 +2,9 @@
 
 All notable changes to LivePull. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.3.5
+- **"Already on this site" in the pick list.** When staging already has something live lists as changed (the same image file, or a page, post or term with the same slug, typically because staging was copied before LivePull was installed), *Check for changes* now shows it under its own heading instead of as new. Pulling it links the two: no duplicate, and files aren't downloaded again; pages and posts take live's latest version. In the terminal the action reads `already here: link`.
+
 ## 1.3.4
 Fixes from the WordPress.org review that apply whatever the listing.
 - **Credentials are never pulled or compared.** Settings whose names look like API keys (including WordPress's AI connector keys), secrets, tokens, passwords or licence keys are refused, even if `LIVEPULL_PULL_OPTIONS` or the `livepull_pulled_options` filter adds them. Compare now only reads settings LivePull actually pulls, matching the item asked for.

@@ -172,7 +172,8 @@ class LivePull_CLI {
 			WP_CLI::log( '' );
 			WP_CLI::log( 'Item keys (use with --exclude or --include-held):' );
 			\WP_CLI\Utils\format_items( 'table', array_map( function ( $p ) {
-				return array( 'key' => $p['key'], 'action' => $p['action'] . ( $p['held'] ? ' (held)' : '' ), 'item' => $p['label'] );
+				$action = 'match' === $p['action'] ? 'already here: link' : $p['action'];
+				return array( 'key' => $p['key'], 'action' => $action . ( $p['held'] ? ' (held)' : '' ), 'item' => $p['label'] );
 			}, array_values( $state['preview'] ) ), array( 'key', 'action', 'item' ) );
 		}
 		if ( ! empty( $state['report']['held'] ) ) {

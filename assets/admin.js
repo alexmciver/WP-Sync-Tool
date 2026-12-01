@@ -299,6 +299,7 @@
 		var actions = [
 			[ 'create', __( 'New on live', 'livepull' ) ],
 			[ 'update', __( 'Changed on live', 'livepull' ) ],
+			[ 'match', __( 'Already on this site: these are linked to your copy, not copied again (pages and posts take live\'s latest version; files aren\'t downloaded again)', 'livepull' ) ],
 			[ 'delete', __( 'Deleted on live', 'livepull' ) ],
 			[ 'conflict', __( 'Changed here and on live: your version stays unless you choose the live one', 'livepull' ) ]
 		];

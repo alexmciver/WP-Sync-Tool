@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.3.4
+Stable tag: 1.3.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -92,6 +92,9 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 
 == Changelog ==
 
+= 1.3.5 =
+* Check for changes lists items that are already on your site (same image file, or same page or term slug) under their own heading, "Already on this site", instead of as new. Pulling them links the two; nothing is copied twice and files aren't downloaded again.
+
 = 1.3.4 =
 * Settings that look like credentials (API keys, secrets, tokens, passwords) are never pulled or compared, whatever the configuration says.
 * If an https live site redirects to plain http, LivePull stops instead of sending its key unencrypted.
@@ -158,6 +161,9 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 * First release.
 
 == Upgrade Notice ==
+
+= 1.3.5 =
+Clearer list when items are already on your site. Update both sites.
 
 = 1.3.4 =
 Security and reliability fixes. Update both sites.

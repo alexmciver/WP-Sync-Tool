@@ -40,7 +40,7 @@ final class LivePull_Puller {
 
 	public static function merge_report( array $into, array $r ) {
 		unset( $r['downloads'] );
-		foreach ( array( 'created', 'updated', 'deleted', 'skipped', 'errors', 'held' ) as $k ) {
+		foreach ( array( 'created', 'updated', 'deleted', 'skipped', 'errors', 'held', 'matched' ) as $k ) {
 			if ( ! isset( $r[ $k ] ) ) {
 				continue;
 			}
@@ -448,6 +448,11 @@ final class LivePull_Puller {
 			return; // Nothing would change.
 		}
 		$d               = LivePull_Importer::describe( $item );
+		// Already here (same file, or same page/term slug) but not linked yet: the pull links
+		// the two instead of copying it again, so say so rather than listing it as new.
+		if ( in_array( $action, array( 'create', 'update' ), true ) && ! empty( $report['matched'] ) && in_array( $d['key'], $report['matched'], true ) ) {
+			$action = 'match';
+		}
 		$d['action']     = $action;
 		$d['held']       = ! empty( $item['_held'] ) || isset( self::held()[ $d['key'] ] );
 		$state['preview'][ $d['key'] ] = $d;

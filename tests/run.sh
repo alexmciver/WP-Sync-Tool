@@ -122,6 +122,8 @@ run_phase "$LOCAL" verify | tee "$WORK/out-verify.txt"; count "$WORK/out-verify.
 say "2. Changing content on live (edits, deletions, conflicts)"
 run_phase "$LOCAL" local_change > /dev/null
 run_phase "$LIVE" change | grep -v PASS || true
+say "   Checking the preview"
+run_phase "$LOCAL" verify_preview | tee "$WORK/out-preview.txt"; count "$WORK/out-preview.txt"
 wp --path="$LOCAL" livepull pull --skip-backup 2>&1 | tail -3
 say "   Checking on local"
 run_phase "$LOCAL" verify_change | tee "$WORK/out-change.txt"; count "$WORK/out-change.txt"
