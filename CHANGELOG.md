@@ -9,8 +9,9 @@ All notable changes to LivePull. Versions follow [semantic versioning](https://s
   - Images, categories, parent pages and menu targets the pushed items use are sent along when live doesn't have them, and every link and ID is pointed at live's copies.
   - New items are always new on live; nothing there is taken over because it looks the same. New media whose file name is already used on live is flagged.
   - Deletions are opt-in; pages and posts go to live's Bin, and media is never deleted by a push. Settings and comments aren't pushed.
-  - Live saves an exact backup first and applies the push in small steps. If anything fails, or the connection drops part-way, live is put back exactly as it was.
-  - **Undo** on live puts back everything a push changed, including what other plugins did alongside it (Polylang translation groups, for example), and asks first if the client has edited those items since. Undone items show on staging as changes to push again.
+  - Live saves an exact backup first and applies the push in small steps. If anything fails, or the connection drops part-way, live is put back as it was; an unfinished push is put back automatically after 15 minutes. If the client edits a pushed item while the push runs, the push stops and the client's edit is kept.
+  - Pushes only carry public content types plus media, menus, reusable blocks and the template and form types LivePull syncs, never turn an existing item on live into another kind, and only upload files belonging to the media being pushed.
+  - **Undo** on live puts back everything a push changed, including what other plugins did alongside it (Polylang translation groups, for example), and keeps comments made since. It asks first if the client has edited anything it would put back, commented on a page the push added, or used pushed media elsewhere. Undone items show on staging as changes to push again.
   - Terminal: `wp livepull push-allow`, `push-off`, `pushes`, `push-undo` on live; `push-connect` and `push` on staging.
 - **What's new inside WordPress.** The version number at the top of *Tools → LivePull* links to this changelog, the Plugins screen has a *What's new* link, and after an update LivePull says once what version it was updated to.
 - Fix: deleting media on live is now recorded, so local sites learn about it (before, a deleted image was never noticed by pulls).
