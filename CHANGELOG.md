@@ -2,6 +2,19 @@
 
 All notable changes to LivePull. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.4.0
+- **Push to live.** When the work on staging is ready, send it to live: *Tools → LivePull → Push to live* lists everything changed on staging since the last pull (new, edited and deleted pages, posts, media, menus, categories and tags), with a tick box for each.
+  - Off until live allows it: *Allow pushes* on live gives a push code (a separate key, stored only as a hash) that expires after 1 hour, 1 day, 7 days, 30 days or when switched off.
+  - The client's edits on live are never overwritten: anything also changed on live since the last pull is flagged and left out unless you tick *Replace live's version*.
+  - Images, categories, parent pages and menu targets the pushed items use are sent along when live doesn't have them, and every link and ID is pointed at live's copies.
+  - New items are always new on live; nothing there is taken over because it looks the same. New media whose file name is already used on live is flagged.
+  - Deletions are opt-in; pages and posts go to live's Bin, and media is never deleted by a push. Settings and comments aren't pushed.
+  - Live saves an exact backup first and applies the push in small steps. If anything fails, or the connection drops part-way, live is put back exactly as it was.
+  - **Undo** on live puts back everything a push changed, including what other plugins did alongside it (Polylang translation groups, for example), and asks first if the client has edited those items since. Undone items show on staging as changes to push again.
+  - Terminal: `wp livepull push-allow`, `push-off`, `pushes`, `push-undo` on live; `push-connect` and `push` on staging.
+- **What's new inside WordPress.** The version number at the top of *Tools → LivePull* links to this changelog, the Plugins screen has a *What's new* link, and after an update LivePull says once what version it was updated to.
+- Fix: deleting media on live is now recorded, so local sites learn about it (before, a deleted image was never noticed by pulls).
+
 ## 1.3.7
 - **Plain names.** Items are named the way people know them, in conflicts, the pick list, reports and history: `Page "About"`, `Category "News"`, `Media "logo"`, `Menu "Header"`, and menu links by their text and menu (`Menu link "Services" in the "Header" menu`) instead of `nav_menu_item "(no title)" (local #1361)`. Conflicts saved by earlier versions show the new names too.
 - **One row per menu in Conflicts.** A menu and its conflicting links are shown together, with the links listed underneath, and decided together: *Use live menu* replaces the menu and those links with one backup; *Keep mine* keeps them all.

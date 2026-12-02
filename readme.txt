@@ -14,7 +14,9 @@ Pull the posts, pages, products and media your client adds on the live site into
 
 You're building new features on a local copy of a site. Meanwhile, your client keeps adding blog posts, products and pages on the live site. Normally that leaves you two choices: copy the whole live database down and lose your local work, or copy their changes over by hand.
 
-**LivePull pulls just the content that changed on live into your local site, and leaves everything you changed locally alone.** Anything changed in both places is flagged as a conflict, never overwritten. And it only ever reads from live: your client's content and settings there are never changed.
+**LivePull pulls just the content that changed on live into your local site, and leaves everything you changed locally alone.** Anything changed in both places is flagged as a conflict, never overwritten. Pulls only ever read from live: your client's content and settings there are never changed by a pull.
+
+When your work is ready, you can also **push it to live**: just what you changed on staging, with an exact backup on live first and one-click undo. Pushing is off until you allow it on live.
 
 * **Only what changed.** LivePull keeps a record of content changes on live, and each pull brings over only what's new since the last one.
 * **You choose what comes across.** *Check for changes* lists everything that changed on live with a tick box for each. Anything you untick is held back for later, not lost.
@@ -26,6 +28,7 @@ You're building new features on a local copy of a site. Meanwhile, your client k
 * **Undo and history.** LivePull backs up your local database before every pull, and you can restore it with one click. The History tab lists every pull and what it brought across.
 * **Pull automatically.** Pull every hour, twice a day, daily or weekly, with an email when something came across or needs a decision.
 * **Fix it.** If the connection fails, one click checks each step (address, firewall, caching, key) and says how to fix what's wrong.
+* **Push to live.** Allow pushes on live, paste the push code into staging, tick what to send. The client's edits on live are never overwritten, anything that goes wrong is put back automatically, and every push can be undone.
 * **Copy everything.** One button copies live's whole database and uploads, while keeping the pages, posts, media and menus you've changed locally (anything live also changed is flagged as a conflict). Live has to allow this first.
 * **Point and click or terminal.** Use Tools → LivePull, or `wp livepull pull` with WP-CLI.
 
@@ -60,7 +63,7 @@ If your local site started as a copy of live, LivePull recognises the content th
 
 = Does it push my local changes up to live? =
 
-No. LivePull only pulls from live to local. Deploy your own changes the way you normally do.
+Yes, from 1.4.0, if you allow it on live (Tools → LivePull → Allow pushes). Staging lists what you changed; you tick what to send. Items the client also changed on live are flagged and left out unless you choose otherwise. Live backs up everything first, puts itself back if anything fails, and each push can be undone. Settings, comments, theme and plugin files aren't pushed.
 
 = What happens if the same page was changed in both places? =
 
@@ -68,7 +71,7 @@ It's listed as a conflict and nothing is overwritten. Click **Compare** to see t
 
 = Does it change anything on the live site? =
 
-It never changes your live content or settings. On live, LivePull keeps its own change log table, a hidden ID on each post, term and comment so the two sites can match them up, and a daily task that trims the log. Requests from your local site can only read.
+Pulls never change your live content or settings. Only a push you've allowed does. On live, LivePull keeps its own change log table, a hidden ID on each post, term and comment so the two sites can match them up, and a daily task that trims the log. Requests from your local site can only read.
 
 = Something was edited on live but "Nothing to pull" =
 
@@ -91,6 +94,11 @@ Not yet. WPML and Gravity Forms aren't supported yet either.
 Go to Tools → LivePull → Settings and click **Report a problem**. It gathers the details that help (your set-up and recent pulls, never passwords or keys) and opens a GitHub issue with them filled in.
 
 == Changelog ==
+
+= 1.4.0 =
+* Push to live: send pages, posts, media, menus and categories changed on staging up to live. Opt-in on live with an expiring push code; the client's edits on live are never overwritten; exact backup first, automatic rollback on any failure, and undo.
+* What's new: the changelog is now shown inside WordPress (Tools → LivePull → What's new, and on the Plugins screen).
+* Fix: deleting media on live is now recorded, so local copies learn about it.
 
 = 1.3.7 =
 * Clearer names everywhere: "Page "About"", "Menu link "Services" in the "Header" menu", "Category "News"", with no internal ID numbers.

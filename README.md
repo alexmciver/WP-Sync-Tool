@@ -4,7 +4,9 @@
 
 You're building or fixing something on a local or staging copy. Meanwhile the client keeps adding posts, pages, products and images on the live site. Normally you either work on stale content or copy the whole database down again and lose your changes. LivePull gives you a third option: bring across just what changed on live, and leave anything you've changed locally alone.
 
-Changed in both places? It's flagged as a conflict, never overwritten. And it only ever reads from live: your client's content and settings there are never changed.
+Changed in both places? It's flagged as a conflict, never overwritten. Pulls only ever read from live: your client's content and settings there are never changed by a pull.
+
+New in 1.4: when your work on staging is ready, **push it to live**: just the pages, posts, media, menus and categories you changed, with a backup on live first and one-click undo. Pushing is off until you allow it on live.
 
 > **Status: beta.** LivePull is used on real client sites and every release is tested end to end, but it's still young. Bug reports and feedback are very welcome via [Issues](https://github.com/alexmciver/WP-Sync-Tool/issues). It's distributed here on GitHub only, not in the WordPress.org plugin directory (see [Why not WordPress.org?](#why-not-wordpressorg)).
 
@@ -15,8 +17,9 @@ Changed in both places? It's flagged as a conflict, never overwritten. And it on
 - **Fix it**: if the connection fails, a step-by-step check says what's wrong and how to fix it.
 - **Copy everything from live**: a full database + uploads copy when you want to start fresh, with URLs rewritten safely.
 - **Undo**: a backup is taken before every pull and copy; restore from the dashboard.
+- **Push to live** (opt-in): send what you changed on staging up to live, with the client's own edits on live never overwritten, an exact backup on live first, and undo.
 - **Works from WordPress or the terminal**: *Tools → LivePull*, or `wp livepull` (WP-CLI).
-- **Never changes your live content or settings**: on live, LivePull only keeps its own small change log and ID tags.
+- **Pulls never change your live content or settings**: on live, LivePull only keeps its own small change log and ID tags. Only a push you've allowed changes live.
 
 > LivePull is tested end to end on every change (see [Tested with](#tested-with)), but every site is different. It backs up your local site before every pull, and it's worth trying it on a copy first. See [Limitations](#limitations).
 
@@ -111,6 +114,24 @@ Settings that look like credentials (API keys, including WordPress's AI connecto
 - Kept from your local site: its URL, its LivePull connection, and "Discourage search engines".
 - Afterwards, log in with your **live** username and password.
 
+## Push to live
+
+When the work on staging is ready, push it to live instead of redoing it by hand or copying the database up.
+
+**Allow it on live first.** On live: *Tools → LivePull* → **Allow pushes**, and choose how long for (1 hour, 1 day, 7 days, 30 days or until you switch it off). Live shows a **push code** once; paste it into staging under *Tools → LivePull → Push to live*. The push code is a separate key from the one used for pulls, and **Switch pushes off** on live stops it working straight away.
+
+**Choose what goes.** *Check what to push* lists everything changed on staging since your last pull (new, edited and deleted pages, posts, media, menus, categories and tags), with a tick box for each.
+
+- **The client's edits on live are never overwritten.** If something you changed was also changed on live since your last pull, it's flagged as a conflict and left out. Pull it and decide first, or tick *Replace live's version* for that item if you really mean to replace live's version.
+- **What it needs comes too.** Images, categories, parent pages and menu targets the pushed items use are sent along if live doesn't have them, and every link and ID is pointed at live's copies.
+- **New stays new.** A new item from staging is always created as new on live, even if live has one with the same title or address. Nothing on live is ever taken over. New media whose file name is already used on live is flagged so you can rename it.
+- **Deletions are opt-in.** Things you deleted on staging are listed but unticked. Pages and posts go to live's Bin; media is never deleted by a push.
+- **Settings and comments stay separate** on each site and aren't pushed.
+
+**Live is always put back if anything goes wrong.** Before changing anything, live saves an exact backup of every item the push will touch. It then applies the push in small steps; if any step fails, or the connection drops part-way, live is put back exactly as it was. Changes made by the push run as the administrator who allowed pushes.
+
+**Undo.** Live's *Recent pushes* list shows the last 20 pushes. **Undo this push** puts back everything a push changed and removes what it added, including what other plugins added alongside it (Polylang translation groups, for example). If the client has edited any of those items on live since, undo tells you which and asks before going ahead. Undone items show up on staging as changes to push again.
+
 ## Terminal (WP-CLI)
 
 Run in your local site's folder.
@@ -138,11 +159,19 @@ wp livepull backups                    # list backups
 wp livepull restore [<file>]           # undo
 wp livepull connect <connection-code>  # connect without the admin screen
 wp livepull key                        # (on live) show the connection code
+wp livepull push-allow --expires=1d    # (on live) allow pushes and show the push code (1h, 1d, 7d, 30d, never)
+wp livepull push-off                   # (on live) stop pushes
+wp livepull pushes                     # (on live) recent pushes
+wp livepull push-undo <id> [--force]   # (on live) undo a push
+wp livepull push-connect <push-code>   # (on staging) save the push code
+wp livepull push --dry-run             # (on staging) what would be pushed
+wp livepull push [<key>…] [--all] [--deletions] [--force=<key,…>]
 ```
 
 ## Security
 
 - The key only allows **reading** from live. It's compared in constant time and must be 32+ characters. Treat the connection code like a password.
+- **Pushes are off unless live allows them.** The push code holds a separate key that live stores only as a hash, can expire, and stops working when pushes are switched off. Pushes need https (except to a local address), only accept the content LivePull syncs (never settings, users, plugins or code files), only upload the kinds of file the administrator who allowed pushes could upload themselves, and run as that administrator. Live keeps an exact backup of what each push changed, so it can be undone.
 - Use `https://` for the live site. LivePull warns if the key would travel over plain HTTP to a public host, and if an https live site redirects to plain http it stops rather than send the key unencrypted.
 - *Copy everything* is opt-in and can be time-limited; logged-in sessions are never copied.
 - Backups are compressed data files (never PHP) in a protected LivePull folder in uploads, with an unguessable folder name, unguessable file names and deny rules for Apache, LiteSpeed and IIS. On nginx, which ignores those rules, the random names are what protect them, so consider `LIVEPULL_BACKUP_DIR` to keep backups outside the web root. Every write is checked, so a full disk stops a pull rather than leaving an incomplete backup. Restores use prepared queries only.
@@ -224,7 +253,7 @@ tests/perf.sh                        # big-site test
 
 ## Limitations
 
-- **One direction.** LivePull pulls live → local. Pushing local changes up to live isn't supported (yet), so deploy those your usual way.
+- **Pushes carry content, not code or settings.** Theme and plugin files, settings, users and comments are deployed your usual way. Media is never deleted by a push.
 - Not supported yet: **multisite**, **WPML** (Polylang content works as normal posts/terms), **Gravity Forms** forms and other data kept in plugin-specific tables during normal pulls. Use *Copy everything* for those.
 - Conflicts are per item (a whole post or term), not per field.
 - Must-use-plugin installs work but can't update themselves.
