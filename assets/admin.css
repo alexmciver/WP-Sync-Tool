@@ -132,3 +132,10 @@
 .livepull-push-table td.check-column { width: 2.2em; padding: 10px 0 0 10px; }
 .livepull-push-table tr.is-conflict td { background: #fcf9e8; }
 .livepull-report-list { margin: 4px 0 12px 20px; list-style: disc; }
+
+/* What's new */
+.livepull-changes .livepull-change { background: #fff; border: 1px solid #dcdcde; border-radius: 4px; padding: 4px 20px 12px; margin: 0 0 16px; max-width: 860px; }
+.livepull-changes .livepull-change.is-current { border-color: #2271b1; }
+.livepull-changes .livepull-change h2 { font-size: 1.3em; margin: 16px 0 8px; }
+.livepull-changes .livepull-change li { margin-bottom: 6px; }
+.livepull-version a { font-size: 13px; font-weight: 400; }

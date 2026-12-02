@@ -22,6 +22,7 @@ $livepull_options = $wpdb->get_col( $wpdb->prepare( 'SELECT option_name FROM %i 
 foreach ( $livepull_options as $livepull_option ) {
 	delete_option( $livepull_option );
 }
+delete_metadata( 'user', 0, 'livepull_seen_version', '', true );
 $wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $wpdb->prefix . 'livepull_log' ) );
 foreach ( array( 'lpulltmp_', 'lpullold_', 'lprst_' ) as $livepull_mark ) {
 	foreach ( (array) $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $wpdb->prefix . $livepull_mark ) . '%' ) ) as $livepull_t ) {

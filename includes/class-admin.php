@@ -212,6 +212,11 @@ final class LivePull_Admin {
 		if ( ! current_user_can( self::CAP ) ) {
 			return;
 		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only picks which screen to show.
+		if ( isset( $_GET['view'] ) && 'changes' === $_GET['view'] ) {
+			LivePull_Changelog::render();
+			return;
+		}
 		$role = self::role();
 		$msgs = array(
 			'connected'    => __( 'Connected. Checking live…', 'livepull' ),
@@ -232,9 +237,10 @@ final class LivePull_Admin {
 		$msg = isset( $_GET['msg'] ) ? sanitize_key( wp_unslash( $_GET['msg'] ) ) : ( isset( $_GET['restored'] ) ? 'restored' : '' );
 		?>
 		<div class="wrap livepull">
-			<h1><?php esc_html_e( 'LivePull', 'livepull' ); ?> <span class="livepull-version">v<?php echo esc_html( LivePull_Config::VERSION ); ?></span>
+			<h1><?php esc_html_e( 'LivePull', 'livepull' ); ?> <span class="livepull-version">v<?php echo esc_html( LivePull_Config::VERSION ); ?> &middot; <a href="<?php echo esc_url( LivePull_Changelog::url() ); ?>"><?php esc_html_e( 'What\'s new', 'livepull' ); ?></a></span>
 				<?php do_action( 'livepull_admin_title_actions' ); ?>
 			</h1>
+			<?php LivePull_Changelog::notice(); ?>
 			<?php do_action( 'livepull_admin_notices' ); ?>
 			<?php
 			$push_msg = get_transient( 'livepull_push_msg_' . get_current_user_id() );

@@ -62,7 +62,9 @@ add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), function ( $li
 
 if ( is_admin() ) {
 	require_once $livepull_dir . 'class-admin.php';
+	require_once $livepull_dir . 'class-changelog.php';
 	LivePull_Admin::init();
+	LivePull_Changelog::init();
 }
 
 if ( defined( 'WP_CLI' ) && WP_CLI ) {
