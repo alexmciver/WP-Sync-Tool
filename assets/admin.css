@@ -126,3 +126,9 @@
 .livepull-history td, .livepull-history th { vertical-align: top; }
 .livepull-history details summary { cursor: pointer; }
 .livepull-diag { width: 100%; min-height: 220px; font-family: Consolas, Monaco, monospace; font-size: 12px; }
+
+/* Push */
+.livepull-push-table .livepull-push-group th { background: #f6f7f7; font-weight: 600; padding: 8px 10px; }
+.livepull-push-table td.check-column { width: 2.2em; padding: 10px 0 0 10px; }
+.livepull-push-table tr.is-conflict td { background: #fcf9e8; }
+.livepull-report-list { margin: 4px 0 12px 20px; list-style: disc; }

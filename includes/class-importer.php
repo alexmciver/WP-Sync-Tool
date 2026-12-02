@@ -46,12 +46,18 @@ final class LivePull_Importer {
 	);
 
 	/**
-	 * @param array $remote  Response of the live /status endpoint.
-	 * @param array $opts    dry_run, theirs, redownload, url_replace, force (array of "type:sync_id").
+	 * @param object $client  Where missing referenced items and files come from: a
+	 *                        LivePull_Client for pulls, a push's own upload on live
+	 *                        (LivePull_Push_Store). Needs get( 'object', … ) and download().
+	 * @param array  $remote  The other site's addresses (live /status, or staging's for a push).
+	 * @param array  $opts    dry_run, theirs, redownload, url_replace, force (array of "type:sync_id"),
+	 *                        strict_refs (a reference that can't be resolved is an error, never
+	 *                        left pointing at the other site's ID: used by pushes), match
+	 *                        (link new items to same-slug/same-file ones already here; off for pushes).
 	 */
-	public function __construct( LivePull_Client $client, array $remote, array $opts ) {
+	public function __construct( $client, array $remote, array $opts ) {
 		$this->client = $client;
-		$this->opts   = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'redownload' => false, 'url_replace' => true, 'force' => array(), 'defer_files' => false ) );
+		$this->opts   = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'redownload' => false, 'url_replace' => true, 'force' => array(), 'defer_files' => false, 'strict_refs' => false, 'match' => true ) );
 
 		if ( $this->opts['url_replace'] ) {
 			$this->build_url_map( $remote );
@@ -702,6 +708,9 @@ final class LivePull_Importer {
 	 */
 	private function find_match( array $item ) {
 		global $wpdb;
+		if ( ! $this->opts['match'] ) {
+			return 0; // Pushes: a new item is always new on live; nothing there is ever taken over.
+		}
 		// Local IDs already claimed in this run, for this object type only (post #2 and term #2 are unrelated).
 		$taken = array();
 		foreach ( $this->handled as $k => $id ) {
@@ -820,7 +829,26 @@ final class LivePull_Importer {
 			return $remote_id; // Not a live object we know about: leave untouched.
 		}
 		$local = $this->resolve_sid( $kind, $sid );
+		if ( ! $local && $this->opts['strict_refs'] ) {
+			// Never leave the other site's ID in place: here it would point at something else.
+			$this->report['errors'][] = sprintf( 'A %s this item refers to is missing (%s).', 'post' === $kind ? 'page, post or media item' : 'category or term', $sid );
+			return 0;
+		}
 		return $local ? $local : $remote_id;
+	}
+
+	/**
+	 * The object already on this site that a not-yet-linked incoming item would be linked to
+	 * (same file, or same slug), or 0. Lets a push back up that object before it changes.
+	 */
+	public function would_match( array $item ) {
+		if ( empty( $item['type'] ) || empty( $item['sync_id'] ) || ! empty( $item['deleted'] ) || ! in_array( $item['type'], array( 'post', 'term' ), true ) ) {
+			return 0;
+		}
+		if ( isset( $this->maps[ $item['type'] ][ $item['sync_id'] ] ) ) {
+			return 0;
+		}
+		return (int) $this->find_match( $item );
 	}
 
 	private function resolve_sid( $kind, $sid ) {
@@ -945,6 +973,8 @@ final class LivePull_Importer {
 					$tid = $this->resolve_sid( 'term', $tsid );
 					if ( $tid ) {
 						$ids[] = (int) $tid;
+					} elseif ( $this->opts['strict_refs'] ) {
+						$this->report['errors'][] = sprintf( 'A category or term this item is filed under is missing (%s).', $tsid );
 					}
 				}
 				wp_set_object_terms( $id, $ids, $tax, false );

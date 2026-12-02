@@ -24,7 +24,7 @@ final class LivePull_Admin {
 		add_action( 'admin_init', array( __CLASS__, 'resume_copy' ) );
 		add_action( 'admin_post_livepull_save', array( __CLASS__, 'save' ) );
 		add_action( 'admin_post_livepull_schedule', array( __CLASS__, 'save_schedule' ) );
-		foreach ( array( 'status', 'pull', 'resolve', 'local_changes', 'cancel', 'restore', 'full', 'forget_held', 'compare', 'health', 'diagnostics' ) as $a ) {
+		foreach ( array( 'status', 'pull', 'resolve', 'local_changes', 'cancel', 'restore', 'full', 'forget_held', 'compare', 'health', 'diagnostics', 'push_plan', 'push' ) as $a ) {
 			add_action( 'wp_ajax_livepull_' . $a, array( __CLASS__, 'ajax_' . $a ) );
 		}
 	}
@@ -127,6 +127,41 @@ final class LivePull_Admin {
 			LivePull_Config::save_groups( $on );
 			wp_safe_redirect( self::url( array( 'tab' => 'settings', 'msg' => 'groups' ) ) );
 			exit;
+		} elseif ( 'push_allow' === $do ) {
+			$ttls = array( '1h' => HOUR_IN_SECONDS, '1d' => DAY_IN_SECONDS, '7d' => 7 * DAY_IN_SECONDS, '30d' => 30 * DAY_IN_SECONDS, 'never' => 0 );
+			$when = isset( $_POST['expires'] ) ? sanitize_key( wp_unslash( $_POST['expires'] ) ) : '1d';
+			$code = LivePull_Push::enable( isset( $ttls[ $when ] ) ? $ttls[ $when ] : DAY_IN_SECONDS );
+			if ( ! is_wp_error( $code ) ) {
+				// Shown once, on the next screen, to this administrator only.
+				set_transient( 'livepull_push_code_' . get_current_user_id(), $code, 10 * MINUTE_IN_SECONDS );
+			}
+			$msg = 'pushon';
+		} elseif ( 'push_off' === $do ) {
+			LivePull_Push::disable();
+			$msg = 'pushoff';
+		} elseif ( 'push_undo' === $do ) {
+			$id = isset( $_POST['push'] ) ? sanitize_text_field( wp_unslash( $_POST['push'] ) ) : '';
+			$r  = LivePull_Push::undo( $id, ! empty( $_POST['force'] ) );
+			if ( is_wp_error( $r ) ) {
+				set_transient( 'livepull_push_msg_' . get_current_user_id(), array( 'push' => $id, 'error' => $r->get_error_message(), 'changed' => 'livepull_push_undo_changed' === $r->get_error_code() ), 10 * MINUTE_IN_SECONDS );
+				$msg = '';
+			} else {
+				$msg = 'pushundone';
+			}
+		} elseif ( 'push_code' === $do ) {
+			$r = LivePull_Pusher::connect( isset( $_POST['push_code'] ) ? sanitize_text_field( wp_unslash( $_POST['push_code'] ) ) : '' );
+			if ( is_wp_error( $r ) ) {
+				set_transient( 'livepull_push_msg_' . get_current_user_id(), array( 'error' => $r->get_error_message() ), 10 * MINUTE_IN_SECONDS );
+				$msg = '';
+			} else {
+				$msg = 'pushcode';
+			}
+			wp_safe_redirect( self::url( array_filter( array( 'tab' => 'push', 'msg' => $msg ) ) ) );
+			exit;
+		} elseif ( 'push_forget' === $do ) {
+			LivePull_Pusher::disconnect();
+			wp_safe_redirect( self::url( array( 'tab' => 'push' ) ) );
+			exit;
 		} elseif ( 'generate' === $do && ! defined( 'LIVEPULL_SECRET' ) ) {
 			update_option( 'livepull_secret', bin2hex( random_bytes( 32 ) ), false );
 			$msg = 'key';
@@ -161,7 +196,7 @@ final class LivePull_Admin {
 	private static function current_tab() {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only picks which tab is open.
 		$tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : 'pull';
-		return in_array( $tab, array( 'pull', 'conflicts', 'history', 'copy', 'backups', 'settings' ), true ) ? $tab : 'pull';
+		return in_array( $tab, array( 'pull', 'push', 'conflicts', 'history', 'copy', 'backups', 'settings' ), true ) ? $tab : 'pull';
 	}
 
 	/** "live", "local" or "" (not chosen yet). A site connected to live is always local. */
@@ -188,6 +223,10 @@ final class LivePull_Admin {
 			'groups'       => __( 'Saved. From now on, pulls follow these choices. Anything you just switched on that already exists on live comes across with More options → "Compare all content with live" on your next pull.', 'livepull' ),
 			'badcode'      => __( 'That connection code isn\'t valid. Copy it again from Tools → LivePull on the live site (use the Copy button).', 'livepull' ),
 			'nourl'        => __( 'Paste the connection code from the live site, or fill in its URL and key.', 'livepull' ),
+			'pushon'       => __( 'Pushes allowed. Copy the push code below into your staging site.', 'livepull' ),
+			'pushoff'      => __( 'Pushes switched off. The push key no longer works.', 'livepull' ),
+			'pushundone'   => __( 'Push undone: everything it changed is back as it was, and what it added is gone.', 'livepull' ),
+			'pushcode'     => __( 'Push code saved.', 'livepull' ),
 		);
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only picks which fixed message to show after a redirect.
 		$msg = isset( $_GET['msg'] ) ? sanitize_key( wp_unslash( $_GET['msg'] ) ) : ( isset( $_GET['restored'] ) ? 'restored' : '' );
@@ -197,6 +236,22 @@ final class LivePull_Admin {
 				<?php do_action( 'livepull_admin_title_actions' ); ?>
 			</h1>
 			<?php do_action( 'livepull_admin_notices' ); ?>
+			<?php
+			$push_msg = get_transient( 'livepull_push_msg_' . get_current_user_id() );
+			if ( $push_msg ) :
+				delete_transient( 'livepull_push_msg_' . get_current_user_id() );
+				?>
+				<div class="notice notice-error"><p><?php echo esc_html( $push_msg['error'] ); ?></p>
+				<?php if ( ! empty( $push_msg['changed'] ) ) : ?>
+					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" onsubmit="return confirm(<?php echo esc_attr( wp_json_encode( __( 'Undo anyway? The client\'s changes to those items since the push will be lost too.', 'livepull' ) ) ); ?>);">
+						<?php wp_nonce_field( 'livepull_save' ); ?>
+						<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="push_undo"><input type="hidden" name="force" value="1">
+						<input type="hidden" name="push" value="<?php echo esc_attr( $push_msg['push'] ); ?>">
+						<p><button class="button"><?php esc_html_e( 'Undo anyway', 'livepull' ); ?></button></p>
+					</form>
+				<?php endif; ?>
+				</div>
+			<?php endif; ?>
 			<?php if ( isset( $msgs[ $msg ] ) ) : ?>
 				<div class="notice notice-<?php echo in_array( $msg, array( 'badcode', 'nourl' ), true ) ? 'error' : 'success'; ?> is-dismissible"><p><?php echo esc_html( $msgs[ $msg ] ); ?></p></div>
 			<?php endif; ?>
@@ -308,7 +363,267 @@ final class LivePull_Admin {
 			<p class="livepull-switch"><?php self::role_button( 'local', __( 'Wrong one? This is my local copy', 'livepull' ) ); ?></p>
 		</div>
 		<?php
+		self::render_push_live();
 		self::render_source( true, __( 'Key, full copies and recent changes', 'livepull' ) );
+	}
+
+	/** Live: allow pushes from staging, and the pushes received (with undo). */
+	private static function render_push_live() {
+		LivePull_Push::cleanup_stale();
+		$s       = LivePull_Push::settings();
+		$on      = LivePull_Push::enabled();
+		$code    = get_transient( 'livepull_push_code_' . get_current_user_id() );
+		$records = LivePull_Push::records();
+		if ( $code ) {
+			delete_transient( 'livepull_push_code_' . get_current_user_id() );
+		}
+		?>
+		<div class="livepull-card" id="livepull-push-live">
+			<h2><?php esc_html_e( 'Pushes from staging', 'livepull' ); ?></h2>
+			<p><?php esc_html_e( 'Let your staging site send the pages, posts, media, menus and categories you\'ve changed there up to this site. Each item is checked against the client\'s edits here first, everything it changes is backed up, and any push can be undone below.', 'livepull' ); ?></p>
+			<?php if ( $code ) : ?>
+				<p><strong><?php esc_html_e( 'Push code', 'livepull' ); ?></strong> <?php esc_html_e( '(shown once: copy it now into Push to live on your staging site)', 'livepull' ); ?></p>
+				<p class="livepull-copy livepull-copy-big"><input type="password" readonly class="large-text code" value="<?php echo esc_attr( $code ); ?>" aria-label="<?php esc_attr_e( 'Push code', 'livepull' ); ?>"><button type="button" class="button livepull-reveal"><?php esc_html_e( 'Show', 'livepull' ); ?></button><button type="button" class="button button-primary livepull-copy-btn"><?php esc_html_e( 'Copy', 'livepull' ); ?></button></p>
+				<p class="description"><?php esc_html_e( 'It lets a site change content here. Treat it like a password.', 'livepull' ); ?></p>
+			<?php endif; ?>
+			<?php if ( $on ) : ?>
+				<p class="livepull-statusline is-ok"><span class="livepull-dot"></span>
+					<?php
+					echo esc_html( empty( $s['expires'] )
+						? __( 'Pushes are allowed until you switch them off.', 'livepull' )
+						/* translators: %s: how long until pushes switch off */
+						: sprintf( __( 'Pushes are allowed for another %s.', 'livepull' ), human_time_diff( time(), (int) $s['expires'] ) ) );
+					?>
+				</p>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="livepull-inline">
+					<?php wp_nonce_field( 'livepull_save' ); ?>
+					<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="push_off">
+					<button class="button"><?php esc_html_e( 'Switch pushes off', 'livepull' ); ?></button>
+				</form>
+			<?php else : ?>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+					<?php wp_nonce_field( 'livepull_save' ); ?>
+					<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="push_allow">
+					<p><label for="livepull-push-expires"><?php esc_html_e( 'Allow pushes for', 'livepull' ); ?></label>
+						<select name="expires" id="livepull-push-expires">
+							<option value="1h"><?php esc_html_e( '1 hour', 'livepull' ); ?></option>
+							<option value="1d" selected><?php esc_html_e( '1 day', 'livepull' ); ?></option>
+							<option value="7d"><?php esc_html_e( '7 days', 'livepull' ); ?></option>
+							<option value="30d"><?php esc_html_e( '30 days', 'livepull' ); ?></option>
+							<option value="never"><?php esc_html_e( 'Until I switch them off', 'livepull' ); ?></option>
+						</select>
+						<button class="button button-primary"><?php esc_html_e( 'Allow pushes', 'livepull' ); ?></button></p>
+					<p class="description"><?php esc_html_e( 'Pushes are written with your account\'s permissions. Allowing them again makes a new push code; the old one stops working.', 'livepull' ); ?></p>
+				</form>
+			<?php endif; ?>
+
+			<?php if ( $records ) : ?>
+				<h3><?php esc_html_e( 'Recent pushes', 'livepull' ); ?></h3>
+				<table class="widefat striped livepull-table"><thead><tr><th><?php esc_html_e( 'When', 'livepull' ); ?></th><th><?php esc_html_e( 'From', 'livepull' ); ?></th><th><?php esc_html_e( 'What happened', 'livepull' ); ?></th><th></th></tr></thead><tbody>
+				<?php foreach ( $records as $r ) : ?>
+					<?php
+					$rep   = isset( $r['report'] ) ? (array) $r['report'] : array();
+					$items = array_merge( isset( $rep['created'] ) ? (array) $rep['created'] : array(), isset( $rep['updated'] ) ? (array) $rep['updated'] : array(), isset( $rep['deleted'] ) ? (array) $rep['deleted'] : array() );
+					$what  = array(
+						'done'   => LivePull_History::summary( array( 'created_count' => count( isset( $rep['created'] ) ? (array) $rep['created'] : array() ), 'updated_count' => count( isset( $rep['updated'] ) ? (array) $rep['updated'] : array() ), 'deleted_count' => count( isset( $rep['deleted'] ) ? (array) $rep['deleted'] : array() ), 'files' => isset( $rep['files'] ) ? (int) $rep['files'] : 0 ) ),
+						/* translators: %s: when it was undone */
+						'undone' => sprintf( __( 'Undone %s ago', 'livepull' ), isset( $r['undone_at'] ) ? human_time_diff( (int) $r['undone_at'] ) : '' ),
+						'failed' => __( 'Stopped and put back: ', 'livepull' ) . ( isset( $r['error'] ) ? $r['error'] : '' ),
+						'open'   => __( 'In progress…', 'livepull' ),
+					);
+					?>
+					<tr>
+						<td><?php echo esc_html( wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) $r['time'] ) ); ?><br><span class="description"><?php echo esc_html( $r['user'] ); ?></span></td>
+						<td><?php echo esc_html( preg_replace( '#^https?://#', '', $r['from'] ) ); ?></td>
+						<td><?php echo esc_html( isset( $what[ $r['status'] ] ) ? $what[ $r['status'] ] : $r['status'] ); ?>
+							<?php if ( $items ) : ?>
+								<details class="livepull-menu-links"><summary><?php esc_html_e( 'Items', 'livepull' ); ?></summary><ul><?php foreach ( array_slice( $items, 0, 100 ) as $label ) : ?><li><?php echo esc_html( $label ); ?></li><?php endforeach; ?></ul></details>
+							<?php endif; ?>
+						</td>
+						<td class="livepull-row-actions">
+							<?php if ( 'done' === $r['status'] ) : ?>
+								<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="livepull-inline" onsubmit="return confirm(<?php echo esc_attr( wp_json_encode( __( 'Undo this push? Everything it changed goes back exactly as it was, and what it added is removed.', 'livepull' ) ) ); ?>);">
+									<?php wp_nonce_field( 'livepull_save' ); ?>
+									<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="push_undo">
+									<input type="hidden" name="push" value="<?php echo esc_attr( $r['id'] ); ?>">
+									<button class="button"><?php esc_html_e( 'Undo this push', 'livepull' ); ?></button>
+								</form>
+							<?php endif; ?>
+						</td>
+					</tr>
+				<?php endforeach; ?>
+				</tbody></table>
+			<?php endif; ?>
+		</div>
+		<?php
+	}
+
+	/** Staging: the Push to live tab. */
+	private static function render_push_local() {
+		$remote = LivePull_Pusher::remote();
+		?>
+		<?php if ( ! $remote ) : ?>
+			<div class="livepull-card">
+				<h2><?php esc_html_e( 'Push your changes up to live', 'livepull' ); ?></h2>
+				<p><?php esc_html_e( 'Send the pages, posts, media, menus and categories you\'ve changed here up to the live site, without touching anything the client changed there. Live checks every item first, backs up everything it changes, and can undo any push.', 'livepull' ); ?></p>
+				<ol class="livepull-steps">
+					<li><?php self::kses_e( __( 'On the <strong>live</strong> site, open <strong>Tools → LivePull</strong> and press <strong>Allow pushes</strong>.', 'livepull' ) ); ?></li>
+					<li><?php esc_html_e( 'Copy the push code it shows and paste it here:', 'livepull' ); ?></li>
+				</ol>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+					<?php wp_nonce_field( 'livepull_save' ); ?>
+					<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="push_code">
+					<p><input type="password" name="push_code" class="large-text code" placeholder="livepullpush1:…" autocomplete="off" aria-label="<?php esc_attr_e( 'Push code', 'livepull' ); ?>"></p>
+					<p><button class="button button-primary"><?php esc_html_e( 'Save push code', 'livepull' ); ?></button></p>
+				</form>
+			</div>
+		<?php else : ?>
+			<div class="livepull-card">
+				<h2><?php esc_html_e( 'Push your changes up to live', 'livepull' ); ?></h2>
+				<p><?php esc_html_e( 'See what you\'ve changed here since your last pull, tick what should go up, then push. Anything the client also changed on live is left unticked so their work is never overwritten by accident.', 'livepull' ); ?></p>
+				<p><button type="button" class="button button-primary" id="livepull-push-check"><?php esc_html_e( 'Check what to push', 'livepull' ); ?></button></p>
+				<div id="livepull-push-list"></div>
+				<div id="livepull-push-result"></div>
+				<p class="description">
+					<?php
+					echo esc_html( sprintf( /* translators: %s: live site address */ __( 'Pushing to %s.', 'livepull' ), preg_replace( '#^https?://#', '', $remote['url'] ) ) );
+					if ( ! empty( $remote['expires'] ) ) {
+						echo ' ' . esc_html( (int) $remote['expires'] > time()
+							/* translators: %s: time left */
+							? sprintf( __( 'The push code expires in %s.', 'livepull' ), human_time_diff( time(), (int) $remote['expires'] ) )
+							: __( 'The push code has expired: allow pushes again on live and paste the new code.', 'livepull' ) );
+					}
+					?>
+				</p>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="livepull-inline">
+					<?php wp_nonce_field( 'livepull_save' ); ?>
+					<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="push_forget">
+					<button class="button-link"><?php esc_html_e( 'Use a different push code', 'livepull' ); ?></button>
+				</form>
+			</div>
+		<?php endif; ?>
+		<?php
+	}
+
+	/** The pick list for a push. */
+	public static function push_plan_table( array $plan ) {
+		$rows = $plan['items'];
+		if ( ! $rows ) {
+			echo '<p class="livepull-empty">' . esc_html__( 'Nothing changed here since your last pull, so there\'s nothing to push.', 'livepull' ) . '</p>';
+			return;
+		}
+		// Menus are one row: the menu and its links go together.
+		$menus = array();
+		$other = array();
+		foreach ( $rows as $r ) {
+			if ( '' !== $r['menu'] ) {
+				$menus[ $r['menu'] ][] = $r;
+			} else {
+				$other[] = $r;
+			}
+		}
+		$groups = array(
+			'new'    => __( 'New here', 'livepull' ),
+			'edit'   => __( 'Changed here', 'livepull' ),
+			'delete' => __( 'Deleted here (pages go to live\'s Bin; tick to include)', 'livepull' ),
+		);
+		echo '<table class="widefat livepull-table livepull-push-table"><tbody>';
+		foreach ( $groups as $action => $title ) {
+			$in = array_filter( $other, function ( $r ) use ( $action ) {
+				return $r['action'] === $action;
+			} );
+			if ( ! $in ) {
+				continue;
+			}
+			echo '<tr class="livepull-push-group"><th colspan="3">' . esc_html( $title ) . '</th></tr>';
+			foreach ( $in as $r ) {
+				self::push_row( array( $r['key'] ), $r['label'], $r['action'], $r['conflict'], $r['blocked'] );
+			}
+		}
+		if ( $menus ) {
+			echo '<tr class="livepull-push-group"><th colspan="3">' . esc_html__( 'Menus', 'livepull' ) . '</th></tr>';
+			foreach ( $menus as $sid => $items ) {
+				$keys     = wp_list_pluck( $items, 'key' );
+				$conflict = (bool) array_filter( wp_list_pluck( $items, 'conflict' ) );
+				$links    = array();
+				foreach ( $items as $r ) {
+					if ( 0 === strpos( $r['key'], 'post:' ) ) {
+						$links[] = preg_replace( '/ in the ".*" menu$/', '', $r['label'] ) . ( 'delete' === $r['action'] ? ' ' . __( '(removed)', 'livepull' ) : '' );
+					}
+				}
+				/* translators: %s: menu name */
+				$label = sprintf( __( 'Menu "%s"', 'livepull' ), isset( $plan['menus'][ $sid ] ) ? $plan['menus'][ $sid ] : '' );
+				self::push_row( $keys, $label, 'menu', $conflict, '', $links );
+			}
+		}
+		echo '</tbody></table>';
+		if ( ! empty( $plan['skipped'] ) ) {
+			echo '<p class="description">' . esc_html__( 'Not pushed (settings and comments stay separate on each site): ', 'livepull' ) . esc_html( implode( ', ', $plan['skipped'] ) ) . '</p>';
+		}
+		echo '<p><button type="button" class="button button-primary" id="livepull-push-go">' . esc_html__( 'Push to live', 'livepull' ) . '</button> <span class="livepull-push-count description"></span></p>';
+	}
+
+	private static function push_row( array $keys, $label, $action, $conflict, $blocked, array $links = array() ) {
+		$checked = ! $conflict && ! $blocked && 'delete' !== $action;
+		$note    = $blocked ? $blocked : ( $conflict ? __( 'Changed on live too since your last pull. Left out so the client\'s edit isn\'t lost: pull first, or tick "Replace live\'s version".', 'livepull' ) : '' );
+		echo '<tr data-keys="' . esc_attr( implode( ',', $keys ) ) . '"' . ( 1 === count( $keys ) ? ' data-key="' . esc_attr( $keys[0] ) . '"' : '' ) . ( $conflict ? ' class="is-conflict"' : '' ) . '>';
+		echo '<td class="check-column"><input type="checkbox" class="livepull-push-pick"' . ( $checked ? ' checked' : '' ) . ( $blocked || $conflict ? ' disabled' : '' ) . ' aria-label="' . esc_attr( $label ) . '"></td>';
+		echo '<td>' . esc_html( $label );
+		if ( $links ) {
+			echo '<details class="livepull-menu-links"><summary>' . esc_html( sprintf( /* translators: %d: number of links */ _n( '%d link changed', '%d links changed', count( $links ), 'livepull' ), count( $links ) ) ) . '</summary><ul>';
+			foreach ( $links as $l ) {
+				echo '<li>' . esc_html( $l ) . '</li>';
+			}
+			echo '</ul></details>';
+		}
+		if ( $note ) {
+			echo '<br><span class="description">' . esc_html( $note ) . '</span>';
+		}
+		echo '</td><td class="livepull-row-actions">';
+		if ( $conflict && 1 === count( $keys ) ) {
+			echo '<button type="button" class="button-link livepull-compare-btn">' . esc_html__( 'Compare', 'livepull' ) . '</button> ';
+		}
+		if ( $conflict ) {
+			echo '<label><input type="checkbox" class="livepull-push-force"> ' . esc_html__( 'Replace live\'s version', 'livepull' ) . '</label>';
+		}
+		echo '</td></tr>';
+	}
+
+	public static function ajax_push_plan() {
+		check_ajax_referer( 'livepull' );
+		self::guard();
+		$plan = LivePull_Pusher::plan();
+		if ( is_wp_error( $plan ) ) {
+			wp_send_json_error( array( 'message' => $plan->get_error_message() ) );
+		}
+		wp_send_json_success( array( 'html' => self::capture( array( __CLASS__, 'push_plan_table' ), $plan ), 'count' => count( $plan['items'] ) ) );
+	}
+
+	public static function ajax_push() {
+		check_ajax_referer( 'livepull' );
+		self::guard();
+		$step = isset( $_POST['step'] ) ? sanitize_key( wp_unslash( $_POST['step'] ) ) : '';
+		if ( 'start' === $step ) {
+			$state = LivePull_Pusher::start( self::posted_keys( 'keys' ), self::posted_keys( 'force' ) );
+		} else {
+			$state = LivePull_Pusher::current();
+			if ( ! $state ) {
+				wp_send_json_error( array( 'message' => __( 'No push is running.', 'livepull' ) ) );
+			}
+			$state = LivePull_Pusher::step( $state );
+		}
+		if ( is_wp_error( $state ) ) {
+			$data = $state->get_error_data();
+			wp_send_json_error( array( 'message' => $state->get_error_message() . ( 'start' === $step ? '' : ' ' . __( 'Live was put back as it was.', 'livepull' ) ), 'code' => $state->get_error_code(), 'conflicts' => isset( $data['conflicts'] ) ? $data['conflicts'] : array() ) );
+		}
+		wp_send_json_success( array(
+			'done'     => ! empty( $state['done'] ),
+			'phase'    => $state['phase'],
+			'progress' => $state['progress'],
+			'id'       => $state['id'],
+			'report'   => ! empty( $state['done'] ) ? $state['report'] : null,
+			'history_html' => ! empty( $state['done'] ) ? self::capture( array( __CLASS__, 'history_table' ), LivePull_History::all() ) : '',
+		) );
 	}
 
 	/** Local copy connected to live: status line, then tabs. */
@@ -318,6 +633,7 @@ final class LivePull_Admin {
 		$history   = LivePull_History::all();
 		$tabs      = array(
 			'pull'      => __( 'Pull', 'livepull' ),
+			'push'      => __( 'Push to live', 'livepull' ),
 			'conflicts' => __( 'Conflicts', 'livepull' ),
 			'history'   => __( 'History', 'livepull' ),
 			'copy'      => __( 'Copy everything', 'livepull' ),
@@ -396,6 +712,10 @@ final class LivePull_Admin {
 		</section>
 
 		<?php // ----------------------------------------------------------- Conflicts ?>
+ <section class="livepull-panel" data-panel="push" <?php echo 'push' === $tab ? '' : 'hidden'; ?>>
+			<?php self::render_push_local(); ?>
+		</section>
+
 		<section class="livepull-panel" data-panel="conflicts" <?php echo 'conflicts' === $tab ? '' : 'hidden'; ?>>
 			<p class="description"><?php self::kses_e( __( 'These changed on live <em>and</em> here since the last pull. Your version stays until you choose. <strong>Compare</strong> shows the differences side by side.', 'livepull' ) ); ?></p>
 			<div id="livepull-conflicts"><?php self::conflicts_table( $conflicts ); ?></div>
@@ -492,6 +812,9 @@ final class LivePull_Admin {
 			'pull'    => __( 'Pull', 'livepull' ),
 			'copy'    => __( 'Copy everything', 'livepull' ),
 			'restore' => __( 'Restored a backup', 'livepull' ),
+			'push'      => __( 'Pushed to live', 'livepull' ),
+			'push-in'   => __( 'Push received', 'livepull' ),
+			'push-undo' => __( 'Push undone', 'livepull' ),
 		);
 		$sources = array(
 			'scheduled' => __( 'scheduled', 'livepull' ),

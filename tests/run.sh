@@ -75,7 +75,7 @@ PHP
 stop_servers() { pkill -f "php -S localhost:$LIVE_PORT" 2>/dev/null; pkill -f "php -S localhost:$LOCAL_PORT" 2>/dev/null; true; }
 
 scenarios=()
-if [ $# -gt 0 ]; then for s in "$@"; do scenarios+=("$ROOT/tests/scenarios/$s.php"); done
+if [ $# -gt 0 ]; then for s in "$@"; do [ "$s" = "push" ] || scenarios+=("$ROOT/tests/scenarios/$s.php"); done
 else for s in "$ROOT"/tests/scenarios/*.php; do scenarios+=("$s"); done; fi
 
 mkdir -p "$WORK"; rm -rf "$STATE"; mkdir -p "$STATE"
@@ -132,6 +132,76 @@ say "3. Copy everything from live (full copy) and render check"
 run_phase "$LIVE" before_copy | grep -v PASS || true
 wp --path="$LOCAL" livepull clone --yes 2>&1 | tail -2
 run_phase "$LOCAL" verify_full | tee "$WORK/out-full.txt"; count "$WORK/out-full.txt"
+
+if [ $# -eq 0 ] || [[ " $* " == *" push "* ]]; then
+say "4. Push from local to live"
+# Failure injection for the rollback tests (only when the test option is set).
+cat > "$LIVE/wp-content/mu-plugins/test-push-fail.php" <<'PHP'
+<?php add_action( 'livepull_push_before_chunk', function ( $start ) {
+	if ( get_option( 'livepull_test_fail_chunk' ) && $start > 0 ) {
+		throw new RuntimeException( 'test failure after the first chunk' );
+	}
+} );
+PHP
+PUSH_CODE=$(wp --path="$LIVE" --user=1 livepull push-allow --expires=1d 2>&1 | grep -o 'livepullpush1:[A-Za-z0-9+/=]*')
+PT="$ROOT/tests/push.php"
+S() { wp --path="$LOCAL" --user=1 eval-file "$PT" "$@" 2>&1 | sed 's#^#  [push] #'; }
+P() { wp --path="$LIVE" --user=1 eval-file "$PT" "$@" 2>&1 | sed 's#^#  [push] #'; }
+{
+	S connect "$PUSH_CODE"
+	say "   A. Pushing new and changed content"
+	S a_make; S a_push_some; P a_verify_some
+	P fp_save before_a
+	S a_push_all; P a_verify; P a_match; S a_after
+	say "   B. Undo puts live back exactly"
+	P undo_latest; P fp_check before_a; S b_staging_again
+	S a_push_all; P a_verify; P a_match
+	say "   C. Conflicts with the client's edits"
+	S c_staging_edit; P c_client_edit; S c_push; P c_verify_kept
+	S c_race; P c_race_client; S c_race_push
+	P fp_save before_c; S c_force; P c_verify_forced
+	P undo_latest; P fp_check before_c; P c_verify_unforced
+	S c_force; P undo_refuses_changed
+	say "   D. Failures part-way are put back"
+	S d_make; P d_arm; P fp_save before_d
+	S d_push_fails; P fp_check before_d; P d_verify_failed; P d_disarm
+	S d_abandon; P d_stale; P fp_check before_d
+	S d_push_ok
+	say "   E. Deletions"
+	S e_make; P e_client_comment; S e_delete
+	P fp_save before_e; S e_push_deletions; P e_verify
+	P undo_latest; P fp_check before_e
+	say "   F. Security"
+	S f_security; P f_live_states
+	P f_expire; S f_expect livepull_push_expired
+	P f_demote; S f_expect livepull_push_user
+	P f_off; S f_expect livepull_push_off
+	P f_restore
+	P f_busy; S f_expect_busy; P f_unbusy
+	say "   G. Page builders and scripts"
+	S g_make; P g_verify
+	say "   J. Look-alikes on live are never taken over"
+	P j_live; S j_staging; P j_verify
+	P fp_save before_j; S j_clash; P fp_check before_j; P j_clash_verify
+	say "   H. Randomised rounds"
+	for r in $(seq 1 ${LIVEPULL_PUSH_ROUNDS:-12}); do
+		S h_staging "$r"; P h_live "$r"
+		if [ $((r % 3)) -eq 0 ]; then P fp_save "h$r"; fi
+		P h_before "$r"; S h_push "$r"; P h_verify "$r"
+		if [ $((r % 3)) -eq 0 ]; then P undo_latest; P fp_check "h$r"; fi
+	done
+	say "   I. The terminal commands"
+	wp --path="$LOCAL" --user=1 post create --post_title="Pushed from the terminal" --post_status=publish >/dev/null
+	out=$(wp --path="$LOCAL" --user=1 livepull push --all --yes 2>&1)
+	echo "$out" | grep -q "^Success: Pushed" && echo "  [push] PASS: wp livepull push --all works" || echo "  [push] FAIL: wp livepull push --all: $out"
+	id=$(wp --path="$LIVE" --user=1 livepull pushes --format=csv 2>/dev/null | sed -n 2p | cut -d, -f1)
+	[ -n "$(wp --path="$LIVE" post list --title='Pushed from the terminal' --format=ids)" ] && echo "  [push] PASS: the terminal push reached live" || echo "  [push] FAIL: the terminal push didn't reach live"
+	out=$(wp --path="$LIVE" --user=1 livepull push-undo "$id" 2>&1)
+	echo "$out" | grep -q "^Success" && echo "  [push] PASS: wp livepull push-undo works" || echo "  [push] FAIL: wp livepull push-undo: $out"
+	[ -z "$(wp --path="$LIVE" post list --title='Pushed from the terminal' --format=ids)" ] && echo "  [push] PASS: the terminal undo removed it" || echo "  [push] FAIL: the terminal undo left it"
+} | tee "$WORK/out-push.txt"
+count "$WORK/out-push.txt"
+fi
 
 say "Result: $pass passed, $fail failed"
 [ "${LIVEPULL_TEST_KEEP:-}" = "1" ] || stop_servers

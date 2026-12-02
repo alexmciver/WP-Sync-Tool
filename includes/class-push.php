@@ -1,0 +1,1193 @@
+<?php
+/**
+ * Pushes, live side: accepts the items a staging site sends, after checking each one against
+ * what the client changed on live, with an exact backup of everything it touches and undo.
+ *
+ * Safety model (every step is on by default; none can be skipped from staging):
+ *  - A separate push key, off until an administrator here switches pushes on, optionally
+ *    expiring. It is stored only as a hash. The read-only pull key can never push.
+ *  - Writes run as the administrator who switched pushes on (WordPress's own rules apply,
+ *    e.g. unfiltered HTML), and only over https unless this is a development host.
+ *  - Conflict check: an item the client changed on live after staging's last pull is refused
+ *    unless staging explicitly forces it.
+ *  - Before writing, the exact database rows of every object the push will change (and what a
+ *    deletion would knock on: comments, child categories, menu links) are saved. Undo, and
+ *    the automatic rollback when anything fails, put those rows back and remove what the push
+ *    created, including uploaded files.
+ *  - One push at a time, and never alongside a pull or copy (the shared lock). A push that
+ *    goes quiet is rolled back after 15 minutes.
+ *
+ * @package LivePull
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+// Moving content between databases: direct, prepared queries on purpose, never cached.
+// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.SlowDBQuery
+
+final class LivePull_Push {
+
+	const OPTION  = 'livepull_push';      // Push key hash, expiry, user.
+	const RECORDS = 'livepull_pushes';    // Recent pushes (newest first).
+	const KEEP    = 20;
+	const PREFIX  = 'livepullpush1:';
+
+	/** Limits for one push. */
+	const MAX_ITEMS      = 2000;
+	const MAX_FILES      = 5000;
+	const MAX_ITEMS_SIZE = 104857600; // 100 MB of item data.
+	const MAX_FILE_SIZE  = 268435456; // 256 MB per media file.
+	const CHUNK          = 25;        // Items written per request.
+
+	/* ============================================================ Settings */
+
+	public static function settings() {
+		$s = get_option( self::OPTION, array() );
+		return is_array( $s ) ? $s : array();
+	}
+
+	/** Pushes are switched on, not expired, and the administrator who allowed them still is one. */
+	public static function enabled() {
+		$s = self::settings();
+		return ! empty( $s['hash'] ) && ( empty( $s['expires'] ) || (int) $s['expires'] > time() );
+	}
+
+	/**
+	 * Switch pushes on and make a new push key (any older key stops working).
+	 *
+	 * @param int $ttl Seconds until it switches itself off (0 = until switched off).
+	 * @return string|WP_Error the push code to paste on staging (shown once, never stored).
+	 */
+	public static function enable( $ttl ) {
+		$user = wp_get_current_user();
+		if ( ! $user || ! $user->exists() || ! user_can( $user, 'manage_options' ) ) {
+			return new WP_Error( 'livepull_push_user', 'Only an administrator can allow pushes.' );
+		}
+		$ttl = max( 0, (int) $ttl );
+		$key = wp_generate_password( 48, false );
+		update_option(
+			self::OPTION,
+			array(
+				'hash'    => hash( 'sha256', $key ),
+				'expires' => $ttl ? time() + $ttl : 0,
+				'user'    => (int) $user->ID,
+				'created' => time(),
+			),
+			false
+		);
+		LivePull_Config::maybe_install();
+		return self::PREFIX . base64_encode( wp_json_encode( array( 'u' => home_url(), 'k' => $key, 'e' => $ttl ? time() + $ttl : 0 ) ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- a code to copy, not obfuscation.
+	}
+
+	public static function disable() {
+		delete_option( self::OPTION );
+	}
+
+	/** @return array{0:string,1:string,2:int}|null [ live url, push key, expires ] */
+	public static function parse_code( $code ) {
+		$code = trim( (string) $code );
+		if ( 0 !== strpos( $code, self::PREFIX ) ) {
+			return null;
+		}
+		$data = json_decode( (string) base64_decode( substr( $code, strlen( self::PREFIX ) ), true ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- decoding the code the user pasted.
+		if ( ! is_array( $data ) || empty( $data['u'] ) || empty( $data['k'] ) || ! is_string( $data['u'] ) || ! is_string( $data['k'] ) || strlen( $data['k'] ) < 40 ) {
+			return null;
+		}
+		$url = esc_url_raw( $data['u'] );
+		return $url ? array( untrailingslashit( $url ), preg_replace( '/\s+/', '', $data['k'] ), isset( $data['e'] ) ? (int) $data['e'] : 0 ) : null;
+	}
+
+	/* ================================================================ REST */
+
+	public static function init() {
+		add_action( 'rest_api_init', array( __CLASS__, 'routes' ) );
+	}
+
+	public static function routes() {
+		foreach ( array( 'plan', 'missing', 'begin', 'file', 'items', 'apply', 'finish', 'rollback' ) as $step ) {
+			register_rest_route(
+				LivePull_Rest::NS,
+				'/push/' . $step,
+				array(
+					'methods'             => 'POST',
+					'callback'            => function ( WP_REST_Request $r ) use ( $step ) {
+						$body = $r->get_json_params();
+						if ( ! is_array( $body ) ) {
+							return self::error( 'livepull_push_bad', 'The request was not understood.', 400 );
+						}
+						try {
+							return call_user_func( array( __CLASS__, 'rest_' . $step ), $body );
+						} catch ( Throwable $e ) {
+							// Never leave a half-applied push behind.
+							if ( ! empty( $body['token'] ) ) {
+								$rec = self::record_by_token( (string) $body['token'] );
+								if ( $rec && 'open' === $rec['status'] ) {
+									self::rollback( $rec, 'Stopped by an error on live: ' . $e->getMessage() );
+								}
+							}
+							return self::error( 'livepull_push_failed', 'The push stopped because of an error on live (' . $e->getMessage() . '). Live has been put back as it was.', 500 );
+						}
+					},
+					'permission_callback' => array( __CLASS__, 'authorise' ),
+				)
+			);
+		}
+	}
+
+	public static function authorise( WP_REST_Request $request ) {
+		$given = (string) $request->get_header( 'x-livepull-push-key' );
+		$s     = self::settings();
+		if ( empty( $s['hash'] ) ) {
+			return self::error( 'livepull_push_off', 'Pushes aren\'t allowed on the live site. Switch them on in Tools → LivePull on live.', 403 );
+		}
+		if ( '' === $given || ! hash_equals( (string) $s['hash'], hash( 'sha256', $given ) ) ) {
+			return self::error( 'livepull_push_forbidden', 'The push key isn\'t valid (it may have been replaced). Copy a new push code from Tools → LivePull on live.', 403 );
+		}
+		if ( ! empty( $s['expires'] ) && (int) $s['expires'] <= time() ) {
+			return self::error( 'livepull_push_expired', 'Pushes to the live site have expired. Switch them on again in Tools → LivePull on live.', 403 );
+		}
+		if ( 'https' === wp_parse_url( home_url(), PHP_URL_SCHEME ) && ! is_ssl() ) {
+			return self::error( 'livepull_push_http', 'Pushes are only accepted over https.', 403 );
+		}
+		$user = get_userdata( (int) $s['user'] );
+		if ( ! $user || ! user_can( $user, 'manage_options' ) ) {
+			return self::error( 'livepull_push_user', 'The administrator who allowed pushes on live no longer is one. Switch pushes on again in Tools → LivePull on live.', 403 );
+		}
+		wp_set_current_user( $user->ID );
+		LivePull_Config::maybe_install();
+		return true;
+	}
+
+	private static function error( $code, $message, $status, array $data = array() ) {
+		return new WP_Error( $code, $message, array_merge( array( 'status' => $status ), $data ) );
+	}
+
+	/* ========================================================== Validation */
+
+	private static function valid_key( $key ) {
+		return is_string( $key ) && (bool) preg_match( '/^(post|term):[a-f0-9]{32}$/', $key );
+	}
+
+	/** @return string[]|WP_Error */
+	private static function keys_from( $list, $max = self::MAX_ITEMS ) {
+		if ( ! is_array( $list ) ) {
+			return array();
+		}
+		$list = array_values( array_unique( $list ) );
+		if ( count( $list ) > $max ) {
+			return self::error( 'livepull_push_big', sprintf( 'Too many items for one push (the most is %d). Push in smaller parts.', $max ), 400 );
+		}
+		foreach ( $list as $k ) {
+			if ( ! self::valid_key( $k ) ) {
+				return self::error( 'livepull_push_bad', 'The request contained an item LivePull doesn\'t push.', 400 );
+			}
+		}
+		return $list;
+	}
+
+	/**
+	 * Keys changed on live (by the client, not by pulls or pushes) after the given position in
+	 * live's change list.
+	 *
+	 * @return array<string,true>|WP_Error
+	 */
+	private static function live_changed_since( $cursor ) {
+		global $wpdb;
+		$cursor = (int) $cursor;
+		$table  = LivePull_Config::table();
+		$max    = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', $table ) );
+		$min    = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MIN(id) FROM %i', $table ) );
+		if ( $cursor <= 0 ) {
+			return self::error( 'livepull_push_pull_first', 'Pull from live first, so LivePull knows what the client has changed there before anything is pushed.', 409 );
+		}
+		if ( $cursor > $max ) {
+			return self::error( 'livepull_push_pull_first', 'Your site\'s place in live\'s change list doesn\'t match live (was live restored from a backup?). Pull from live first, then push.', 409 );
+		}
+		if ( $min && $cursor < $min - 1 ) {
+			return self::error( 'livepull_push_pull_first', 'It\'s been a long time since your last pull and live has tidied away older change history. Pull from live first, then push.', 409 );
+		}
+		$out = array();
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE source = 'local' AND id > %d AND object_type IN ('post','term')", $table, $cursor ) ) as $r ) {
+			$out[ $r->object_type . ':' . $r->sync_id ] = true;
+		}
+		return $out;
+	}
+
+	/* =============================================================== Steps */
+
+	/**
+	 * What would happen to each item: is it on live, what's it called there, would it conflict.
+	 * Read-only.
+	 */
+	public static function rest_plan( array $body ) {
+		self::cleanup_stale();
+		$keys = self::keys_from( isset( $body['keys'] ) ? $body['keys'] : array() );
+		if ( is_wp_error( $keys ) ) {
+			return $keys;
+		}
+		$changed = self::live_changed_since( isset( $body['cursor'] ) ? $body['cursor'] : 0 );
+		if ( is_wp_error( $changed ) ) {
+			return $changed;
+		}
+		$maps = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
+		$out  = array();
+		foreach ( $keys as $key ) {
+			list( $type, $sid ) = explode( ':', $key, 2 );
+			$id   = isset( $maps[ $type ][ $sid ] ) ? (int) $maps[ $type ][ $sid ] : 0;
+			$menu = '';
+			if ( $id && 'post' === $type && 'nav_menu_item' === get_post_type( $id ) ) {
+				$ids  = wp_get_object_terms( $id, 'nav_menu', array( 'fields' => 'ids' ) );
+				$menu = is_array( $ids ) && $ids ? (string) LivePull_Ids::for_term( (int) $ids[0], false ) : ''; // Read-only: never stamps a new ID.
+			}
+			$out[ $key ] = array(
+				'on_live'  => (bool) $id,
+				'label'    => $id ? LivePull_Importer::display_label( $key, $id, '' ) : '',
+				'conflict' => isset( $changed[ $key ] ),
+				'menu'     => $menu,
+			);
+		}
+		// Pushes from this site that were undone on live since it last asked: staging marks
+		// those items as its own changes again, so they can be pushed again.
+		$undone = array();
+		$since  = isset( $body['undone_since'] ) ? (int) $body['undone_since'] : 0;
+		$site   = isset( $body['site_key'] ) ? (string) $body['site_key'] : '';
+		foreach ( self::records() as $rec ) {
+			if ( 'undone' === $rec['status'] && $site && $site === $rec['site_key'] && (int) $rec['undone_at'] > $since ) {
+				$undone = array_merge( $undone, $rec['keys'] );
+			}
+		}
+		return array( 'items' => $out, 'undone' => array_values( array_unique( $undone ) ), 'now' => time(), 'expires' => (int) ( isset( self::settings()['expires'] ) ? self::settings()['expires'] : 0 ) );
+	}
+
+	/** Which referenced items and files live doesn't have yet. Read-only. */
+	public static function rest_missing( array $body ) {
+		$out = array( 'post' => array(), 'term' => array(), 'files' => array() );
+		foreach ( array( 'post', 'term' ) as $type ) {
+			$sids = isset( $body[ $type ] ) && is_array( $body[ $type ] ) ? array_slice( $body[ $type ], 0, self::MAX_ITEMS * 4 ) : array();
+			$map  = LivePull_Ids::map( $type );
+			foreach ( $sids as $sid ) {
+				if ( is_string( $sid ) && preg_match( '/^[a-f0-9]{32}$/', $sid ) && ! isset( $map[ $sid ] ) ) {
+					$out[ $type ][] = $sid;
+				}
+			}
+		}
+		$files = isset( $body['files'] ) && is_array( $body['files'] ) ? array_slice( $body['files'], 0, self::MAX_FILES ) : array();
+		foreach ( $files as $path ) {
+			$dest = is_string( $path ) ? LivePull_Importer::safe_dest( $path ) : null;
+			if ( $dest && ! file_exists( $dest ) ) {
+				$out['files'][] = $path;
+			}
+		}
+		return $out;
+	}
+
+	/** Check everything again, take the lock and open the push. */
+	public static function rest_begin( array $body ) {
+		self::cleanup_stale();
+		$keys  = self::keys_from( isset( $body['keys'] ) ? $body['keys'] : array() );
+		$force = self::keys_from( isset( $body['force'] ) ? $body['force'] : array() );
+		$deps  = self::keys_from( isset( $body['deps'] ) ? $body['deps'] : array(), self::MAX_ITEMS * 2 );
+		foreach ( array( $keys, $force, $deps ) as $k ) {
+			if ( is_wp_error( $k ) ) {
+				return $k;
+			}
+		}
+		if ( ! $keys ) {
+			return self::error( 'livepull_push_empty', 'Nothing to push.', 400 );
+		}
+		$staging = isset( $body['staging'] ) && is_array( $body['staging'] ) ? $body['staging'] : array();
+		foreach ( array( 'home', 'siteurl', 'upload_baseurl' ) as $k ) {
+			if ( empty( $staging[ $k ] ) || ! is_string( $staging[ $k ] ) || ! wp_http_validate_url( $staging[ $k ] ) && ! preg_match( '#^https?://#', $staging[ $k ] ) ) {
+				return self::error( 'livepull_push_bad', 'The request was not understood (site addresses).', 400 );
+			}
+		}
+		$site_key = isset( $body['site_key'] ) && is_string( $body['site_key'] ) && preg_match( '/^[a-f0-9]{32}$/', $body['site_key'] ) ? $body['site_key'] : '';
+		if ( '' === $site_key || LivePull_Config::site_key() === $site_key ) {
+			return self::error( 'livepull_push_bad', 'A site can\'t push to itself.', 400 );
+		}
+
+		// Conflicts: changed on live since staging's last pull, and not forced.
+		$changed = self::live_changed_since( isset( $body['cursor'] ) ? $body['cursor'] : 0 );
+		if ( is_wp_error( $changed ) ) {
+			return $changed;
+		}
+		$conflicts = array_values( array_diff( array_keys( array_intersect_key( array_flip( $keys ), $changed ) ), $force ) );
+		if ( $conflicts ) {
+			return self::error( 'livepull_push_conflict', 'Some items were changed on live since you last checked. Check what to push again.', 409, array( 'conflicts' => $conflicts ) );
+		}
+		// Dependencies are only ever things live doesn't have yet.
+		$maps = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
+		foreach ( $deps as $d ) {
+			list( $type, $sid ) = explode( ':', $d, 2 );
+			if ( isset( $maps[ $type ][ $sid ] ) ) {
+				return self::error( 'livepull_push_stale', 'Live has changed since you last checked. Check what to push again.', 409 );
+			}
+		}
+
+		// Files to send: only safe paths of allowed types, never over anything already there.
+		$files = array();
+		$list  = isset( $body['files'] ) && is_array( $body['files'] ) ? $body['files'] : array();
+		if ( count( $list ) > self::MAX_FILES ) {
+			return self::error( 'livepull_push_big', 'Too many media files for one push. Push in smaller parts.', 400 );
+		}
+		foreach ( $list as $f ) {
+			$path = is_array( $f ) && isset( $f['path'] ) && is_string( $f['path'] ) ? $f['path'] : '';
+			$size = is_array( $f ) && isset( $f['size'] ) ? (int) $f['size'] : -1;
+			$sha1 = is_array( $f ) && isset( $f['sha1'] ) && is_string( $f['sha1'] ) && preg_match( '/^[a-f0-9]{40}$/', $f['sha1'] ) ? $f['sha1'] : '';
+			$dest = LivePull_Importer::safe_dest( $path );
+			if ( ! $dest || $size < 0 || $size > self::MAX_FILE_SIZE || '' === $sha1 || LivePull_Config::is_work_path( $path ) ) {
+				return self::error( 'livepull_push_file', sprintf( 'A media file can\'t be pushed: %s', sanitize_text_field( $path ) ), 400 );
+			}
+			if ( ! self::allowed_type( $path ) ) {
+				return self::error( 'livepull_push_file', sprintf( 'Live doesn\'t accept this kind of file: %s', sanitize_text_field( basename( $path ) ) ), 400 );
+			}
+			if ( ! file_exists( $dest ) ) {
+				$files[ $path ] = array( 'size' => $size, 'sha1' => $sha1 );
+			}
+		}
+
+		$lock = LivePull_Puller::lock_acquire( 'push' );
+		if ( '' === $lock ) {
+			return self::error( 'livepull_push_busy', 'Live is busy with another pull, copy or push. Try again in a few minutes.', 409 );
+		}
+		$id  = gmdate( 'Ymd-His' ) . '-' . strtolower( wp_generate_password( 8, false ) );
+		$dir = LivePull_Config::work_dir( 'push' ) . '/' . $id;
+		if ( ! wp_mkdir_p( $dir ) ) {
+			LivePull_Puller::lock_release( $lock );
+			return self::error( 'livepull_push_disk', 'Live couldn\'t create its working folder for the push.', 500 );
+		}
+		LivePull_Backup::protect( $dir );
+		$token = wp_generate_password( 40, false );
+		$user  = wp_get_current_user();
+		$rec   = array(
+			'id'            => $id,
+			'token'         => hash( 'sha256', $token ),
+			'lock'          => $lock,
+			'status'        => 'open',
+			'stage'         => 'files',
+			'time'          => time(),
+			'active'        => time(),
+			'user'          => $user ? $user->user_login : '',
+			'from'          => esc_url_raw( $staging['home'] ),
+			'staging'       => array_map( 'esc_url_raw', array_intersect_key( $staging, array_flip( array( 'home', 'siteurl', 'upload_baseurl' ) ) ) ),
+			'site_key'      => $site_key,
+			'keys'          => $keys,
+			'deps'          => $deps,
+			'force'         => $force,
+			'files'         => $files,
+			'files_done'    => array(),
+			'created_files' => array(),
+			'items_bytes'   => 0,
+			'applied'       => 0,
+			'report'        => LivePull_Puller::empty_report(),
+		);
+		self::save_record( $rec );
+		return array( 'id' => $id, 'token' => $token, 'files' => array_keys( $files ) );
+	}
+
+	/** Media for the push, in pieces, in order. Written to its place only when complete and checked. */
+	public static function rest_file( array $body ) {
+		$rec = self::open_record( $body, array( 'files' ) );
+		if ( is_wp_error( $rec ) ) {
+			return $rec;
+		}
+		$path = isset( $body['path'] ) && is_string( $body['path'] ) ? $body['path'] : '';
+		if ( ! isset( $rec['files'][ $path ] ) || isset( $rec['files_done'][ $path ] ) ) {
+			return self::error( 'livepull_push_file', 'That file isn\'t part of this push.', 400 );
+		}
+		$spec   = $rec['files'][ $path ];
+		$part   = self::dir( $rec ) . '/' . md5( $path ) . '.part';
+		$offset = isset( $body['offset'] ) ? (int) $body['offset'] : -1;
+		$have   = file_exists( $part ) ? (int) filesize( $part ) : 0;
+		if ( $offset !== $have ) {
+			return self::error( 'livepull_push_file', 'A piece of a media file arrived out of order.', 409, array( 'offset' => $have ) );
+		}
+		$data = isset( $body['data'] ) && is_string( $body['data'] ) ? base64_decode( $body['data'], true ) : false; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- file content sent as JSON.
+		if ( false === $data || $have + strlen( $data ) > (int) $spec['size'] ) {
+			return self::error( 'livepull_push_file', 'A piece of a media file was damaged on the way.', 400 );
+		}
+		if ( '' !== $data && strlen( $data ) !== (int) file_put_contents( $part, $data, FILE_APPEND ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			self::rollback( $rec, 'Live ran out of disk space receiving media.' );
+			return self::error( 'livepull_push_disk', 'Live couldn\'t save a media file (is its disk full?). Nothing was changed.', 507 );
+		}
+		clearstatcache( true, $part );
+		if ( empty( $body['last'] ) ) {
+			self::touch( $rec );
+			return array( 'offset' => (int) filesize( $part ) );
+		}
+		if ( ! file_exists( $part ) && 0 === (int) $spec['size'] ) {
+			touch( $part );
+		}
+		if ( (int) filesize( $part ) !== (int) $spec['size'] || sha1_file( $part ) !== $spec['sha1'] ) {
+			wp_delete_file( $part );
+			return self::error( 'livepull_push_file', 'A media file arrived damaged. Try the push again.', 400 );
+		}
+		$dest = LivePull_Importer::safe_dest( $path );
+		if ( ! $dest || file_exists( $dest ) ) {
+			wp_delete_file( $part );
+			$rec['files_done'][ $path ] = true; // Arrived meanwhile: never overwrite.
+			self::save_record( $rec );
+			return array( 'done' => true );
+		}
+		wp_mkdir_p( dirname( $dest ) );
+		if ( ! @rename( $part, $dest ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.rename_rename
+			self::rollback( $rec, 'Live couldn\'t place a media file.' );
+			return self::error( 'livepull_push_disk', 'Live couldn\'t save a media file into its uploads folder. Nothing was changed.', 500 );
+		}
+		$rec['files_done'][ $path ] = true;
+		$rec['created_files'][]     = $path;
+		self::save_record( $rec );
+		return array( 'done' => true );
+	}
+
+	/** The items, in batches, kept on disk until all have arrived. */
+	public static function rest_items( array $body ) {
+		$rec = self::open_record( $body, array( 'files', 'items' ) );
+		if ( is_wp_error( $rec ) ) {
+			return $rec;
+		}
+		if ( 'files' === $rec['stage'] ) {
+			if ( count( $rec['files_done'] ) < count( $rec['files'] ) ) {
+				return self::error( 'livepull_push_order', 'Some media files haven\'t arrived yet.', 409 );
+			}
+			$rec['stage'] = 'items';
+		}
+		$items = isset( $body['items'] ) && is_array( $body['items'] ) ? $body['items'] : array();
+		$allow = array_flip( array_merge( $rec['keys'], $rec['deps'] ) );
+		$lines = '';
+		$pmap  = LivePull_Ids::map( 'post' );
+		foreach ( $items as $item ) {
+			$why = self::refuse_item( $item, $allow, $rec, $pmap );
+			if ( $why ) {
+				self::rollback( $rec, $why );
+				return self::error( 'livepull_push_item', $why . ' Nothing was changed.', 400 );
+			}
+			$lines .= wp_json_encode( $item ) . "\n";
+		}
+		$rec['items_bytes'] += strlen( $lines );
+		if ( $rec['items_bytes'] > self::MAX_ITEMS_SIZE ) {
+			self::rollback( $rec, 'Too much content for one push.' );
+			return self::error( 'livepull_push_big', 'Too much content for one push. Push in smaller parts. Nothing was changed.', 400 );
+		}
+		if ( '' !== $lines && strlen( $lines ) !== (int) file_put_contents( self::dir( $rec ) . '/items.jsonl', $lines, FILE_APPEND ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			self::rollback( $rec, 'Live ran out of disk space.' );
+			return self::error( 'livepull_push_disk', 'Live couldn\'t save the items (is its disk full?). Nothing was changed.', 507 );
+		}
+		self::save_record( $rec );
+		return array( 'received' => count( $items ) );
+	}
+
+	/** Why an incoming item is refused, or ''. */
+	private static function refuse_item( $item, array $allow, array $rec, array $pmap ) {
+		if ( ! is_array( $item ) || empty( $item['type'] ) || empty( $item['sync_id'] ) || ! is_string( $item['type'] ) || ! is_string( $item['sync_id'] ) ) {
+			return 'An item wasn\'t understood.';
+		}
+		$key = $item['type'] . ':' . $item['sync_id'];
+		if ( ! self::valid_key( $key ) || ! isset( $allow[ $key ] ) ) {
+			return 'An item wasn\'t part of the push that was checked.';
+		}
+		if ( ! empty( $item['deleted'] ) ) {
+			if ( ! in_array( $key, $rec['keys'], true ) ) {
+				return 'A deletion wasn\'t part of the push that was checked.';
+			}
+			if ( 'post' === $item['type'] ) {
+				$id = isset( $pmap[ $item['sync_id'] ] ) ? (int) $pmap[ $item['sync_id'] ] : 0;
+				if ( $id && 'attachment' === get_post_type( $id ) ) {
+					return 'Media is never deleted by a push. Delete it on live by hand if you need to.';
+				}
+			}
+			return '';
+		}
+		$refused = LivePull_Importer::refused( $item );
+		if ( $refused ) {
+			return $refused;
+		}
+		if ( 'post' === $item['type'] && ( empty( $item['post'] ) || ! is_array( $item['post'] ) ) ) {
+			return 'An item wasn\'t understood.';
+		}
+		// New media whose file name is already used on live: two media items would share one
+		// file (deleting either would delete the other's), so it's refused.
+		if ( 'post' === $item['type'] && 'attachment' === $item['post']['post_type'] && ! isset( $pmap[ $item['sync_id'] ] ) ) {
+			$file = isset( $item['meta']['_wp_attached_file'][0] ) ? (string) $item['meta']['_wp_attached_file'][0] : '';
+			$dest = '' !== $file ? LivePull_Importer::safe_dest( $file ) : null;
+			if ( $dest && file_exists( $dest ) && ! in_array( $file, (array) $rec['created_files'], true ) ) {
+				return sprintf( 'Live already has a different media file called %s. Upload it again on staging under another name, then push.', basename( $file ) );
+			}
+		}
+		if ( 'term' === $item['type'] && ( empty( $item['term'] ) || ! is_array( $item['term'] ) ) ) {
+			return 'An item wasn\'t understood.';
+		}
+		return '';
+	}
+
+	/**
+	 * Write the items, a chunk per request. The first call backs up everything the push will
+	 * change. Any error rolls the whole push back.
+	 */
+	public static function rest_apply( array $body ) {
+		$rec = self::open_record( $body, array( 'items', 'apply' ) );
+		if ( is_wp_error( $rec ) ) {
+			return $rec;
+		}
+		$items = self::load_items( $rec );
+		if ( is_wp_error( $items ) ) {
+			self::rollback( $rec, $items->get_error_message() );
+			return $items;
+		}
+		$got = array();
+		foreach ( $items as $i ) {
+			$got[ $i['type'] . ':' . $i['sync_id'] ] = true;
+		}
+		foreach ( array_merge( $rec['keys'], $rec['deps'] ) as $k ) {
+			if ( ! isset( $got[ $k ] ) ) {
+				self::rollback( $rec, 'Not every item arrived.' );
+				return self::error( 'livepull_push_item', 'Not every item arrived. Nothing was changed.', 400 );
+			}
+		}
+		$importer = self::importer( $rec, $items );
+
+		if ( 'items' === $rec['stage'] ) {
+			$snap = self::snapshot( $rec, $items, $importer );
+			if ( is_wp_error( $snap ) ) {
+				self::rollback( $rec, $snap->get_error_message() );
+				return $snap;
+			}
+			$rec['stage']   = 'apply';
+			$rec['applied'] = 0;
+			self::save_record( $rec );
+		}
+
+		$upserts = array_values( array_filter( LivePull_Importer::sort_items( $items ), function ( $i ) {
+			return empty( $i['deleted'] );
+		} ) );
+		$deletes = array_values( array_filter( $items, function ( $i ) {
+			return ! empty( $i['deleted'] );
+		} ) );
+		$total   = count( $upserts ) + count( $deletes );
+		$start   = (int) $rec['applied'];
+		$report  = $rec['report'];
+
+		/** Lets tests stop a push part-way, to check the rollback. */
+		do_action( 'livepull_push_before_chunk', $start, $rec );
+
+		if ( $start < count( $upserts ) ) {
+			$chunk = array_slice( $upserts, $start, self::CHUNK );
+			$r     = $importer->run( $chunk );
+			foreach ( isset( $r['downloads'] ) ? (array) $r['downloads'] : array() as $d ) {
+				$dest = LivePull_Importer::safe_dest( $d['path'] );
+				if ( $dest && ! file_exists( $dest ) ) {
+					$r['skipped'][] = 'A media file wasn\'t on the site pushing, so live doesn\'t have it either: ' . $d['path'];
+				}
+			}
+			$report = LivePull_Puller::merge_report( $report, $r );
+			if ( ! empty( $r['errors'] ) || ! empty( $r['conflicts'] ) ) {
+				$why = ! empty( $r['errors'] ) ? implode( ' ', array_slice( $r['errors'], 0, 3 ) ) : 'An item conflicted on live.';
+				self::rollback( $rec, $why );
+				return self::error( 'livepull_push_failed', 'The push stopped: ' . $why . ' Live has been put back as it was.', 500 );
+			}
+			$rec['applied'] = $start + count( $chunk );
+		} elseif ( $start < $total ) {
+			$errors = self::apply_deletes( $deletes, $report );
+			if ( $errors ) {
+				self::rollback( $rec, implode( ' ', $errors ) );
+				return self::error( 'livepull_push_failed', 'The push stopped: ' . implode( ' ', $errors ) . ' Live has been put back as it was.', 500 );
+			}
+			$rec['applied'] = $total;
+		}
+		$rec['report'] = $report;
+		self::save_record( $rec );
+		return array( 'applied' => (int) $rec['applied'], 'total' => $total, 'done' => (int) $rec['applied'] >= $total );
+	}
+
+	/** Deletions: pages and posts go to the Bin; menu links and categories are deleted. */
+	private static function apply_deletes( array $deletes, array &$report ) {
+		$errors = array();
+		LivePull_Logger::suspend();
+		$maps = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
+		foreach ( $deletes as $d ) {
+			$id = isset( $maps[ $d['type'] ][ $d['sync_id'] ] ) ? (int) $maps[ $d['type'] ][ $d['sync_id'] ] : 0;
+			if ( ! $id ) {
+				continue; // Already gone on live.
+			}
+			if ( 'post' === $d['type'] ) {
+				$type = get_post_type( $id );
+				// Already gone (WordPress removes a category's menu links with it), or already in the Bin.
+				if ( ! $type || ( 'nav_menu_item' !== $type && 'trash' === get_post_status( $id ) ) ) {
+					continue;
+				}
+				$label = LivePull_Importer::display_label( 'post:' . $d['sync_id'], $id, '' );
+				if ( 'attachment' === $type ) {
+					$errors[] = 'Media is never deleted by a push.';
+					continue;
+				}
+				$ok = 'nav_menu_item' === $type ? (bool) wp_delete_post( $id, true ) : (bool) wp_trash_post( $id );
+				if ( ! $ok ) {
+					$errors[] = 'Could not remove ' . $label . '.';
+					continue;
+				}
+				$report['deleted'][] = $label . ( 'nav_menu_item' === $type ? '' : ' (moved to the Bin)' );
+			} else {
+				$t = get_term( $id );
+				if ( ! $t || is_wp_error( $t ) ) {
+					continue;
+				}
+				$label = LivePull_Importer::display_label( 'term:' . $d['sync_id'], $id, '' );
+				$r     = wp_delete_term( $id, $t->taxonomy );
+				if ( ! $r || is_wp_error( $r ) ) {
+					$errors[] = 'Could not delete ' . $label . ( is_wp_error( $r ) ? ' (' . $r->get_error_message() . ')' : ' (it may be the default category)' ) . '.';
+					continue;
+				}
+				$report['deleted'][] = $label;
+			}
+			LivePull_Logger::insert( $d['type'], $d['sync_id'], $id, 'delete', 'sync' );
+		}
+		LivePull_Logger::resume();
+		return $errors;
+	}
+
+	/** All written: close the push, record it, release live. */
+	public static function rest_finish( array $body ) {
+		global $wpdb;
+		$rec = self::open_record( $body, array( 'apply' ) );
+		if ( is_wp_error( $rec ) ) {
+			return $rec;
+		}
+		$items = self::load_items( $rec );
+		if ( is_wp_error( $items ) ) {
+			self::rollback( $rec, $items->get_error_message() );
+			return $items;
+		}
+		$total = count( $items );
+		if ( (int) $rec['applied'] < $total ) {
+			return self::error( 'livepull_push_order', 'Not every item has been written yet.', 409 );
+		}
+		$rec['status']      = 'done';
+		$rec['finished']    = time();
+		$rec['log_after']   = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) );
+		$rec['report']['files'] = count( $rec['created_files'] );
+		wp_delete_file( self::dir( $rec ) . '/items.jsonl' );
+		LivePull_Puller::lock_release( $rec['lock'] );
+		$rec['lock'] = '';
+		self::save_record( $rec );
+		LivePull_Puller::after_pull( $rec['report'] );
+		LivePull_History::add( 'push-in', $rec['report'], array( 'source' => 'push', 'note' => 'From ' . $rec['from'] . ' (push ' . $rec['id'] . ')' ) );
+		return array( 'id' => $rec['id'], 'report' => self::report_out( $rec['report'] ) );
+	}
+
+	/** Staging gave up or hit an error: put live back. */
+	public static function rest_rollback( array $body ) {
+		$rec = self::open_record( $body, array( 'files', 'items', 'apply' ) );
+		if ( is_wp_error( $rec ) ) {
+			return $rec;
+		}
+		$why = isset( $body['reason'] ) && is_string( $body['reason'] ) ? sanitize_text_field( $body['reason'] ) : 'Stopped by the site pushing.';
+		self::rollback( $rec, $why );
+		return array( 'rolled_back' => true );
+	}
+
+	private static function report_out( array $r ) {
+		$out = array();
+		foreach ( array( 'created', 'updated', 'deleted', 'skipped', 'matched' ) as $k ) {
+			$out[ $k ] = isset( $r[ $k ] ) ? array_values( (array) $r[ $k ] ) : array();
+		}
+		$out['files'] = isset( $r['files'] ) ? (int) $r['files'] : 0;
+		return $out;
+	}
+
+	/* ===================================================== Push records */
+
+	public static function records() {
+		$list = get_option( self::RECORDS, array() );
+		return is_array( $list ) ? array_values( $list ) : array();
+	}
+
+	public static function record( $id ) {
+		foreach ( self::records() as $r ) {
+			if ( $r['id'] === $id ) {
+				return $r;
+			}
+		}
+		return null;
+	}
+
+	private static function record_by_token( $token ) {
+		$h = hash( 'sha256', (string) $token );
+		foreach ( self::records() as $r ) {
+			if ( hash_equals( $r['token'], $h ) ) {
+				return $r;
+			}
+		}
+		return null;
+	}
+
+	private static function save_record( array $rec ) {
+		$rec['active'] = time();
+		$list          = self::records();
+		$found         = false;
+		foreach ( $list as $i => $r ) {
+			if ( $r['id'] === $rec['id'] ) {
+				$list[ $i ] = $rec;
+				$found      = true;
+			}
+		}
+		if ( ! $found ) {
+			array_unshift( $list, $rec );
+		}
+		// Keep the newest, and never drop an open push.
+		$keep = array();
+		foreach ( $list as $r ) {
+			if ( count( $keep ) < self::KEEP || 'open' === $r['status'] ) {
+				$keep[] = $r;
+			} else {
+				self::remove_files( $r );
+			}
+		}
+		update_option( self::RECORDS, $keep, false );
+	}
+
+	private static function touch( array $rec ) {
+		LivePull_Puller::lock_renew( $rec['lock'] );
+		self::save_record( $rec );
+	}
+
+	/** The open push this request belongs to, at an allowed stage, with its lock renewed. */
+	private static function open_record( array $body, array $stages ) {
+		$rec = isset( $body['token'] ) && is_string( $body['token'] ) ? self::record_by_token( $body['token'] ) : null;
+		if ( ! $rec || 'open' !== $rec['status'] ) {
+			return self::error( 'livepull_push_gone', 'This push is no longer open on live (it may have timed out and been put back). Start the push again.', 410 );
+		}
+		if ( ! in_array( $rec['stage'], $stages, true ) ) {
+			return self::error( 'livepull_push_order', 'The push steps arrived out of order.', 409 );
+		}
+		if ( ! LivePull_Puller::lock_renew( $rec['lock'] ) ) {
+			self::rollback( $rec, 'Live\'s lock was lost.' );
+			return self::error( 'livepull_push_gone', 'The push took too long and was put back on live. Start it again.', 410 );
+		}
+		return $rec;
+	}
+
+	private static function dir( array $rec ) {
+		return LivePull_Config::work_dir( 'push' ) . '/' . $rec['id'];
+	}
+
+	private static function remove_files( array $rec ) {
+		$dir = self::dir( $rec );
+		if ( ! is_dir( $dir ) ) {
+			return;
+		}
+		foreach ( (array) scandir( $dir ) as $f ) {
+			if ( '.' !== $f && '..' !== $f && is_file( $dir . '/' . $f ) ) {
+				wp_delete_file( $dir . '/' . $f );
+			}
+		}
+		@rmdir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
+	}
+
+	/** Open pushes that went quiet (staging closed, connection lost) are put back. */
+	public static function cleanup_stale() {
+		foreach ( self::records() as $rec ) {
+			if ( 'open' === $rec['status'] && time() - (int) $rec['active'] > LivePull_Puller::LOCK_STALE ) {
+				self::rollback( $rec, 'The push stopped part-way and was put back automatically.' );
+			}
+		}
+	}
+
+	/** @return array|WP_Error */
+	private static function load_items( array $rec ) {
+		$file = self::dir( $rec ) . '/items.jsonl';
+		$fh   = file_exists( $file ) ? fopen( $file, 'rb' ) : false; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		if ( ! $fh ) {
+			return self::error( 'livepull_push_item', 'The items for this push are missing on live. Nothing was changed.', 410 );
+		}
+		$items = array();
+		while ( false !== ( $line = fgets( $fh ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition
+			if ( '' === trim( $line ) ) {
+				continue;
+			}
+			$i = json_decode( $line, true );
+			if ( ! is_array( $i ) ) {
+				fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+				return self::error( 'livepull_push_item', 'An item was damaged on the way. Nothing was changed.', 400 );
+			}
+			$items[ $i['type'] . ':' . $i['sync_id'] ] = $i; // A repeat replaces the earlier copy.
+		}
+		fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		return array_values( $items );
+	}
+
+	private static function importer( array $rec, array $items ) {
+		LivePull_Importer::reset_cache();
+		return new LivePull_Importer(
+			new LivePull_Push_Store( $items ),
+			$rec['staging'],
+			array(
+				'theirs'      => true,  // Conflicts were checked against staging's last pull already.
+				'match'       => false, // Never take over an existing live item that merely looks the same.
+				'strict_refs' => true,  // Never leave staging's IDs in place.
+				'defer_files' => true,  // Media arrived first; nothing is fetched from staging.
+			)
+		);
+	}
+
+	/* =================================================== Backup and undo */
+
+	/**
+	 * Save the exact rows of everything the push may change, before anything is written:
+	 * each pushed item already on live, anything a new item would be linked to (same slug or
+	 * file), and what a deletion knocks on (comments, child categories, menu links to it).
+	 * Items that don't exist yet are noted, so undo removes them.
+	 */
+	private static function snapshot( array &$rec, array $items, LivePull_Importer $importer ) {
+		$maps    = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
+		$objects = array();
+		$new     = array();
+		foreach ( $items as $i ) {
+			$key = $i['type'] . ':' . $i['sync_id'];
+			$id  = isset( $maps[ $i['type'] ][ $i['sync_id'] ] ) ? (int) $maps[ $i['type'] ][ $i['sync_id'] ] : 0;
+			if ( ! $id ) {
+				$id = $importer->would_match( $i );
+			}
+			if ( ! $id ) {
+				if ( empty( $i['deleted'] ) ) {
+					$new[] = $key;
+				}
+				continue;
+			}
+			$objects[ $i['type'] . ':' . $id ] = true;
+			if ( ! empty( $i['deleted'] ) ) {
+				foreach ( self::knock_on( $i['type'], $id ) as $o ) {
+					$objects[ $o ] = true;
+				}
+			}
+		}
+		global $wpdb;
+		// Anything the push creates gets a higher ID than these: undo never removes an object
+		// that existed before the push, whatever the sync IDs say.
+		$snap = array(
+			'objects'  => array(),
+			'new'      => $new,
+			'max_post' => (int) $wpdb->get_var( "SELECT MAX(ID) FROM {$wpdb->posts}" ),
+			'max_term' => (int) $wpdb->get_var( "SELECT MAX(term_id) FROM {$wpdb->terms}" ),
+		);
+		foreach ( array_keys( $objects ) as $o ) {
+			list( $kind, $id ) = explode( ':', $o );
+			$snap['objects'][ $o ] = self::rows( $kind, (int) $id );
+		}
+		$json = wp_json_encode( $snap );
+		$file = self::dir( $rec ) . '/backup.json';
+		if ( false === $json || strlen( $json ) !== (int) file_put_contents( $file, $json ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			return self::error( 'livepull_push_disk', 'Live couldn\'t save its backup for the push (is its disk full?). Nothing was changed.', 507 );
+		}
+		$rec['backup'] = 'backup.json';
+		return true;
+	}
+
+	/** Objects a deletion also changes. */
+	private static function knock_on( $kind, $id ) {
+		global $wpdb;
+		$out = array();
+		if ( 'post' === $kind ) {
+			// Menu links to it (WordPress removes them with the page).
+			foreach ( $wpdb->get_col( $wpdb->prepare( "SELECT pm.post_id FROM {$wpdb->postmeta} pm JOIN {$wpdb->postmeta} t ON t.post_id = pm.post_id AND t.meta_key = '_menu_item_type' AND t.meta_value = 'post_type' WHERE pm.meta_key = '_menu_item_object_id' AND pm.meta_value = %s", (string) $id ) ) as $m ) {
+				$out[] = 'post:' . (int) $m;
+			}
+			// Child pages (their parent changes).
+			foreach ( $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type <> 'revision'", $id ) ) as $c ) {
+				$out[] = 'post:' . (int) $c;
+			}
+		} else {
+			foreach ( $wpdb->get_col( $wpdb->prepare( "SELECT pm.post_id FROM {$wpdb->postmeta} pm JOIN {$wpdb->postmeta} t ON t.post_id = pm.post_id AND t.meta_key = '_menu_item_type' AND t.meta_value = 'taxonomy' WHERE pm.meta_key = '_menu_item_object_id' AND pm.meta_value = %s", (string) $id ) ) as $m ) {
+				$out[] = 'post:' . (int) $m;
+			}
+			foreach ( $wpdb->get_col( $wpdb->prepare( "SELECT term_id FROM {$wpdb->term_taxonomy} WHERE parent = %d", $id ) ) as $c ) {
+				$out[] = 'term:' . (int) $c;
+			}
+			// Posts filed under it lose that link: their relationships are in their own rows.
+			$tt = $wpdb->get_col( $wpdb->prepare( "SELECT term_taxonomy_id FROM {$wpdb->term_taxonomy} WHERE term_id = %d", $id ) );
+			if ( $tt ) {
+				foreach ( $wpdb->get_col( $wpdb->prepare( 'SELECT DISTINCT object_id FROM %i WHERE term_taxonomy_id IN (' . implode( ',', array_fill( 0, count( $tt ), '%d' ) ) . ')', array_merge( array( $wpdb->term_relationships ), array_map( 'intval', $tt ) ) ) ) as $p ) { // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders built above.
+					$out[] = 'post:' . (int) $p;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/** The exact database rows of one object. */
+	private static function rows( $kind, $id ) {
+		global $wpdb;
+		$q    = function ( $sql, ...$args ) use ( $wpdb ) {
+			$rows = $wpdb->get_results( $wpdb->prepare( $sql, ...$args ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- each $sql below is a literal with placeholders.
+			return array_map( function ( $r ) {
+				return array_map( array( 'LivePull_Schema', 'pack' ), $r );
+			}, (array) $rows );
+		};
+		if ( 'post' === $kind ) {
+			$comments = $q( 'SELECT * FROM %i WHERE comment_post_ID = %d', $wpdb->comments, $id );
+			$cids     = array_map( function ( $c ) {
+				return (int) $c['comment_ID'];
+			}, $comments );
+			return array(
+				'posts'              => $q( 'SELECT * FROM %i WHERE ID = %d', $wpdb->posts, $id ),
+				'postmeta'           => $q( 'SELECT * FROM %i WHERE post_id = %d', $wpdb->postmeta, $id ),
+				'term_relationships' => $q( 'SELECT * FROM %i WHERE object_id = %d', $wpdb->term_relationships, $id ),
+				'comments'           => $comments,
+				'commentmeta'        => $cids ? $q( 'SELECT * FROM %i WHERE comment_id IN (' . implode( ',', array_fill( 0, count( $cids ), '%d' ) ) . ')', $wpdb->commentmeta, ...$cids ) : array(),
+			);
+		}
+		$tt = $q( 'SELECT * FROM %i WHERE term_id = %d', $wpdb->term_taxonomy, $id );
+		$tt_ids = array_map( function ( $r ) {
+			return (int) $r['term_taxonomy_id'];
+		}, $tt );
+		return array(
+			'terms'              => $q( 'SELECT * FROM %i WHERE term_id = %d', $wpdb->terms, $id ),
+			'term_taxonomy'      => $tt,
+			'termmeta'           => $q( 'SELECT * FROM %i WHERE term_id = %d', $wpdb->termmeta, $id ),
+			'term_relationships' => $tt_ids ? $q( 'SELECT * FROM %i WHERE term_taxonomy_id IN (' . implode( ',', array_fill( 0, count( $tt_ids ), '%d' ) ) . ')', $wpdb->term_relationships, ...$tt_ids ) : array(),
+		);
+	}
+
+	/**
+	 * Put live back exactly as it was before the push: the saved rows of every object it
+	 * changed, and nothing it created. Used for undo and for automatic rollback.
+	 *
+	 * @param array $rec  The push.
+	 * @param array $made "kind:id" of objects the push created (worked out from the sync IDs).
+	 */
+	private static function restore( array $rec, array $made ) {
+		global $wpdb;
+		$file = self::dir( $rec ) . '/backup.json';
+		$snap = file_exists( $file ) ? json_decode( (string) file_get_contents( $file ), true ) : null; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		$snap = is_array( $snap ) ? $snap : array( 'objects' => array(), 'new' => array() );
+
+		LivePull_Logger::suspend();
+		$tt_touched = array();
+		$clear      = function ( $kind, $id ) use ( $wpdb, &$tt_touched ) {
+			if ( 'post' === $kind ) {
+				foreach ( $wpdb->get_col( $wpdb->prepare( 'SELECT term_taxonomy_id FROM %i WHERE object_id = %d', $wpdb->term_relationships, $id ) ) as $t ) {
+					$tt_touched[ (int) $t ] = true;
+				}
+				$cids = $wpdb->get_col( $wpdb->prepare( 'SELECT comment_ID FROM %i WHERE comment_post_ID = %d', $wpdb->comments, $id ) );
+				foreach ( $cids as $c ) {
+					$wpdb->delete( $wpdb->commentmeta, array( 'comment_id' => (int) $c ) );
+				}
+				$wpdb->delete( $wpdb->comments, array( 'comment_post_ID' => $id ) );
+				$wpdb->delete( $wpdb->postmeta, array( 'post_id' => $id ) );
+				$wpdb->delete( $wpdb->term_relationships, array( 'object_id' => $id ) );
+				$wpdb->delete( $wpdb->posts, array( 'ID' => $id ) );
+				clean_post_cache( $id );
+			} else {
+				$tts = $wpdb->get_col( $wpdb->prepare( 'SELECT term_taxonomy_id FROM %i WHERE term_id = %d', $wpdb->term_taxonomy, $id ) );
+				foreach ( $tts as $t ) {
+					$tt_touched[ (int) $t ] = true;
+					$wpdb->delete( $wpdb->term_relationships, array( 'term_taxonomy_id' => (int) $t ) );
+				}
+				$wpdb->delete( $wpdb->termmeta, array( 'term_id' => $id ) );
+				$wpdb->delete( $wpdb->term_taxonomy, array( 'term_id' => $id ) );
+				$wpdb->delete( $wpdb->terms, array( 'term_id' => $id ) );
+				clean_term_cache( $id );
+			}
+		};
+
+		// What the push created goes.
+		foreach ( $made as $o ) {
+			list( $kind, $id ) = explode( ':', $o );
+			if ( ! isset( $snap['objects'][ $o ] ) ) {
+				$clear( $kind, (int) $id );
+			}
+		}
+		// What it changed comes back, row for row. Terms first so relationships land after.
+		$objects = (array) $snap['objects'];
+		uksort( $objects, function ( $a, $b ) {
+			return strcmp( $b, $a ); // "term:" before "post:".
+		} );
+		foreach ( $objects as $o => $tables ) {
+			list( $kind, $id ) = explode( ':', $o );
+			$clear( $kind, (int) $id );
+		}
+		foreach ( $objects as $o => $tables ) {
+			foreach ( (array) $tables as $table => $rows ) {
+				$name = isset( $wpdb->$table ) ? $wpdb->$table : '';
+				if ( ! $name || ! in_array( $table, array( 'posts', 'postmeta', 'term_relationships', 'comments', 'commentmeta', 'terms', 'term_taxonomy', 'termmeta' ), true ) ) {
+					continue;
+				}
+				foreach ( (array) $rows as $row ) {
+					$row = array_map( array( 'LivePull_Schema', 'unpack' ), (array) $row );
+					if ( 'term_relationships' === $table ) {
+						$tt_touched[ (int) $row['term_taxonomy_id'] ] = true;
+						$wpdb->replace( $name, $row );
+					} else {
+						$wpdb->replace( $name, $row );
+					}
+				}
+			}
+			list( $kind, $id ) = explode( ':', $o );
+			'post' === $kind ? clean_post_cache( (int) $id ) : clean_term_cache( (int) $id );
+		}
+		// Uploaded files go.
+		foreach ( (array) $rec['created_files'] as $path ) {
+			$dest = LivePull_Importer::safe_dest( $path );
+			if ( $dest && file_exists( $dest ) ) {
+				wp_delete_file( $dest );
+			}
+		}
+		// Category and tag counts as they were.
+		$by_tax = array();
+		foreach ( array_keys( $tt_touched ) as $tt ) {
+			$tax = $wpdb->get_var( $wpdb->prepare( 'SELECT taxonomy FROM %i WHERE term_taxonomy_id = %d', $wpdb->term_taxonomy, $tt ) );
+			if ( $tax ) {
+				$by_tax[ $tax ][] = $tt;
+			}
+		}
+		foreach ( $by_tax as $tax => $tts ) {
+			if ( taxonomy_exists( $tax ) ) {
+				wp_update_term_count_now( $tts, $tax );
+			}
+		}
+		LivePull_Logger::resume();
+		wp_cache_flush();
+		LivePull_Puller::after_pull( LivePull_Puller::empty_report() );
+	}
+
+	/**
+	 * Objects the push created: those carrying one of its new sync IDs, and only if they came
+	 * after the backup (an object that existed before is never removed).
+	 */
+	private static function made( array $rec ) {
+		$file = self::dir( $rec ) . '/backup.json';
+		$snap = file_exists( $file ) ? json_decode( (string) file_get_contents( $file ), true ) : null; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		if ( ! is_array( $snap ) || empty( $snap['new'] ) ) {
+			return array();
+		}
+		$out  = array();
+		$maps = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
+		$max  = array( 'post' => (int) $snap['max_post'], 'term' => (int) $snap['max_term'] );
+		foreach ( (array) $snap['new'] as $key ) {
+			list( $type, $sid ) = explode( ':', $key, 2 );
+			$id = isset( $maps[ $type ][ $sid ] ) ? (int) $maps[ $type ][ $sid ] : 0;
+			if ( $id > $max[ $type ] ) {
+				$out[] = $type . ':' . $id;
+			}
+		}
+		return $out;
+	}
+
+	/** Put live back and close the push as failed. */
+	private static function rollback( array $rec, $why ) {
+		if ( 'open' !== $rec['status'] ) {
+			return;
+		}
+		if ( ! empty( $rec['backup'] ) || ! empty( $rec['created_files'] ) ) {
+			self::restore( $rec, self::made( $rec ) );
+		}
+		$rec['status'] = 'failed';
+		$rec['error']  = LivePull_Config::scrub( (string) $why );
+		$rec['ended']  = time();
+		if ( ! empty( $rec['lock'] ) ) {
+			LivePull_Puller::lock_release( $rec['lock'] );
+			$rec['lock'] = '';
+		}
+		wp_delete_file( self::dir( $rec ) . '/items.jsonl' );
+		self::save_record( $rec );
+		LivePull_History::add( 'push-in', array( 'errors' => array( $rec['error'] ) ), array( 'source' => 'push', 'note' => 'From ' . $rec['from'] . ': stopped and put back (push ' . $rec['id'] . ')' ) );
+	}
+
+	/**
+	 * Items of a finished push the client has changed on live since: undo would undo those
+	 * edits too.
+	 */
+	public static function changed_since( array $rec ) {
+		global $wpdb;
+		$keys = array_flip( array_merge( $rec['keys'], $rec['deps'] ) );
+		$out  = array();
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE source = 'local' AND id > %d", LivePull_Config::table(), (int) $rec['log_after'] ) ) as $r ) {
+			$k = $r->object_type . ':' . $r->sync_id;
+			if ( isset( $keys[ $k ] ) ) {
+				$out[] = $k;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Undo a finished push: everything it changed back exactly as it was, everything it added
+	 * removed. Refuses if the client has changed any of those items since, unless forced.
+	 *
+	 * @return true|WP_Error
+	 */
+	public static function undo( $id, $force = false ) {
+		$rec = self::record( (string) $id );
+		if ( ! $rec ) {
+			return new WP_Error( 'livepull_push_gone', 'That push isn\'t in live\'s history any more.' );
+		}
+		if ( 'done' !== $rec['status'] ) {
+			return new WP_Error( 'livepull_push_undo', 'Only a finished push can be undone.' );
+		}
+		$newer = array();
+		foreach ( self::records() as $r ) {
+			if ( 'done' === $r['status'] && $r['time'] > $rec['time'] && array_intersect( array_merge( $r['keys'], $r['deps'] ), array_merge( $rec['keys'], $rec['deps'] ) ) ) {
+				$newer[] = $r['id'];
+			}
+		}
+		if ( $newer ) {
+			return new WP_Error( 'livepull_push_undo', 'A later push changed some of the same items. Undo that one first.' );
+		}
+		$changed = self::changed_since( $rec );
+		if ( $changed && ! $force ) {
+			$labels = array();
+			$maps   = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
+			foreach ( $changed as $k ) {
+				list( $type, $sid ) = explode( ':', $k, 2 );
+				$labels[] = LivePull_Importer::display_label( $k, isset( $maps[ $type ][ $sid ] ) ? $maps[ $type ][ $sid ] : 0, $k );
+			}
+			return new WP_Error( 'livepull_push_undo_changed', 'Since this push, these were changed on live: ' . implode( ', ', $labels ) . '. Undoing would undo those changes too.', array( 'changed' => $changed ) );
+		}
+		$lock = LivePull_Puller::lock_acquire( 'push-undo' );
+		if ( '' === $lock ) {
+			return new WP_Error( 'livepull_push_busy', 'A pull, copy or push is running. Try again when it has finished.' );
+		}
+		self::restore( $rec, self::made( $rec ) );
+		$rec['status']    = 'undone';
+		$rec['undone_at'] = time();
+		$rec['undone_by'] = wp_get_current_user()->user_login;
+		self::save_record( $rec );
+		LivePull_Puller::lock_release( $lock );
+		LivePull_History::add( 'push-undo', array( 'updated' => array_merge( $rec['report']['created'], $rec['report']['updated'], $rec['report']['deleted'] ) ), array( 'note' => 'Undid push ' . $rec['id'] . ' from ' . $rec['from'] ) );
+		return true;
+	}
+
+	/** Same kinds of file WordPress lets this administrator upload. */
+	private static function allowed_type( $path ) {
+		$check = wp_check_filetype( basename( (string) $path ), get_allowed_mime_types( wp_get_current_user() ) );
+		return ! empty( $check['ext'] ) && ! empty( $check['type'] );
+	}
+}
+
+/**
+ * Where the importer finds referenced items during a push: the push's own upload. Live never
+ * calls back to the site pushing (it's usually a local machine).
+ */
+final class LivePull_Push_Store {
+
+	private $items = array();
+
+	public function __construct( array $items ) {
+		foreach ( $items as $i ) {
+			if ( empty( $i['deleted'] ) ) {
+				$this->items[ $i['type'] . ':' . $i['sync_id'] ] = $i;
+			}
+		}
+	}
+
+	public function get( $route, array $params = array() ) {
+		$key = ( isset( $params['type'] ) ? $params['type'] : '' ) . ':' . ( isset( $params['id'] ) ? $params['id'] : '' );
+		if ( 'object' === $route && isset( $this->items[ $key ] ) ) {
+			return $this->items[ $key ];
+		}
+		return new WP_Error( 'livepull_push_missing', 'not included in the push' );
+	}
+
+	public function download( $url, $dest ) {
+		return new WP_Error( 'livepull_push_missing', 'not included in the push' );
+	}
+}

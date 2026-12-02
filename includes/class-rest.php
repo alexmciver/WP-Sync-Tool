@@ -46,7 +46,13 @@ final class LivePull_Rest {
 		}
 		$secret = LivePull_Config::secret();
 		$given  = isset( $_SERVER['HTTP_X_LIVEPULL_KEY'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_LIVEPULL_KEY'] ) ) : '';
-		return ( strlen( $secret ) >= 32 && '' !== $given && hash_equals( $secret, $given ) ) ? true : $result;
+		if ( strlen( $secret ) >= 32 && '' !== $given && hash_equals( $secret, $given ) ) {
+			return true;
+		}
+		// The push key (checked again, in full, by LivePull_Push::authorise()).
+		$push = isset( $_SERVER['HTTP_X_LIVEPULL_PUSH_KEY'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_LIVEPULL_PUSH_KEY'] ) ) : '';
+		$s    = LivePull_Push::settings();
+		return ( '' !== $push && ! empty( $s['hash'] ) && hash_equals( (string) $s['hash'], hash( 'sha256', $push ) ) ) ? true : $result;
 	}
 
 	public static function no_cache( $response, $server, $request ) {

@@ -1,0 +1,843 @@
+<?php
+/**
+ * Push tests (staging = "local" site, live = "live" site). Run by tests/run.sh, section 4:
+ *   wp eval-file tests/push.php <phase> [arg]
+ *
+ * The strongest checks are exact: a fingerprint of live's whole content (every row of the
+ * posts, meta, terms, relationships and comments tables, the settings, and every file in
+ * uploads) is taken before a push and must match exactly after undo or after a failed push.
+ */
+require getenv( 'LIVEPULL_TEST_LIB' );
+$phase = isset( $args[0] ) ? $args[0] : '';
+$arg   = isset( $args[1] ) ? $args[1] : '';
+
+/* ------------------------------------------------------------------ helpers */
+
+/** Options that change by themselves (caches, cron, LivePull's own bookkeeping). */
+function p_volatile_option( $name ) {
+	// Caches and plugins' own housekeeping: "category_children" is WordPress's hierarchy cache
+	// (rebuilt on demand), Divi rewrites "et_divi" flags whenever a page loads.
+	return (bool) preg_match( '/^(_transient|_site_transient|livepull_|cron$|rewrite_rules$|elementor_|_elementor|et_core_|et_pb_|_et_|et_divi|wp_calendar_block_|wc_|woocommerce_|action_scheduler|recently_|recovery_|can_compress|auto_|jetpack|uagb|__uagb|kadence|fresh_site|wpseo|yoast)/', $name ) || '_children' === substr( $name, -9 );
+}
+
+/** Post meta that page builders regenerate as a cache (never content). */
+function p_volatile_meta( $key ) {
+	return (bool) preg_match( '/^(_elementor_css|_elementor_page_assets|_elementor_element_cache|_et_pb_.*cache|_et_dynamic_cached|_edit_lock|_edit_last|_yoast_wpseo_|_wp_old_)/', $key );
+}
+
+/** Everything that makes up live's content, as one comparable fingerprint. */
+function p_fingerprint() {
+	global $wpdb;
+	wp_cache_flush();
+	$fp     = array();
+	$tables = array(
+		'posts'              => array( "SELECT * FROM {$wpdb->posts} WHERE post_type NOT IN ('revision','auto-draft','customize_changeset','oembed_cache','wp_global_styles','scheduled-action','et_pb_layout_cache') ORDER BY ID", null ),
+		'postmeta'           => array( "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} ORDER BY post_id, meta_key, meta_value", 'p_volatile_meta' ),
+		'terms'              => array( "SELECT * FROM {$wpdb->terms} ORDER BY term_id", null ),
+		'term_taxonomy'      => array( "SELECT * FROM {$wpdb->term_taxonomy} ORDER BY term_taxonomy_id", null ),
+		'termmeta'           => array( "SELECT term_id, meta_key, meta_value FROM {$wpdb->termmeta} ORDER BY term_id, meta_key, meta_value", null ),
+		'term_relationships' => array( "SELECT * FROM {$wpdb->term_relationships} ORDER BY object_id, term_taxonomy_id", null ),
+		'comments'           => array( "SELECT * FROM {$wpdb->comments} ORDER BY comment_ID", null ),
+		'commentmeta'        => array( "SELECT comment_id, meta_key, meta_value FROM {$wpdb->commentmeta} ORDER BY comment_id, meta_key, meta_value", null ),
+		'options'            => array( "SELECT option_name, option_value FROM {$wpdb->options} ORDER BY option_name", null ),
+	);
+	$posts_ok = array();
+	foreach ( $tables as $name => $spec ) {
+		$rows = $wpdb->get_results( $spec[0], ARRAY_A );
+		$keep = array();
+		foreach ( $rows as $r ) {
+			if ( 'options' === $name && p_volatile_option( $r['option_name'] ) ) {
+				continue;
+			}
+			if ( 'postmeta' === $name && p_volatile_meta( $r['meta_key'] ) ) {
+				continue;
+			}
+			$keep[] = implode( "\x1f", array_map( 'strval', $r ) );
+		}
+		$fp[ $name ] = array( 'count' => count( $keep ), 'md5' => md5( implode( "\x1e", $keep ) ), 'rows' => $keep );
+	}
+	// Files in uploads (LivePull's own work folder aside), with their checksums.
+	$base  = wp_get_upload_dir()['basedir'];
+	$files = array();
+	$it    = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $base, FilesystemIterator::SKIP_DOTS ) );
+	foreach ( $it as $f ) {
+		$rel = ltrim( str_replace( wp_normalize_path( $base ), '', wp_normalize_path( $f->getPathname() ) ), '/' );
+		if ( LivePull_Config::is_work_path( $rel ) || 0 === strpos( $rel, 'elementor/css' ) || 0 === strpos( $rel, 'et-cache' ) || 0 === strpos( $rel, 'wc-logs' ) || 0 === strpos( $rel, 'woocommerce_uploads' ) || 0 === strpos( $rel, 'bb-plugin' ) ) {
+			continue;
+		}
+		$files[] = $rel . ':' . md5_file( $f->getPathname() );
+	}
+	sort( $files );
+	$fp['files'] = array( 'count' => count( $files ), 'md5' => md5( implode( "\n", $files ) ), 'rows' => $files );
+	return $fp;
+}
+
+function p_fp_save( $name ) {
+	t_save( 'fp_' . $name, p_fingerprint() );
+}
+
+/** Live must be exactly as it was. Prints the first differences if not. */
+function p_fp_check( $name, $msg ) {
+	$was = t_load( 'fp_' . $name );
+	$now = p_fingerprint();
+	$bad = array();
+	foreach ( $was as $table => $w ) {
+		if ( $w['md5'] !== $now[ $table ]['md5'] ) {
+			$gone  = array_slice( array_diff( $w['rows'], $now[ $table ]['rows'] ), 0, 3 );
+			$added = array_slice( array_diff( $now[ $table ]['rows'], $w['rows'] ), 0, 3 );
+			$bad[] = $table . ' (was ' . $w['count'] . ' rows, now ' . $now[ $table ]['count'] . '; missing: ' . substr( wp_json_encode( array_values( $gone ) ), 0, 400 ) . '; extra: ' . substr( wp_json_encode( array_values( $added ) ), 0, 400 ) . ')';
+		}
+	}
+	return t_ok( ! $bad, $msg . ( $bad ? ' — differs in ' . implode( ' | ', $bad ) : '' ) );
+}
+
+/** Push from staging with the same engine as the screen; returns the final state or WP_Error. */
+function p_push( array $keys = null, array $force = array(), $deletions = false ) {
+	$plan = LivePull_Pusher::plan();
+	if ( is_wp_error( $plan ) ) {
+		return $plan;
+	}
+	if ( null === $keys ) {
+		$keys = array();
+		foreach ( $plan['items'] as $r ) {
+			if ( $r['blocked'] || ( 'delete' === $r['action'] && ! $deletions ) || ( $r['conflict'] && ! in_array( $r['key'], $force, true ) ) ) {
+				continue;
+			}
+			$keys[] = $r['key'];
+		}
+	}
+	$state = LivePull_Pusher::start( $keys, $force, 'test' );
+	if ( is_wp_error( $state ) ) {
+		return $state;
+	}
+	return LivePull_Pusher::step( $state, 0 );
+}
+
+function p_plan_row( $key ) {
+	$plan = LivePull_Pusher::plan();
+	foreach ( is_wp_error( $plan ) ? array() : $plan['items'] as $r ) {
+		if ( $r['key'] === $key ) {
+			return $r;
+		}
+	}
+	return null;
+}
+
+function p_id( $sid, $type = 'post' ) {
+	return t_local( $sid, $type ); // Same lookup on either site.
+}
+
+/** A post or term described by sync IDs only, so the two sites can be compared. */
+function p_describe( $type, $id ) {
+	$home = untrailingslashit( home_url() );
+	$host = preg_replace( '#^https?://#', '', $home );
+	// Addresses become "SITE" and every ID inside content becomes its sync ID, so the same
+	// content on two sites (with different IDs) compares equal.
+	$norm = function ( $s, $field = 'post_content' ) use ( $host ) {
+		$s = LivePull_Refs::walk_content( (string) $s, function ( $kind, $id ) {
+			$sid = 'post' === $kind ? LivePull_Ids::for_post( (int) $id, false ) : LivePull_Ids::for_term( (int) $id, false );
+			return $sid ? crc32( $sid ) : $id; // A number both sites agree on (IDs are cast to int).
+		}, $field );
+		return str_replace( array( 'http://' . $host, 'https://' . $host, str_replace( '/', '\/', 'http://' . $host ) ), 'SITE', (string) $s );
+	};
+	if ( 'term' === $type ) {
+		$t = get_term( $id );
+		if ( ! $t || is_wp_error( $t ) ) {
+			return null;
+		}
+		return array( 'name' => $t->name, 'slug' => $t->slug, 'tax' => $t->taxonomy, 'desc' => $norm( $t->description, 'term_description' ), 'parent' => $t->parent ? LivePull_Ids::for_term( $t->parent, false ) : '' );
+	}
+	$p = get_post( $id );
+	if ( ! $p ) {
+		return null;
+	}
+	$terms = array();
+	foreach ( get_object_taxonomies( $p->post_type ) as $tax ) {
+		if ( ! LivePull_Config::recordable_taxonomy( $tax ) || 'language' === $tax || 'post_translations' === $tax ) {
+			continue;
+		}
+		foreach ( (array) wp_get_object_terms( $id, $tax, array( 'fields' => 'ids' ) ) as $tid ) {
+			$terms[] = LivePull_Ids::for_term( $tid, false );
+		}
+	}
+	sort( $terms );
+	$thumb = (int) get_post_thumbnail_id( $id );
+	$out   = array(
+		'title'   => $p->post_title,
+		'content' => $norm( $p->post_content ),
+		'excerpt' => $norm( $p->post_excerpt, 'post_excerpt' ),
+		'status'  => $p->post_status,
+		'slug'    => $p->post_name,
+		'type'    => $p->post_type,
+		'order'   => (int) $p->menu_order,
+		'parent'  => $p->post_parent ? LivePull_Ids::for_post( $p->post_parent, false ) : '',
+		'terms'   => $terms,
+		'thumb'   => $thumb ? LivePull_Ids::for_post( $thumb, false ) : '',
+	);
+	if ( 'nav_menu_item' === $p->post_type ) {
+		$m                 = wp_setup_nav_menu_item( $p );
+		$out['menu_type']  = $m->type;
+		$out['menu_url']   = 'custom' === $m->type ? $norm( $m->url ) : '';
+		$out['menu_obj']   = 'post_type' === $m->type ? LivePull_Ids::for_post( (int) $m->object_id, false ) : ( 'taxonomy' === $m->type ? LivePull_Ids::for_term( (int) $m->object_id, false ) : '' );
+		$out['menu_title'] = $m->post_title;
+	}
+	if ( 'attachment' === $p->post_type ) {
+		$file           = get_attached_file( $id );
+		$out['file']    = (string) get_post_meta( $id, '_wp_attached_file', true );
+		$out['sha1']    = $file && file_exists( $file ) ? sha1_file( $file ) : 'missing';
+	}
+	return $out;
+}
+
+/** Every pushable object on this site, by key. */
+function p_all() {
+	$out = array();
+	foreach ( array( 'post', 'term' ) as $type ) {
+		foreach ( LivePull_Ids::map( $type ) as $sid => $id ) {
+			$d = p_describe( $type, $id );
+			if ( $d && ( 'term' === $type || ! in_array( $d['status'], array( 'auto-draft', 'inherit' ), true ) || 'attachment' === $d['type'] ) ) {
+				$out[ $type . ':' . $sid ] = $d;
+			}
+		}
+	}
+	return $out;
+}
+
+/** The pushed items on staging and live match field by field. */
+function p_match( array $keys, $msg ) {
+	$s   = t_load( 'all_staging' );
+	$l   = t_load( 'all_live' );
+	$bad = array();
+	foreach ( $keys as $k ) {
+		$a = isset( $s[ $k ] ) ? $s[ $k ] : null;
+		$b = isset( $l[ $k ] ) ? $l[ $k ] : null;
+		if ( $a !== $b ) {
+			$diff = array();
+			foreach ( array_unique( array_merge( array_keys( (array) $a ), array_keys( (array) $b ) ) ) as $f ) {
+				if ( ( isset( $a[ $f ] ) ? $a[ $f ] : null ) !== ( isset( $b[ $f ] ) ? $b[ $f ] : null ) ) {
+					$diff[] = $f . ': staging ' . substr( wp_json_encode( isset( $a[ $f ] ) ? $a[ $f ] : null ), 0, 120 ) . ' / live ' . substr( wp_json_encode( isset( $b[ $f ] ) ? $b[ $f ] : null ), 0, 120 );
+				}
+			}
+			$bad[] = $k . ' {' . implode( '; ', $diff ) . '}';
+		}
+	}
+	return t_ok( ! $bad, $msg . ( $bad ? ' — ' . implode( ' || ', array_slice( $bad, 0, 4 ) ) : '' ) );
+}
+
+function p_raw_post( $route, array $body, $key = null, $base = T_LIVE ) {
+	$r    = LivePull_Pusher::remote();
+	$key  = null === $key ? $r['key'] : $key;
+	$hdr  = array( 'Content-Type' => 'application/json' );
+	if ( false !== $key ) {
+		$hdr['X-LivePull-Push-Key'] = $key;
+	}
+	$res  = wp_remote_post( 'http://' . $base . '/?rest_route=/livepull/v1/' . $route, array( 'headers' => $hdr, 'body' => wp_json_encode( $body ), 'timeout' => 60 ) );
+	$data = json_decode( wp_remote_retrieve_body( $res ), true );
+	return array( 'code' => (int) wp_remote_retrieve_response_code( $res ), 'data' => is_array( $data ) ? $data : array() );
+}
+
+/** A raw request's status, with live's own message when it isn't what was expected. */
+function p_code( array $res, $want, $msg ) {
+	return t_eq( $res['code'], $want, $msg . ( $res['code'] !== $want && isset( $res['data']['message'] ) ? ' [' . $res['data']['message'] . ']' : '' ) );
+}
+
+function p_latest_push() {
+	foreach ( LivePull_Push::records() as $r ) {
+		if ( 'done' === $r['status'] ) {
+			return $r;
+		}
+	}
+	return null;
+}
+
+/* ===================================================================== phases */
+
+switch ( $phase ) {
+
+	/* ------------------------------------------------------------- setup */
+	case 'connect': // staging
+		t_ok( true === LivePull_Pusher::connect( $arg ), 'push code accepted on staging' );
+		$bad = LivePull_Pusher::connect( 'livepullpush1:' . base64_encode( wp_json_encode( array( 'u' => 'https://somewhere-else.example', 'k' => str_repeat( 'a', 48 ) ) ) ) );
+		t_ok( is_wp_error( $bad ), 'a push code for a different site than the one pulled from is refused' );
+		t_ok( true === LivePull_Pusher::connect( $arg ), 'the right code is kept' );
+		// Start the push tests from a clean slate: what changed here so far isn't for live.
+		foreach ( array_keys( LivePull_Importer::locally_changed() ) as $k ) {
+			list( $type, $sid ) = explode( ':', $k, 2 );
+			LivePull_Logger::insert( $type, $sid, 0, 'synced', 'sync' );
+		}
+		t_eq( count( LivePull_Importer::locally_changed() ), 0, 'staging starts with nothing to push' );
+		break;
+
+	case 'snap_staging':
+		t_save( 'all_staging', p_all() );
+		break;
+	case 'snap_live':
+		t_save( 'all_live', p_all() );
+		break;
+	case 'fp_save': // live
+		p_fp_save( $arg );
+		break;
+	case 'fp_check': // live
+		p_fp_check( $arg, 'live is exactly as it was (' . $arg . ')' );
+		break;
+
+	/* ------------------------------------------------- A. a full push */
+	case 'a_make': // staging
+		$home  = untrailingslashit( home_url() );
+		$cat   = wp_insert_term( 'Push cat', 'category' );
+		$child = wp_insert_term( 'Push sub cat', 'category', array( 'parent' => $cat['term_id'], 'description' => 'See <a href="' . $home . '/push-page-a/">the page</a>' ) );
+		$img   = t_image( 'Push hero' );
+		$img2  = t_image( 'Push gallery' );
+		$pa    = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Push page A', 'post_name' => 'push-page-a', 'post_content' => '<!-- wp:image {"id":' . $img . '} --><figure class="wp-block-image"><img src="' . t_url( $img ) . '" class="wp-image-' . $img . '"/></figure><!-- /wp:image --><p><a href="' . $home . '/">Home</a></p>' ) );
+		$pc    = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Push child', 'post_parent' => $pa ) );
+		$po    = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'Push post A', 'post_content' => '[gallery ids="' . $img . ',' . $img2 . '"]', 'post_category' => array( $child['term_id'] ) ) );
+		set_post_thumbnail( $po, $img );
+		if ( function_exists( 'update_field' ) ) {
+			update_field( 'hero', $img2, $po );
+			update_field( 'related', array( $pa ), $po );
+		}
+		// An existing page from the pull tests: edit it here.
+		$existing = get_posts( array( 'post_type' => 'page', 'post_status' => 'publish', 'numberposts' => 1, 'orderby' => 'ID', 'order' => 'ASC', 'meta_key' => LivePull_Config::META_KEY ) );
+		$ex       = $existing[0]->ID;
+		wp_update_post( array( 'ID' => $ex, 'post_title' => 'Edited on staging', 'post_content' => '<p>Staging edit</p>' ) );
+		$menu = wp_create_nav_menu( 'Push menu' );
+		wp_update_nav_menu_item( $menu, 0, array( 'menu-item-object-id' => $pa, 'menu-item-object' => 'page', 'menu-item-type' => 'post_type', 'menu-item-status' => 'publish', 'menu-item-title' => 'Page A link' ) );
+		wp_update_nav_menu_item( $menu, 0, array( 'menu-item-object-id' => $cat['term_id'], 'menu-item-object' => 'category', 'menu-item-type' => 'taxonomy', 'menu-item-status' => 'publish' ) );
+		wp_update_nav_menu_item( $menu, 0, array( 'menu-item-type' => 'custom', 'menu-item-url' => $home . '/contact/', 'menu-item-title' => 'Contact', 'menu-item-status' => 'publish' ) );
+		t_save( 'push_a', array(
+			'cat' => LivePull_Ids::for_term( $cat['term_id'] ), 'child' => LivePull_Ids::for_term( $child['term_id'] ), 'menu' => LivePull_Ids::for_term( $menu ),
+			'img' => LivePull_Ids::for_post( $img ), 'img2' => LivePull_Ids::for_post( $img2 ), 'pa' => LivePull_Ids::for_post( $pa ), 'pc' => LivePull_Ids::for_post( $pc ),
+			'po' => LivePull_Ids::for_post( $po ), 'ex' => LivePull_Ids::for_post( $ex ), 'ex_was' => get_post_field( 'post_title', $ex ),
+		) );
+		$plan = LivePull_Pusher::plan();
+		t_ok( ! is_wp_error( $plan ), 'staging can check what to push' );
+		$by = array();
+		foreach ( is_wp_error( $plan ) ? array() : $plan['items'] as $r ) {
+			$by[ $r['key'] ] = $r;
+		}
+		$s = t_load( 'push_a' );
+		t_eq( isset( $by[ 'post:' . $s['pa'] ] ) ? $by[ 'post:' . $s['pa'] ]['action'] : '', 'new', 'a page made here is listed as new' );
+		t_eq( isset( $by[ 'post:' . $s['ex'] ] ) ? $by[ 'post:' . $s['ex'] ]['action'] : '', 'edit', 'a page that exists on live is listed as changed' );
+		t_eq( isset( $by[ 'term:' . $s['menu'] ] ) ? $by[ 'term:' . $s['menu'] ]['menu'] : '', $s['menu'], 'menu links are grouped under their menu' );
+		break;
+
+	case 'a_push_some': // staging: only the edited existing page first
+		$s = t_load( 'push_a' );
+		$r = p_push( array( 'post:' . $s['ex'] ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'pushing one chosen item works' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		t_ok( ! isset( LivePull_Importer::locally_changed()[ 'post:' . $s['pa'] ] ) === false, 'items not ticked are still waiting on staging' );
+		break;
+
+	case 'a_verify_some': // live
+		$s = t_load( 'push_a' );
+		t_eq( get_post_field( 'post_title', p_id( $s['ex'] ) ), 'Edited on staging', 'the chosen page was updated on live' );
+		t_eq( p_id( $s['pa'] ), 0, 'items not ticked did not go to live' );
+		break;
+
+	case 'a_push_all': // staging
+		$r = p_push();
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'pushing everything works' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		t_save( 'push_a_report', is_wp_error( $r ) ? array() : $r['report'] );
+		t_save( 'a_keys', is_wp_error( $r ) ? array() : array_merge( $r['keys'], $r['deps'] ) );
+		t_save( 'all_staging', p_all() );
+		t_eq( count( LivePull_Importer::locally_changed() ), 0, 'after a push, nothing is left waiting on staging' );
+		break;
+
+	case 'a_verify': // live
+		$s    = t_load( 'push_a' );
+		$pa   = p_id( $s['pa'] );
+		$po   = p_id( $s['po'] );
+		$img  = p_id( $s['img'] );
+		$img2 = p_id( $s['img2'] );
+		t_ok( $pa && $po && $img && $img2, 'new page, post and both images are on live' );
+		t_eq( count( get_posts( array( 'post_type' => 'page', 'title' => 'Push page A', 'post_status' => 'any', 'numberposts' => -1 ) ) ), 1, 'no duplicate page' );
+		$c = get_post_field( 'post_content', $pa );
+		t_ok( false !== strpos( $c, 'wp-image-' . $img ) && false !== strpos( $c, '"id":' . $img ), 'image block points at live\'s copy of the image' );
+		t_ok( false === strpos( $c, T_LOCAL ) && false !== strpos( $c, T_LIVE ), 'staging addresses became live\'s' );
+		t_ok( file_exists( get_attached_file( $img ) ), 'the image file is in live\'s uploads' );
+		t_eq( (int) get_post_thumbnail_id( $po ), $img, 'featured image points at live\'s image' );
+		t_eq( get_post_field( 'post_content', $po ), '[gallery ids="' . $img . ',' . $img2 . '"]', 'gallery shortcode IDs are live\'s' );
+		if ( function_exists( 'get_field' ) ) {
+			t_eq( (int) get_post_meta( $po, 'hero', true ), $img2, 'ACF image field points at live\'s image' );
+			t_eq( array_map( 'intval', (array) get_post_meta( $po, 'related', true ) ), array( $pa ), 'ACF relationship points at live\'s page' );
+		}
+		t_eq( (int) get_post_field( 'post_parent', p_id( $s['pc'] ) ), $pa, 'child page sits under live\'s copy of its parent' );
+		$cats = wp_get_post_categories( $po );
+		t_eq( $cats, array( p_id( $s['child'], 'term' ) ), 'post is filed under live\'s copy of the category' );
+		$child = get_term( p_id( $s['child'], 'term' ) );
+		t_eq( $child ? $child->parent : 0, p_id( $s['cat'], 'term' ), 'sub-category keeps its parent' );
+		t_ok( $child && false !== strpos( $child->description, T_LIVE ), 'category description addresses became live\'s' );
+		$items = wp_get_nav_menu_items( p_id( $s['menu'], 'term' ) );
+		$by    = array();
+		foreach ( (array) $items as $it ) {
+			$by[ $it->type ] = $it;
+		}
+		t_eq( count( (array) $items ), 3, 'the menu arrived with its 3 links' );
+		t_eq( isset( $by['post_type'] ) ? (int) $by['post_type']->object_id : 0, $pa, 'menu link points at live\'s page' );
+		t_eq( isset( $by['taxonomy'] ) ? (int) $by['taxonomy']->object_id : 0, p_id( $s['cat'], 'term' ), 'menu link points at live\'s category' );
+		t_eq( isset( $by['custom'] ) ? $by['custom']->url : '', 'http://' . T_LIVE . '/contact/', 'custom menu link uses live\'s address' );
+		$rec = p_latest_push();
+		t_ok( $rec && 'done' === $rec['status'], 'live records the push as done' );
+		// Pushed changes are not "client changes": staging's next pull won't bring them back.
+		global $wpdb;
+		$client = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE source = 'local' AND sync_id IN (%s, %s, %s)", LivePull_Config::table(), $s['pa'], $s['po'], $s['img'] ) );
+		t_eq( $client, 0, 'pushed items aren\'t logged as client edits on live' );
+		t_ok( ! LivePull_Puller::lock_info(), 'live\'s lock is released' );
+		$r = t_fetch( get_permalink( $pa ) );
+		t_ok( 200 === $r['code'] && false !== strpos( $r['body'], T_LIVE . '/wp-content/uploads' ) && false === strpos( $r['body'], T_LOCAL ), 'the pushed page renders on live with live\'s images' );
+		break;
+
+	case 'a_match': // live
+		t_save( 'all_live', p_all() );
+		p_match( t_load( 'a_keys' ), 'every pushed item on live matches staging field by field' );
+		break;
+
+	case 'a_after': // staging: pull brings nothing back
+		$plan = LivePull_Pusher::plan();
+		t_eq( is_wp_error( $plan ) ? -1 : count( $plan['items'] ), 0, 'nothing left to push' );
+		break;
+
+	/* ------------------------------------------------ B. undo is exact */
+	case 'undo_latest': // live
+		$rec = p_latest_push();
+		$r   = $rec ? LivePull_Push::undo( $rec['id'], 'force' === $arg ) : new WP_Error( 'x', 'no push' );
+		t_ok( true === $r, 'undo works' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		break;
+
+	case 'b_staging_again': // staging: undone items are pushable again
+		$s    = t_load( 'push_a' );
+		$plan = LivePull_Pusher::plan();
+		$keys = is_wp_error( $plan ) ? array() : wp_list_pluck( $plan['items'], 'key' );
+		t_ok( in_array( 'post:' . $s['pa'], $keys, true ) && in_array( 'post:' . $s['po'], $keys, true ), 'after an undo on live, staging lists those items to push again' );
+		break;
+
+	/* ------------------------------------------------------ C. conflicts */
+	case 'c_staging_edit': // staging
+		$s = t_load( 'push_a' );
+		wp_update_post( array( 'ID' => p_id( $s['pa'] ), 'post_content' => '<p>Staging wording</p>' ) );
+		wp_update_post( array( 'ID' => p_id( $s['po'] ), 'post_title' => 'Push post A (staging)' ) );
+		break;
+
+	case 'c_client_edit': // live
+		$s = t_load( 'push_a' );
+		wp_update_post( array( 'ID' => p_id( $s['pa'] ), 'post_content' => '<p>Client wording</p>' ) );
+		break;
+
+	case 'c_push': // staging
+		$s   = t_load( 'push_a' );
+		$row = p_plan_row( 'post:' . $s['pa'] );
+		t_ok( $row && $row['conflict'], 'a page changed on both sites is flagged as a conflict' );
+		$r = p_push();
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'the push goes ahead without the conflicting item' );
+		t_ok( isset( LivePull_Importer::locally_changed()[ 'post:' . $s['pa'] ] ), 'the conflicting item is still waiting on staging' );
+		break;
+
+	case 'c_verify_kept': // live
+		$s = t_load( 'push_a' );
+		t_eq( get_post_field( 'post_content', p_id( $s['pa'] ) ), '<p>Client wording</p>', 'the client\'s edit on live was not overwritten' );
+		t_eq( get_post_field( 'post_title', p_id( $s['po'] ) ), 'Push post A (staging)', 'the other item went up' );
+		break;
+
+	case 'c_race': // staging: live changes between "check" and "push"
+		$s = t_load( 'push_a' );
+		wp_update_post( array( 'ID' => p_id( $s['po'] ), 'post_excerpt' => 'race' ) );
+		break;
+	case 'c_race_client': // live
+		$s = t_load( 'push_a' );
+		wp_update_post( array( 'ID' => p_id( $s['po'] ), 'post_excerpt' => 'client race' ) );
+		break;
+	case 'c_race_push': // staging: push the key as if the earlier check said it was fine
+		$s     = t_load( 'push_a' );
+		$state = LivePull_Pusher::start( array( 'post:' . $s['po'] ), array(), 'test' );
+		t_ok( is_wp_error( $state ) && 'livepull_push_conflict' === $state->get_error_code(), 'live checks again when the push starts and refuses an item changed meanwhile' );
+		t_ok( ! LivePull_Puller::lock_info(), 'staging\'s lock is released after a refused push' );
+		break;
+
+	case 'c_force': // staging
+		$s = t_load( 'push_a' );
+		$r = p_push( array( 'post:' . $s['pa'], 'post:' . $s['po'] ), array( 'post:' . $s['pa'], 'post:' . $s['po'] ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), '"Replace live\'s version" pushes conflicting items' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		break;
+
+	case 'c_verify_forced': // live
+		$s = t_load( 'push_a' );
+		t_eq( get_post_field( 'post_content', p_id( $s['pa'] ) ), '<p>Staging wording</p>', 'forced: live has staging\'s version' );
+		break;
+
+	case 'c_verify_unforced': // live, after undo
+		$s = t_load( 'push_a' );
+		t_eq( get_post_field( 'post_content', p_id( $s['pa'] ) ), '<p>Client wording</p>', 'undo brings the client\'s version back' );
+		t_eq( get_post_field( 'post_excerpt', p_id( $s['po'] ) ), 'client race', 'undo brings the client\'s other edit back' );
+		break;
+
+	case 'undo_refuses_changed': // live: client edits after a push block undo (unless forced)
+		$rec = p_latest_push();
+		$s   = t_load( 'push_a' );
+		wp_update_post( array( 'ID' => p_id( $s['pa'] ), 'post_title' => 'Client renamed after the push' ) );
+		$r = LivePull_Push::undo( $rec['id'] );
+		t_ok( is_wp_error( $r ) && 'livepull_push_undo_changed' === $r->get_error_code(), 'undo refuses when the client changed those items since the push' );
+		t_eq( LivePull_Push::record( $rec['id'] )['status'], 'done', 'the push stays in place after a refused undo' );
+		break;
+
+	/* ------------------------------------------- D. failure and rollback */
+	case 'd_make': // staging: enough items for several chunks
+		for ( $i = 1; $i <= 40; $i++ ) {
+			wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => "Bulk push $i", 'post_content' => "<p>Bulk $i</p>" ) );
+		}
+		t_image( 'Bulk image' );
+		break;
+
+	case 'd_arm': // live: fail after the first chunk was written
+		update_option( 'livepull_test_fail_chunk', 1 );
+		break;
+	case 'd_disarm': // live
+		delete_option( 'livepull_test_fail_chunk' );
+		break;
+
+	case 'd_push_fails': // staging
+		$before = count( LivePull_Importer::locally_changed() );
+		$r      = p_push();
+		t_ok( is_wp_error( $r ), 'a push that fails part-way reports an error' );
+		t_eq( count( LivePull_Importer::locally_changed() ), $before, 'after a failed push, every item is still waiting on staging' );
+		t_ok( ! LivePull_Puller::lock_info() && ! LivePull_Pusher::current(), 'staging is unlocked and tidy after a failed push' );
+		break;
+
+	case 'd_verify_failed': // live
+		$last = LivePull_Push::records()[0];
+		t_eq( $last['status'], 'failed', 'live records the push as stopped and put back' );
+		t_ok( ! LivePull_Puller::lock_info(), 'live is unlocked after a failed push' );
+		t_eq( count( get_posts( array( 'post_type' => 'post', 's' => 'Bulk push', 'numberposts' => -1, 'post_status' => 'any' ) ) ), 0, 'none of the posts from the failed push remain' );
+		break;
+
+	case 'd_abandon': // staging: start a push and walk away after the media
+		$plan  = LivePull_Pusher::plan();
+		$state = LivePull_Pusher::start( wp_list_pluck( array_filter( $plan['items'], function ( $r ) {
+			return 'new' === $r['action'];
+		} ), 'key' ), array(), 'test' );
+		t_ok( ! is_wp_error( $state ), 'push started' );
+		while ( ! is_wp_error( $state ) && 'files' === $state['phase'] ) {
+			$state = LivePull_Pusher::step( $state, 0.001 );
+		}
+		// Browser closed: staging forgets; live is left with an open push.
+		LivePull_Puller::lock_release( $state['lock'] );
+		delete_option( LivePull_Pusher::STATE );
+		break;
+
+	case 'd_stale': // live: 15 minutes later
+		$recs = LivePull_Push::records();
+		t_eq( $recs[0]['status'], 'open', 'the abandoned push is still open on live' );
+		$recs[0]['active'] = time() - 3600;
+		update_option( LivePull_Push::RECORDS, $recs, false );
+		LivePull_Push::cleanup_stale();
+		t_eq( LivePull_Push::records()[0]['status'], 'failed', 'an abandoned push is put back automatically' );
+		t_ok( ! LivePull_Puller::lock_info(), 'and live is unlocked' );
+		break;
+
+	case 'd_push_ok': // staging
+		$r = p_push();
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'a 40-item push across several chunks works' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		break;
+
+	/* ------------------------------------------------------- E. deletions */
+	case 'e_make': // staging
+		$s     = t_load( 'push_a' );
+		$cat   = wp_insert_term( 'Doomed cat', 'category' );
+		$sub   = wp_insert_term( 'Doomed child', 'category', array( 'parent' => $cat['term_id'] ) );
+		$p1    = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'Filed under doomed', 'post_category' => array( $cat['term_id'] ) ) );
+		$page  = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Doomed page' ) );
+		$kid   = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Doomed page child', 'post_parent' => $page ) );
+		wp_insert_comment( array( 'comment_post_ID' => $page, 'comment_content' => 'Kept by undo', 'comment_approved' => 1 ) );
+		$menu  = p_id( $s['menu'], 'term' );
+		wp_update_nav_menu_item( $menu, 0, array( 'menu-item-object-id' => $page, 'menu-item-object' => 'page', 'menu-item-type' => 'post_type', 'menu-item-status' => 'publish' ) );
+		wp_update_nav_menu_item( $menu, 0, array( 'menu-item-object-id' => $cat['term_id'], 'menu-item-object' => 'category', 'menu-item-type' => 'taxonomy', 'menu-item-status' => 'publish' ) );
+		t_save( 'push_e', array( 'cat' => LivePull_Ids::for_term( $cat['term_id'] ), 'sub' => LivePull_Ids::for_term( $sub['term_id'] ), 'p1' => LivePull_Ids::for_post( $p1 ), 'page' => LivePull_Ids::for_post( $page ), 'kid' => LivePull_Ids::for_post( $kid ) ) );
+		$r = p_push();
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'set-up for deletions pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		break;
+
+	case 'e_client_comment': // live: the client's visitors comment on the page
+		$s = t_load( 'push_e' );
+		wp_insert_comment( array( 'comment_post_ID' => p_id( $s['page'] ), 'comment_content' => 'A visitor comment', 'comment_approved' => 1 ) );
+		break;
+
+	case 'e_delete': // staging
+		$s = t_load( 'push_e' );
+		wp_delete_post( p_id( $s['page'] ), true );
+		wp_delete_term( p_id( $s['cat'], 'term' ), 'category' );
+		$img = get_posts( array( 'post_type' => 'attachment', 'title' => 'Push gallery', 'numberposts' => 1, 'post_status' => 'any' ) );
+		t_save( 'push_e_img', array( 'sid' => LivePull_Ids::for_post( $img[0]->ID ) ) );
+		wp_delete_attachment( $img[0]->ID, true );
+		$plan = LivePull_Pusher::plan();
+		$by   = array();
+		foreach ( $plan['items'] as $r ) {
+			$by[ $r['key'] ] = $r;
+		}
+		t_eq( isset( $by[ 'post:' . $s['page'] ] ) ? $by[ 'post:' . $s['page'] ]['action'] : '', 'delete', 'a deleted page is listed as a deletion' );
+		$m = t_load( 'push_e_img' );
+		t_ok( isset( $by[ 'post:' . $m['sid'] ] ) && '' !== $by[ 'post:' . $m['sid'] ]['blocked'], 'a deleted image is listed but can\'t be pushed' );
+		$state = LivePull_Pusher::start( array( 'post:' . $m['sid'] ), array(), 'test' );
+		$state = is_wp_error( $state ) ? $state : LivePull_Pusher::step( $state, 0 );
+		t_ok( is_wp_error( $state ), 'forcing a media deletion through is refused by live' );
+		$r = p_push( null, array(), false );
+		t_ok( ! is_wp_error( $r ) && empty( $r['report']['deleted'] ), 'deletions stay unticked unless chosen' );
+		break;
+
+	case 'e_push_deletions': // staging
+		$r = p_push( null, array(), true );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'pushing deletions works' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		break;
+
+	case 'e_verify': // live
+		$s    = t_load( 'push_e' );
+		$page = p_id( $s['page'] );
+		t_eq( get_post_status( $page ), 'trash', 'a deleted page goes to live\'s Bin, not deleted for good' );
+		t_eq( p_id( $s['cat'], 'term' ), 0, 'the deleted category is gone' );
+		t_ok( p_id( $s['p1'] ) > 0, 'posts that were filed under it are still there' );
+		$sub = get_term( p_id( $s['sub'], 'term' ) );
+		t_ok( $sub && ! is_wp_error( $sub ) && 0 === (int) $sub->parent, 'its child category moved up a level' );
+		$m = t_load( 'push_e_img' );
+		t_ok( p_id( $m['sid'] ) > 0 && file_exists( get_attached_file( p_id( $m['sid'] ) ) ), 'media is never deleted by a push' );
+		break;
+
+	/* ----------------------------------------------------- F. security */
+	case 'f_security': // staging, talking to live directly
+		$r     = LivePull_Pusher::remote();
+		$plan  = array( 'keys' => array(), 'cursor' => (int) get_option( 'livepull_cursor' ), 'site_key' => LivePull_Config::site_key() );
+		p_code( p_raw_post( 'push/plan', $plan, false ), 403, 'no push key: refused' );
+		p_code( p_raw_post( 'push/plan', $plan, 'wrong-key-' . str_repeat( 'x', 40 ) ), 403, 'wrong push key: refused' );
+		p_code( p_raw_post( 'push/plan', $plan, LivePull_Config::remote_secret() ), 403, 'the read-only pull key can\'t push' );
+		$ok = p_raw_post( 'push/plan', $plan );
+		p_code( $ok, 200, 'the right key works' );
+		$begin = function ( array $over ) {
+			return p_raw_post( 'push/begin', array_merge( array( 'keys' => array( 'post:' . str_repeat( 'a', 32 ) ), 'cursor' => (int) get_option( 'livepull_cursor' ), 'site_key' => LivePull_Config::site_key(), 'staging' => array( 'home' => home_url(), 'siteurl' => site_url(), 'upload_baseurl' => wp_get_upload_dir()['baseurl'] ), 'files' => array() ), $over ) );
+		};
+		$file = function ( $path ) {
+			return array( 'files' => array( array( 'path' => $path, 'size' => 4, 'sha1' => sha1( 'evil' ) ) ) );
+		};
+		p_code( $begin( $file( '../../wp-config.php' ) ), 400, 'a file path outside uploads is refused' );
+		p_code( $begin( $file( '2026/01/shell.php' ) ), 400, 'a .php file is refused' );
+		p_code( $begin( $file( '2026/01/x.php.jpg' ) ), 400, 'a .php.jpg file is refused' );
+		p_code( $begin( $file( '.htaccess' ) ), 400, 'an .htaccess file is refused' );
+		p_code( $begin( $file( '2026/01/drawing.svg' ) ), 400, 'a file type WordPress wouldn\'t let the admin upload is refused' );
+		p_code( $begin( $file( 'livepull-' . get_option( 'livepull_backup_suffix' ) . '/backups/x.jpg' ) ), 400, 'a path into LivePull\'s own folder is refused' );
+		p_code( $begin( array( 'keys' => array( 'option:' . str_repeat( 'a', 32 ) ) ) ), 400, 'settings can\'t be pushed' );
+		p_code( $begin( array( 'keys' => array( 'comment:' . str_repeat( 'a', 32 ) ) ) ), 400, 'comments can\'t be pushed' );
+		p_code( $begin( array( 'cursor' => 0 ) ), 409, 'a site that never pulled can\'t push' );
+		p_code( $begin( array( 'cursor' => 99999999 ) ), 409, 'a site whose place in live\'s change list doesn\'t match can\'t push' );
+		p_code( $begin( array( 'keys' => array_fill( 0, 3, 'post:' . str_repeat( 'b', 32 ) ), 'site_key' => 'not-a-key' ) ), 400, 'a request without a proper site key is refused' );
+		// A real push to tamper with.
+		$open = $begin( array( 'keys' => array( 'post:' . str_repeat( 'c', 32 ) ), 'files' => array( array( 'path' => '2026/01/tamper.jpg', 'size' => 4, 'sha1' => sha1( 'good' ) ) ) ) );
+		t_eq( $open['code'], 200, 'a valid push opens' );
+		$tok = isset( $open['data']['token'] ) ? $open['data']['token'] : '';
+		p_code( $begin( array() ), 409, 'a second push while one is open is refused (one at a time)' );
+		p_code( p_raw_post( 'push/file', array( 'token' => $tok, 'path' => '2026/01/other.jpg', 'offset' => 0, 'data' => base64_encode( 'good' ), 'last' => true ) ), 400, 'a file that isn\'t part of the push is refused' );
+		p_code( p_raw_post( 'push/file', array( 'token' => $tok, 'path' => '2026/01/tamper.jpg', 'offset' => 5, 'data' => base64_encode( 'good' ), 'last' => true ) ), 409, 'a file piece out of order is refused' );
+		p_code( p_raw_post( 'push/file', array( 'token' => $tok, 'path' => '2026/01/tamper.jpg', 'offset' => 0, 'data' => base64_encode( 'evil' ), 'last' => true ) ), 400, 'a damaged file (checksum mismatch) is refused' );
+		p_code( p_raw_post( 'push/file', array( 'token' => 'nope', 'path' => '2026/01/tamper.jpg', 'offset' => 0, 'data' => base64_encode( 'good' ), 'last' => true ) ), 410, 'a wrong push token is refused' );
+		p_code( p_raw_post( 'push/apply', array( 'token' => $tok ) ), 409, 'steps out of order are refused' );
+		p_code( p_raw_post( 'push/file', array( 'token' => $tok, 'path' => '2026/01/tamper.jpg', 'offset' => 0, 'data' => base64_encode( 'good' ), 'last' => true ) ), 200, 'the right file arrives' );
+		$smuggle = array( 'type' => 'post', 'sync_id' => str_repeat( 'd', 32 ), 'post' => array( 'post_type' => 'page', 'post_title' => 'Smuggled', 'post_status' => 'publish' ) );
+		p_code( p_raw_post( 'push/items', array( 'token' => $tok, 'items' => array( $smuggle ) ) ), 400, 'an item that wasn\'t in the checked push is refused, and the push is put back' );
+		p_code( p_raw_post( 'push/items', array( 'token' => $tok, 'items' => array() ) ), 410, 'after that, the push is closed' );
+		t_eq( (int) wp_remote_retrieve_response_code( wp_remote_head( 'http://' . T_LIVE . '/wp-content/uploads/2026/01/tamper.jpg' ) ), 404, 'the file from the closed push was removed' );
+		// The client must use https for real sites.
+		$c = LivePull_Client::for_push( 'http://example.com', str_repeat( 'k', 48 ) );
+		$e = $c->post( 'push/plan', array() );
+		t_ok( is_wp_error( $e ) && 'livepull_push_http' === $e->get_error_code(), 'staging refuses to push to a real site over plain http' );
+		break;
+
+	case 'f_live_states': // live: off, expired, demoted
+		$s = LivePull_Push::settings();
+		t_save( 'push_settings', $s );
+		break;
+	case 'f_expire': // live
+		$s            = t_load( 'push_settings' );
+		$s['expires'] = time() - 10;
+		update_option( LivePull_Push::OPTION, $s, false );
+		break;
+	case 'f_demote': // live
+		$s         = t_load( 'push_settings' );
+		$editor    = wp_insert_user( array( 'user_login' => 'push_editor', 'user_pass' => wp_generate_password(), 'role' => 'editor' ) );
+		$s['user'] = $editor;
+		update_option( LivePull_Push::OPTION, $s, false );
+		break;
+	case 'f_off': // live
+		LivePull_Push::disable();
+		break;
+	case 'f_restore': // live
+		update_option( LivePull_Push::OPTION, t_load( 'push_settings' ), false );
+		break;
+	case 'f_expect': // staging: the push code is refused with the expected reason
+		$e = LivePull_Pusher::plan();
+		t_ok( is_wp_error( $e ) && $arg === $e->get_error_code(), 'live refuses pushes: ' . $arg . ( is_wp_error( $e ) ? '' : ' (but it was accepted)' ) );
+		break;
+
+	case 'f_busy': // live: a pull/undo holds live's lock
+		update_option( 'livepull_test_lock', LivePull_Puller::lock_acquire( 'test' ) );
+		break;
+	case 'f_unbusy': // live
+		LivePull_Puller::lock_release( get_option( 'livepull_test_lock' ) );
+		delete_option( 'livepull_test_lock' );
+		break;
+	case 'f_expect_busy': // staging
+		wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'While busy' ) );
+		$r = p_push();
+		t_ok( is_wp_error( $r ) && 'livepull_push_busy' === $r->get_error_code(), 'a push while live is busy is refused' );
+		break;
+
+	/* -------------------------------------------- G. scripts and builders */
+	case 'g_make': // staging
+		$img = t_image( 'Builder image' );
+		$el  = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Push Elementor page' ) );
+		update_post_meta( $el, '_elementor_edit_mode', 'builder' );
+		update_post_meta( $el, '_elementor_version', '3.20.0' );
+		update_post_meta( $el, '_elementor_data', wp_slash( wp_json_encode( array( array( 'id' => 'a1b2c3d', 'elType' => 'section', 'settings' => array(), 'elements' => array( array( 'id' => 'b2c3d4e', 'elType' => 'column', 'settings' => array( '_column_size' => 100 ), 'elements' => array( array( 'id' => 'c3d4e5f', 'elType' => 'widget', 'widgetType' => 'image', 'settings' => array( 'image' => array( 'id' => $img, 'url' => t_url( $img ) ) ), 'elements' => array() ), array( 'id' => 'd4e5f6a', 'elType' => 'widget', 'widgetType' => 'heading', 'settings' => array( 'title' => 'Pushed Elementor heading' ), 'elements' => array() ) ) ) ) ) ) ) ) );
+		$dv = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Push Divi page', 'post_content' => '[et_pb_section][et_pb_row][et_pb_column type="4_4"][et_pb_text]Pushed Divi text[/et_pb_text][et_pb_image src="' . t_url( $img ) . '"][/et_pb_image][/et_pb_column][/et_pb_row][/et_pb_section]' ) );
+		update_post_meta( $dv, '_et_pb_use_builder', 'on' );
+		$sc = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Push script page', 'post_content' => '<p>Tracking</p><script>window.pushedScript=1;</script>' ) );
+		t_save( 'push_g', array( 'el' => LivePull_Ids::for_post( $el ), 'dv' => LivePull_Ids::for_post( $dv ), 'sc' => LivePull_Ids::for_post( $sc ), 'img' => LivePull_Ids::for_post( $img ) ) );
+		$r = p_push();
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'page-builder pages pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		break;
+
+	case 'g_verify': // live
+		$s   = t_load( 'push_g' );
+		$img = p_id( $s['img'] );
+		$el  = p_id( $s['el'] );
+		$d   = t_meta( $el, '_elementor_data' );
+		$ids = t_find( $d, 'id' );
+		t_ok( in_array( $img, array_map( 'intval', array_filter( $ids, 'is_numeric' ) ), true ), 'Elementor image widget points at live\'s image' );
+		t_ok( false === strpos( wp_json_encode( $d ), T_LOCAL ), 'no staging addresses left in the Elementor data' );
+		if ( t_plugin_active( 'elementor/elementor.php' ) ) {
+			$r = t_fetch( get_permalink( $el ) );
+			t_ok( 200 === $r['code'] && false !== strpos( $r['body'], 'Pushed Elementor heading' ), 'the pushed Elementor page renders on live' );
+		}
+		$r = t_fetch( get_permalink( p_id( $s['dv'] ) ) );
+		t_ok( 200 === $r['code'] && false !== strpos( $r['body'], 'Pushed Divi text' ) && false === strpos( $r['body'], T_LOCAL ), 'the pushed Divi page renders on live with live\'s images' );
+		t_ok( false !== strpos( get_post_field( 'post_content', p_id( $s['sc'] ) ), '<script>window.pushedScript=1;</script>' ), 'an administrator\'s push keeps scripts, as WordPress allows administrators' );
+		break;
+
+	/* -------------------------------- J. look-alikes are never taken over */
+	case 'j_live': // live: the client makes a page and uploads a file
+		$id = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Client about', 'post_name' => 'client-about', 'post_content' => 'Client text' ) );
+		$up = wp_upload_dir( '2026/12' );
+		wp_mkdir_p( $up['path'] );
+		file_put_contents( $up['path'] . '/clash.jpg', 'client file' );
+		t_save( 'push_j', array( 'client' => LivePull_Ids::for_post( $id ) ) );
+		break;
+	case 'j_staging': // staging: a page with the same address, made separately
+		$id = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Staging about', 'post_name' => 'client-about', 'post_content' => 'Staging text' ) );
+		$r  = p_push( array( 'post:' . LivePull_Ids::for_post( $id ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'a page with the same address as one on live pushes' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		t_save( 'push_j2', array( 'staging' => LivePull_Ids::for_post( $id ) ) );
+		break;
+	case 'j_verify': // live
+		$a = t_load( 'push_j' );
+		$b = t_load( 'push_j2' );
+		t_eq( get_post_field( 'post_content', p_id( $a['client'] ) ), 'Client text', 'the client\'s page with that address is untouched' );
+		t_ok( p_id( $b['staging'] ) && p_id( $b['staging'] ) !== p_id( $a['client'] ), 'staging\'s page arrived as a separate page' );
+		break;
+	case 'j_clash': // staging: new media whose file name is already used on live
+		$up = wp_upload_dir( '2026/12' );
+		wp_mkdir_p( $up['path'] );
+		file_put_contents( $up['path'] . '/clash.jpg', 'staging file' );
+		$id = wp_insert_attachment( array( 'post_title' => 'Clash', 'post_mime_type' => 'image/jpeg', 'post_status' => 'inherit' ), $up['path'] . '/clash.jpg' );
+		$r  = p_push( array( 'post:' . LivePull_Ids::for_post( $id ) ) );
+		t_ok( is_wp_error( $r ) && false !== strpos( $r->get_error_message(), 'clash.jpg' ), 'new media whose file name is taken on live is refused, saying which file' );
+		wp_delete_attachment( $id, true );
+		break;
+	case 'j_clash_verify': // live
+		$up = wp_upload_dir( '2026/12' );
+		t_eq( file_get_contents( $up['path'] . '/clash.jpg' ), 'client file', 'live\'s file with that name is untouched' );
+		break;
+
+	/* -------------------------------------------- H. randomised rounds */
+	case 'h_staging': // staging: random edits
+		mt_srand( 1000 + (int) $arg );
+		$posts = get_posts( array( 'post_type' => array( 'post', 'page' ), 'post_status' => 'publish', 'numberposts' => -1, 'fields' => 'ids', 'orderby' => 'ID', 'order' => 'ASC' ) );
+		$cats  = get_terms( array( 'taxonomy' => 'category', 'hide_empty' => false, 'fields' => 'ids' ) );
+		$imgs  = get_posts( array( 'post_type' => 'attachment', 'numberposts' => -1, 'fields' => 'ids', 'post_status' => 'any' ) );
+		for ( $i = 0; $i < 6; $i++ ) {
+			$op = mt_rand( 0, 6 );
+			if ( 0 === $op || ! $posts ) {
+				$id      = wp_insert_post( array( 'post_type' => mt_rand( 0, 1 ) ? 'post' : 'page', 'post_status' => 'publish', 'post_title' => "Round $arg new $i", 'post_content' => "<p>Round $arg body $i</p>", 'post_parent' => 0 ) );
+				$posts[] = $id;
+			} elseif ( 1 === $op ) {
+				$id = $posts[ mt_rand( 0, count( $posts ) - 1 ) ];
+				wp_update_post( array( 'ID' => $id, 'post_content' => "<p>Staging round $arg op $i</p>", 'post_title' => get_post_field( 'post_title', $id ) . " s$arg" ) );
+			} elseif ( 2 === $op && $cats ) {
+				$id = $posts[ mt_rand( 0, count( $posts ) - 1 ) ];
+				if ( 'post' === get_post_type( $id ) ) {
+					wp_set_post_categories( $id, array( $cats[ mt_rand( 0, count( $cats ) - 1 ) ] ) );
+				}
+			} elseif ( 3 === $op && $imgs ) {
+				$id = $posts[ mt_rand( 0, count( $posts ) - 1 ) ];
+				set_post_thumbnail( $id, $imgs[ mt_rand( 0, count( $imgs ) - 1 ) ] );
+			} elseif ( 4 === $op ) {
+				$t      = wp_insert_term( "Round $arg cat $i", 'category', $cats ? array( 'parent' => $cats[ mt_rand( 0, count( $cats ) - 1 ) ] ) : array() );
+				$cats[] = is_wp_error( $t ) ? 0 : $t['term_id'];
+			} elseif ( 5 === $op ) {
+				$parent = $posts[ mt_rand( 0, count( $posts ) - 1 ) ];
+				if ( 'page' === get_post_type( $parent ) ) {
+					$posts[] = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => "Round $arg child $i", 'post_parent' => $parent ) );
+				}
+			} else {
+				$posts[] = $id = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => "Round $arg imaged $i" ) );
+				set_post_thumbnail( $id, t_image( "Round $arg image $i", 120, 80 ) );
+			}
+		}
+		break;
+
+	case 'h_live': // live: the client edits random things (some will conflict)
+		mt_srand( 2000 + (int) $arg );
+		$posts = get_posts( array( 'post_type' => array( 'post', 'page' ), 'post_status' => 'publish', 'numberposts' => -1, 'fields' => 'ids', 'orderby' => 'ID', 'order' => 'ASC' ) );
+		for ( $i = 0; $i < 3 && $posts; $i++ ) {
+			$id = $posts[ mt_rand( 0, count( $posts ) - 1 ) ];
+			wp_update_post( array( 'ID' => $id, 'post_excerpt' => "Client round $arg $i" ) );
+		}
+		break;
+
+	case 'h_push': // staging: push everything that isn't a conflict, remember what went
+		$plan = LivePull_Pusher::plan();
+		$went = array();
+		$held = array();
+		foreach ( is_wp_error( $plan ) ? array() : $plan['items'] as $r ) {
+			if ( $r['conflict'] ) {
+				$held[] = $r['key'];
+			} elseif ( ! $r['blocked'] && 'delete' !== $r['action'] ) {
+				$went[] = $r['key'];
+			}
+		}
+		$r = $went ? p_push( $went ) : array( 'done' => true );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), "round $arg: push of " . count( $went ) . ' items' . ( is_wp_error( $r ) ? ' failed: ' . $r->get_error_message() : '' ) );
+		t_save( 'h_round', array( 'went' => $went, 'held' => $held ) );
+		t_save( 'all_staging', p_all() );
+		break;
+
+	case 'h_before': // live, just before the round's push
+		t_save( 'all_live_before', p_all() );
+		break;
+
+	case 'h_verify': // live
+		t_save( 'all_live', p_all() );
+		$round  = t_load( 'h_round' );
+		p_match( $round['went'], "round $arg: every pushed item on live matches staging exactly" );
+		$before = t_load( 'all_live_before' );
+		$live   = t_load( 'all_live' );
+		$bad    = array();
+		foreach ( $round['held'] as $k ) {
+			if ( ( isset( $before[ $k ] ) ? $before[ $k ] : null ) !== ( isset( $live[ $k ] ) ? $live[ $k ] : null ) ) {
+				$bad[] = $k;
+			}
+		}
+		t_ok( ! $bad, "round $arg: all " . count( $round['held'] ) . ' items the client also changed are untouched on live' . ( $bad ? ' — changed: ' . implode( ', ', $bad ) : '' ) );
+		// Nothing else on live changed either: only pushed items differ from before the push.
+		$other = array();
+		foreach ( $before as $k => $v ) {
+			if ( ! in_array( $k, $round['went'], true ) && ( isset( $live[ $k ] ) ? $live[ $k ] : null ) !== $v ) {
+				$other[] = $k;
+			}
+		}
+		t_ok( ! $other, "round $arg: nothing outside the push changed on live" . ( $other ? ' — changed: ' . implode( ', ', array_slice( $other, 0, 5 ) ) : '' ) );
+		break;
+}

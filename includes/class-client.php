@@ -6,6 +6,8 @@ final class LivePull_Client {
 
 	private $base;
 	private $secret;
+	/** Set for pushes: sent as X-LivePull-Push-Key instead of the read-only pull key. */
+	private $push_key = '';
 	/** Address url_allowed() approved for the last non-live host, so the request uses exactly that. */
 	private $pinned = null;
 
@@ -14,9 +16,16 @@ final class LivePull_Client {
 		$this->secret = $secret;
 	}
 
+	/** A client that talks to live's push endpoints with the push key (never the pull key). */
+	public static function for_push( $base, $push_key ) {
+		$c           = new self( $base, '' );
+		$c->push_key = (string) $push_key;
+		return $c;
+	}
+
 	private function headers() {
-		$h = array(
-			'X-LivePull-Key'  => $this->secret,
+		$h = '' !== $this->push_key ? array( 'X-LivePull-Push-Key' => $this->push_key ) : array( 'X-LivePull-Key' => $this->secret );
+		$h += array(
 			'Accept'        => 'application/json',
 			'Cache-Control' => 'no-cache, no-store',
 			'Pragma'        => 'no-cache',
@@ -80,6 +89,64 @@ final class LivePull_Client {
 			return $body;
 		}
 		return $last_error;
+	}
+
+	/**
+	 * POST JSON to one of live's endpoints (pushes). Redirects are never followed: a POST
+	 * that gets redirected is refused rather than re-sent somewhere else, and an https live
+	 * site is only ever reached over https.
+	 *
+	 * @return array|WP_Error
+	 */
+	public function post( $route, array $body ) {
+		if ( 'https' !== strtolower( (string) wp_parse_url( $this->base, PHP_URL_SCHEME ) ) && ! self::local_host( $this->base ) ) {
+			return new WP_Error( 'livepull_push_http', 'Pushes only go to a live site over https, so the push key and your content are never sent unencrypted.' );
+		}
+		$json = wp_json_encode( $body );
+		if ( false === $json ) {
+			return new WP_Error( 'livepull_push_encode', 'Some content couldn\'t be packaged for sending (invalid characters).' );
+		}
+		$last_error = null;
+		foreach ( $this->urls( $route, array() ) as $style => $url ) {
+			$res = wp_remote_post( $url, array(
+				'headers'     => array_merge( $this->headers(), array( 'Content-Type' => 'application/json' ) ),
+				'body'        => $json,
+				'timeout'     => 120,
+				'redirection' => 0,
+				'sslverify'   => self::sslverify(),
+			) );
+			if ( is_wp_error( $res ) ) {
+				return new WP_Error( $res->get_error_code(), $res->get_error_message() . ' (' . $this->base . ')' );
+			}
+			$code = (int) wp_remote_retrieve_response_code( $res );
+			if ( $code >= 300 && $code < 400 ) {
+				return new WP_Error( 'livepull_redirect', 'The live site redirected the push to another address. LivePull doesn\'t follow redirects when sending content, so it stopped. Check the live site\'s address in the push code.' );
+			}
+			$raw  = wp_remote_retrieve_body( $res );
+			$data = json_decode( $raw, true );
+			if ( ! is_array( $data ) ) {
+				$last_error = new WP_Error( 'livepull_not_json', sprintf( 'The live site returned a web page instead of data (HTTP %d). A firewall or cache may be blocking LivePull\'s requests to /wp-json/.', $code ), array( 'status' => $code ) );
+				continue;
+			}
+			if ( 404 === $code && isset( $data['code'] ) && 'rest_no_route' === $data['code'] ) {
+				$last_error = new WP_Error( 'livepull_http_404', 'The live site doesn\'t accept pushes: update LivePull on live to the same version as this site.', array( 'status' => 404 ) );
+				continue;
+			}
+			if ( 200 !== $code ) {
+				$msg = isset( $data['message'] ) ? (string) $data['message'] : 'HTTP ' . $code;
+				$err = isset( $data['code'] ) && is_string( $data['code'] ) && preg_match( '/^livepull_[a-z0-9_]+$/', $data['code'] ) ? $data['code'] : 'livepull_http_' . $code;
+				return new WP_Error( $err, $msg, array( 'status' => $code, 'data' => isset( $data['data'] ) ? $data['data'] : null ) );
+			}
+			update_option( 'livepull_remote_url_style', $style, false );
+			return $data;
+		}
+		return $last_error;
+	}
+
+	/** localhost / 127.0.0.1 / *.test / *.local: development sites without https. */
+	public static function local_host( $url ) {
+		$host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+		return in_array( $host, array( 'localhost', '127.0.0.1', '::1' ), true ) || (bool) preg_match( '/\.(test|local|localhost)$/', $host );
 	}
 
 	/**

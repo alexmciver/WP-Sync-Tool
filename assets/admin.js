@@ -545,6 +545,111 @@
 	btnPreview.addEventListener( 'click', function () { run( true ); } );
 	btnPull.addEventListener( 'click', function () { run( false ); } );
 
+	/* ------------------------------------------------------------------ Push */
+
+	var pushCheck = $( '#livepull-push-check' );
+	var pushList = $( '#livepull-push-list' );
+	var pushResult = $( '#livepull-push-result' );
+	function pushCount() {
+		var c = $( '.livepull-push-count' );
+		if ( ! c ) { return; }
+		var rows = $$( '.livepull-push-table tr[data-keys]' ).filter( function ( r ) { var b = $( '.livepull-push-pick', r ); return b && b.checked; } );
+		c.textContent = rows.length ? n( rows.length, __( 'item ticked', 'livepull' ), __( 'items ticked', 'livepull' ) ) : __( 'Nothing ticked', 'livepull' );
+		var go = $( '#livepull-push-go' );
+		if ( go ) { go.disabled = ! rows.length; }
+	}
+	function checkPush() {
+		pushCheck.disabled = true;
+		pushResult.innerHTML = '';
+		pushList.textContent = __( 'Checking with live…', 'livepull' );
+		post( 'livepull_push_plan', {}, 120000 ).then( function ( d ) {
+			pushList.innerHTML = d.html;
+			pushCount();
+		} ).catch( function ( e ) {
+			pushList.innerHTML = '';
+			notice( pushList, 'error', e.message );
+		} ).then( function () { pushCheck.disabled = false; } );
+	}
+	if ( pushCheck ) {
+		pushCheck.addEventListener( 'click', checkPush );
+		pushList.addEventListener( 'change', function ( e ) {
+			var f = e.target.closest( '.livepull-push-force' );
+			if ( f ) {
+				var pick = $( '.livepull-push-pick', f.closest( 'tr' ) );
+				pick.disabled = ! f.checked;
+				pick.checked = f.checked;
+			}
+			pushCount();
+		} );
+		pushList.addEventListener( 'click', function ( e ) {
+			var go = e.target.closest( '#livepull-push-go' );
+			if ( ! go ) { return; }
+			var keys = [], force = [];
+			$$( '.livepull-push-table tr[data-keys]' ).forEach( function ( r ) {
+				var pick = $( '.livepull-push-pick', r ), f = $( '.livepull-push-force', r );
+				if ( ! pick || ! pick.checked ) { return; }
+				var ks = r.getAttribute( 'data-keys' ).split( ',' );
+				keys = keys.concat( ks );
+				if ( f && f.checked ) { force = force.concat( ks ); }
+			} );
+			if ( ! keys.length ) { return; }
+			var msg = force.length
+				? __( 'Push these items to live? Some were changed on live too: live\'s version of those will be replaced. Live backs everything up first, and the push can be undone there.', 'livepull' )
+				: __( 'Push these items to live? Live backs up everything it changes first, and the push can be undone there.', 'livepull' );
+			if ( ! window.confirm( msg ) ) { return; }
+			$$( 'input, button', pushList ).forEach( function ( x ) { x.disabled = true; } );
+			pushCheck.disabled = true;
+			pushResult.innerHTML = '';
+			var status = el( 'p', 'livepull-progress', __( 'Packaging and checking with live…', 'livepull' ) );
+			pushResult.appendChild( status );
+			window.onbeforeunload = function () { return true; };
+			function show( d ) {
+				var p = d.progress || {};
+				if ( d.phase === 'files' ) {
+					status.textContent = __( 'Sending media: ', 'livepull' ) + ( p.files_done || 0 ) + ' / ' + ( p.files || 0 );
+				} else if ( d.phase === 'items' ) {
+					status.textContent = __( 'Sending items…', 'livepull' );
+				} else if ( d.phase === 'apply' ) {
+					status.textContent = __( 'Live is writing them: ', 'livepull' ) + ( p.applied || 0 ) + ' / ' + ( p.items || 0 );
+				} else {
+					status.textContent = __( 'Finishing…', 'livepull' );
+				}
+			}
+			function step( d ) {
+				if ( d.done ) { return d; }
+				show( d );
+				return post( 'livepull_push', { step: 'next' }, 600000 ).then( step );
+			}
+			post( 'livepull_push', { step: 'start', keys: JSON.stringify( keys ), force: JSON.stringify( force ) }, 600000 ).then( step ).then( function ( d ) {
+				window.onbeforeunload = null;
+				pushList.innerHTML = '';
+				pushResult.innerHTML = '';
+				var r = d.report || {};
+				var parts = [];
+				if ( ( r.created || [] ).length ) { parts.push( n( r.created.length, __( 'new item', 'livepull' ), __( 'new items', 'livepull' ) ) ); }
+				if ( ( r.updated || [] ).length ) { parts.push( n( r.updated.length, __( 'updated', 'livepull' ), __( 'updated', 'livepull' ) ) ); }
+				if ( ( r.deleted || [] ).length ) { parts.push( n( r.deleted.length, __( 'removed', 'livepull' ), __( 'removed', 'livepull' ) ) ); }
+				if ( r.files ) { parts.push( n( r.files, __( 'media file', 'livepull' ), __( 'media files', 'livepull' ) ) ); }
+				notice( pushResult, 'success', __( 'Pushed to live: ', 'livepull' ) + ( parts.join( ', ' ) || __( 'done', 'livepull' ) ) + '. ' + __( 'If anything looks wrong, undo it from Tools → LivePull on the live site.', 'livepull' ) );
+				var all = ( r.created || [] ).concat( r.updated || [], r.deleted || [] );
+				if ( all.length ) {
+					var ul = el( 'ul', 'livepull-report-list' );
+					all.slice( 0, 100 ).forEach( function ( t ) { ul.appendChild( el( 'li', '', t ) ); } );
+					pushResult.appendChild( ul );
+				}
+				( r.skipped || [] ).forEach( function ( t ) { notice( pushResult, 'warning', t ); } );
+				if ( d.history_html && $( '#livepull-history' ) ) { $( '#livepull-history' ).innerHTML = d.history_html; }
+				loadStatus();
+			} ).catch( function ( e ) {
+				window.onbeforeunload = null;
+				status.remove();
+				notice( pushResult, 'error', e.message );
+				$$( 'input, button', pushList ).forEach( function ( x ) { x.disabled = false; } );
+				if ( e.code === 'livepull_push_conflict' ) { checkPush(); }
+			} ).then( function () { pushCheck.disabled = false; } );
+		} );
+	}
+
 	/* ------------------------------------------------------------- Conflicts */
 
 	// Side-by-side comparison under the conflict's row.

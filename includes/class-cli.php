@@ -583,4 +583,213 @@ class LivePull_CLI {
 		$summary = sprintf( '%s%d created, %d updated, %d deleted, %d conflicts, %d media files downloaded.', $dry ? 'Dry run: ' : '', count( $r['created'] ), count( $r['updated'] ), count( $r['deleted'] ), count( $r['conflicts'] ), $r['files'] );
 		$r['errors'] ? WP_CLI::warning( $summary ) : WP_CLI::success( $summary );
 	}
+
+	/* ================================================================ Push */
+
+	/**
+	 * On live: allow pushes from staging and print the push code to paste there. Makes a new
+	 * push key each time (older codes stop working).
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--expires=<when>]
+	 * : When pushes switch themselves off.
+	 * ---
+	 * default: 1d
+	 * options:
+	 *   - 1h
+	 *   - 1d
+	 *   - 7d
+	 *   - 30d
+	 *   - never
+	 * ---
+	 *
+	 * @subcommand push-allow
+	 */
+	public function push_allow( $args, $assoc ) {
+		$ttl  = array( '1h' => HOUR_IN_SECONDS, '1d' => DAY_IN_SECONDS, '7d' => 7 * DAY_IN_SECONDS, '30d' => 30 * DAY_IN_SECONDS, 'never' => 0 );
+		$when = isset( $assoc['expires'] ) ? $assoc['expires'] : '1d';
+		if ( ! isset( $ttl[ $when ] ) ) {
+			WP_CLI::error( 'Use --expires=1h, 1d, 7d, 30d or never.' );
+		}
+		if ( ! current_user_can( 'manage_options' ) ) {
+			WP_CLI::error( 'Run this as an administrator: add --user=<admin>. Pushes are written with that administrator\'s permissions.' );
+		}
+		$code = LivePull_Push::enable( $ttl[ $when ] );
+		if ( is_wp_error( $code ) ) {
+			WP_CLI::error( $code->get_error_message() );
+		}
+		WP_CLI::log( $code );
+		WP_CLI::success( 'Pushes allowed' . ( $ttl[ $when ] ? ' for ' . $when : '' ) . '. Paste the code above on staging with `wp livepull push-connect <code>`.' );
+	}
+
+	/**
+	 * On live: stop accepting pushes (the push key stops working at once).
+	 *
+	 * @subcommand push-off
+	 */
+	public function push_off( $args, $assoc ) {
+		LivePull_Push::disable();
+		WP_CLI::success( 'Pushes switched off.' );
+	}
+
+	/**
+	 * On live: recent pushes received.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--format=<format>]
+	 * : table, csv or json.
+	 * ---
+	 * default: table
+	 * ---
+	 *
+	 * @subcommand pushes
+	 */
+	public function pushes( $args, $assoc ) {
+		$rows = array();
+		foreach ( LivePull_Push::records() as $r ) {
+			$rows[] = array(
+				'id'      => $r['id'],
+				'when'    => wp_date( 'Y-m-d H:i', (int) $r['time'] ),
+				'from'    => $r['from'],
+				'status'  => $r['status'],
+				'summary' => 'done' === $r['status'] || 'undone' === $r['status'] ? LivePull_History::summary( self::summary_counts( $r['report'] ) ) : ( isset( $r['error'] ) ? $r['error'] : '' ),
+			);
+		}
+		if ( ! $rows ) {
+			WP_CLI::log( 'No pushes yet.' );
+			return;
+		}
+		\WP_CLI\Utils\format_items( isset( $assoc['format'] ) ? $assoc['format'] : 'table', $rows, array( 'id', 'when', 'from', 'status', 'summary' ) );
+	}
+
+	private static function summary_counts( array $r ) {
+		$e = array();
+		foreach ( array( 'created', 'updated', 'deleted' ) as $k ) {
+			$e[ $k . '_count' ] = isset( $r[ $k ] ) ? count( (array) $r[ $k ] ) : 0;
+		}
+		$e['files'] = isset( $r['files'] ) ? (int) $r['files'] : 0;
+		return $e;
+	}
+
+	/**
+	 * On live: undo a push, putting everything it changed back exactly as it was and removing
+	 * what it added.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <id>
+	 * : The push, from `wp livepull pushes`.
+	 *
+	 * [--force]
+	 * : Undo even if the client changed some of those items on live since (their changes are lost).
+	 *
+	 * @subcommand push-undo
+	 */
+	public function push_undo( $args, $assoc ) {
+		$r = LivePull_Push::undo( $args[0], ! empty( $assoc['force'] ) );
+		if ( is_wp_error( $r ) ) {
+			WP_CLI::error( $r->get_error_message() . ( 'livepull_push_undo_changed' === $r->get_error_code() ? ' Add --force to undo anyway.' : '' ) );
+		}
+		WP_CLI::success( 'Push undone: live is back as it was before it.' );
+	}
+
+	/**
+	 * On staging: save the push code from live.
+	 *
+	 * ## OPTIONS
+	 *
+	 * <code>
+	 * : From `wp livepull push-allow` or Tools → LivePull on live.
+	 *
+	 * @subcommand push-connect
+	 */
+	public function push_connect( $args, $assoc ) {
+		$r = LivePull_Pusher::connect( $args[0] );
+		if ( is_wp_error( $r ) ) {
+			WP_CLI::error( $r->get_error_message() );
+		}
+		WP_CLI::success( 'Push code saved. See what would go up with `wp livepull push --dry-run`.' );
+	}
+
+	/**
+	 * On staging: push changes made here up to live.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [<key>...]
+	 * : Items to push, as shown by --dry-run (e.g. post:0123…). Leave out with --all.
+	 *
+	 * [--all]
+	 * : Everything changed here, except deletions and items also changed on live.
+	 *
+	 * [--deletions]
+	 * : With --all, also push deletions (pages go to live's Bin).
+	 *
+	 * [--force=<keys>]
+	 * : Comma-separated items changed on live too, to push anyway (live's version is replaced; undo brings it back).
+	 *
+	 * [--dry-run]
+	 * : Only list what changed here and what live says about each item.
+	 *
+	 * [--yes]
+	 * : Don't ask for confirmation.
+	 */
+	public function push( $args, $assoc ) {
+		$plan = LivePull_Pusher::plan();
+		if ( is_wp_error( $plan ) ) {
+			WP_CLI::error( $plan->get_error_message() );
+		}
+		if ( ! empty( $assoc['dry-run'] ) ) {
+			if ( ! $plan['items'] ) {
+				WP_CLI::log( 'Nothing changed here since the last pull.' );
+			} else {
+				\WP_CLI\Utils\format_items( 'table', array_map( function ( $r ) {
+					return array( 'key' => $r['key'], 'item' => $r['label'], 'action' => $r['action'], 'live' => $r['blocked'] ? 'not pushed: ' . $r['blocked'] : ( $r['conflict'] ? 'CHANGED ON LIVE TOO' : 'ok' ) );
+				}, $plan['items'] ), array( 'key', 'item', 'action', 'live' ) );
+			}
+			if ( $plan['skipped'] ) {
+				WP_CLI::log( 'Not pushed (settings and comments stay on each site): ' . implode( ', ', $plan['skipped'] ) );
+			}
+			return;
+		}
+		$force = isset( $assoc['force'] ) ? array_filter( array_map( 'trim', explode( ',', (string) $assoc['force'] ) ) ) : array();
+		if ( ! empty( $assoc['all'] ) ) {
+			$keys = array();
+			foreach ( $plan['items'] as $r ) {
+				if ( $r['blocked'] || ( 'delete' === $r['action'] && empty( $assoc['deletions'] ) ) || ( $r['conflict'] && ! in_array( $r['key'], $force, true ) ) ) {
+					continue;
+				}
+				$keys[] = $r['key'];
+			}
+		} else {
+			$keys = $args;
+		}
+		if ( ! $keys ) {
+			WP_CLI::error( 'Nothing to push. Use --dry-run to see what changed, then list items or use --all.' );
+		}
+		foreach ( $plan['items'] as $r ) {
+			if ( in_array( $r['key'], $keys, true ) && $r['conflict'] && ! in_array( $r['key'], $force, true ) ) {
+				WP_CLI::error( sprintf( '%s was changed on live too. Pull first, or add --force=%s to replace live\'s version.', $r['label'], $r['key'] ) );
+			}
+		}
+		WP_CLI::confirm( sprintf( 'Push %d item(s) to live? Live backs them up first, and the push can be undone there.', count( $keys ) ), $assoc );
+		$state = LivePull_Pusher::start( $keys, $force, 'cli' );
+		if ( is_wp_error( $state ) ) {
+			$c = $state->get_error_data();
+			WP_CLI::error( $state->get_error_message() . ( isset( $c['conflicts'] ) ? ' (' . implode( ', ', (array) $c['conflicts'] ) . ')' : '' ) );
+		}
+		$state = LivePull_Pusher::step( $state, 0 );
+		if ( is_wp_error( $state ) ) {
+			WP_CLI::error( $state->get_error_message() . ' Live was put back as it was.' );
+		}
+		$r = $state['report'];
+		foreach ( array( 'created' => 'New on live', 'updated' => 'Updated on live', 'deleted' => 'Removed on live', 'skipped' => 'Notes' ) as $k => $title ) {
+			if ( ! empty( $r[ $k ] ) ) {
+				WP_CLI::log( $title . ': ' . implode( '; ', array_slice( (array) $r[ $k ], 0, 20 ) ) . ( count( (array) $r[ $k ] ) > 20 ? '; …' : '' ) );
+			}
+		}
+		WP_CLI::success( sprintf( 'Pushed (push %s). To undo it, use Tools → LivePull on live, or `wp livepull push-undo %s` there.', $state['id'], $state['id'] ) );
+	}
 }

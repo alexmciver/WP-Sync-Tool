@@ -38,7 +38,7 @@ if ( LivePull_Migrate::old_plugin_active() ) {
 }
 LivePull_Migrate::maybe_run();
 
-foreach ( array( 'config', 'schema', 'ids', 'logger', 'refs', 'exporter', 'rest', 'client', 'importer', 'backup', 'history', 'puller', 'full', 'health', 'schedule' ) as $livepull_file ) {
+foreach ( array( 'config', 'schema', 'ids', 'logger', 'refs', 'exporter', 'rest', 'client', 'importer', 'backup', 'history', 'puller', 'full', 'health', 'schedule', 'push', 'pusher' ) as $livepull_file ) {
 	require_once $livepull_dir . 'class-' . $livepull_file . '.php';
 }
 // Self-updates from GitHub: only in the GitHub download (the WordPress.org version is updated by WordPress.org).
@@ -49,6 +49,7 @@ if ( file_exists( $livepull_dir . 'class-updater.php' ) ) {
 
 LivePull_Logger::init();
 LivePull_Rest::init();
+LivePull_Push::init();
 add_action( 'init', array( 'LivePull_Config', 'maybe_install' ), 1 );
 add_action( 'init', array( 'LivePull_Config', 'schedule' ), 20 );
 add_action( 'livepull_daily', array( 'LivePull_Config', 'daily' ) );

@@ -31,6 +31,8 @@ final class LivePull_Logger {
 		add_action( 'edit_attachment', array( __CLASS__, 'touch_post' ), 999 );
 		add_action( 'set_object_terms', array( __CLASS__, 'touch_post' ), 999 );
 		add_action( 'before_delete_post', array( __CLASS__, 'delete_post' ), 1 );
+		// Media is deleted through wp_delete_attachment(), which never fires before_delete_post.
+		add_action( 'delete_attachment', array( __CLASS__, 'delete_post' ), 1 );
 
 		foreach ( array( 'added_post_meta', 'updated_post_meta', 'deleted_post_meta' ) as $hook ) {
 			add_action( $hook, array( __CLASS__, 'post_meta_changed' ), 999, 3 );
