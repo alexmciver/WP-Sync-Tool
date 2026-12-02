@@ -825,6 +825,13 @@ switch ( $phase ) {
 		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'a translated pair pushes' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
 		t_save( 'push_l', array( 'en' => LivePull_Ids::for_post( $en ), 'fr' => LivePull_Ids::for_post( $fr ) ) );
 		break;
+	case 'l_undo': // live: only if L pushed something (Polylang on)
+		if ( t_load( 'push_l' ) ) {
+			$rec = p_latest_push();
+			$r   = $rec ? LivePull_Push::undo( $rec['id'] ) : new WP_Error( 'x', 'no push' );
+			t_ok( true === $r, 'undo works' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		}
+		break;
 	case 'l_verify': // live
 		$l = t_load( 'push_l' );
 		if ( ! $l ) {
@@ -836,6 +843,136 @@ switch ( $phase ) {
 		t_eq( pll_get_post_language( $fr ), 'fr', 'the French page is French on live' );
 		t_eq( (int) pll_get_post( $en, 'fr' ), $fr, 'on live, the English page links to its French translation' );
 		t_eq( (int) pll_get_post( $fr, 'en' ), $en, 'and the French one back' );
+		break;
+
+	/* ------------------------------------------- M. from the independent review */
+	case 'm_live': // live: objects a push must never turn into something else
+		$cs = wp_insert_post( array( 'post_type' => 'customize_changeset', 'post_status' => 'draft', 'post_title' => 'Changeset', 'post_content' => '{"keep":1}' ) );
+		update_post_meta( $cs, LivePull_Config::META_KEY, str_repeat( '1', 32 ) );
+		$po = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'A live post' ) );
+		update_post_meta( $po, LivePull_Config::META_KEY, str_repeat( '2', 32 ) );
+		t_save( 'push_m', array( 'cs' => $cs, 'po' => $po ) );
+		break;
+	case 'm_types': // staging, talking to live directly
+		$begin = function ( $key, array $files = array() ) {
+			return p_raw_post( 'push/begin', array( 'keys' => array( $key ), 'cursor' => (int) get_option( 'livepull_cursor' ), 'site_key' => LivePull_Config::site_key(), 'staging' => array( 'home' => home_url(), 'siteurl' => site_url(), 'upload_baseurl' => wp_get_upload_dir()['baseurl'] ), 'files' => $files ) );
+		};
+		$page = function ( $sid ) {
+			return array( 'type' => 'post', 'sync_id' => $sid, 'post' => array( 'post_type' => 'page', 'post_title' => 'Taken over', 'post_status' => 'publish', 'post_content' => 'x' ), 'meta' => array() );
+		};
+		foreach ( array( '1' => 'an existing object of a kind pushes never touch (a Customizer changeset) can\'t be overwritten', '2' => 'an existing post can\'t be turned into a page' ) as $c => $what ) {
+			$o   = $begin( 'post:' . str_repeat( $c, 32 ) );
+			$tok = isset( $o['data']['token'] ) ? $o['data']['token'] : '';
+			p_code( p_raw_post( 'push/items', array( 'token' => $tok, 'items' => array( $page( str_repeat( $c, 32 ) ) ) ) ), 400, $what );
+		}
+		// A file that belongs to no pushed media.
+		$o   = $begin( 'post:' . str_repeat( 'e', 32 ), array( array( 'path' => '2026/01/stray.txt', 'size' => 5, 'sha1' => sha1( 'stray' ) ) ) );
+		$tok = isset( $o['data']['token'] ) ? $o['data']['token'] : '';
+		p_code( p_raw_post( 'push/file', array( 'token' => $tok, 'path' => '2026/01/stray.txt', 'offset' => 0, 'data' => base64_encode( 'stray' ), 'last' => true ) ), 200, 'stray file: uploaded' );
+		p_code( p_raw_post( 'push/items', array( 'token' => $tok, 'items' => array( $page( str_repeat( 'e', 32 ) ) ) ) ), 200, 'stray file: items accepted' );
+		p_code( p_raw_post( 'push/apply', array( 'token' => $tok ) ), 400, 'a file that belongs to none of the pushed media is refused before anything changes' );
+		t_eq( (int) wp_remote_retrieve_response_code( wp_remote_head( 'http://' . T_LIVE . '/wp-content/uploads/2026/01/stray.txt' ) ), 404, 'and that file is removed from live' );
+		// A push left open is put back when pushes are switched off.
+		$o = $begin( 'post:' . str_repeat( 'f', 32 ) );
+		t_save( 'push_m_open', array( 'id' => isset( $o['data']['id'] ) ? $o['data']['id'] : '' ) );
+		break;
+	case 'm_types_verify': // live
+		$m = t_load( 'push_m' );
+		t_eq( get_post_type( $m['cs'] ), 'customize_changeset', 'the changeset is still a changeset' );
+		t_eq( get_post_field( 'post_content', $m['cs'] ), '{"keep":1}', 'and unchanged' );
+		t_eq( get_post_type( $m['po'] ), 'post', 'the post is still a post' );
+		t_eq( get_the_title( $m['po'] ), 'A live post', 'and unchanged' );
+		t_eq( get_posts( array( 'title' => 'Taken over', 'post_type' => 'any', 'post_status' => 'any', 'fields' => 'ids' ) ), array(), 'nothing called "Taken over" exists' );
+		$s = LivePull_Push::settings();
+		LivePull_Push::disable();
+		$r = LivePull_Push::record( (string) t_load( 'push_m_open' )['id'] );
+		t_eq( $r ? $r['status'] : '', 'failed', 'switching pushes off puts back a push left open' );
+		update_option( LivePull_Push::OPTION, $s, false );
+		break;
+
+	case 'm_mid_staging': // staging: edit something that exists on both, push it
+		$m   = t_load( 'push_mid' );
+		$id  = p_id( $m['sid'] );
+		wp_update_post( array( 'ID' => $id, 'post_title' => 'Staging edit before mid-push' ) );
+		$r = p_push( array( 'post:' . $m['sid'] ) );
+		t_ok( is_wp_error( $r ) && false !== strpos( $r->get_error_message(), 'while the push was running' ), 'an edit on live during the push stops it' . ( is_wp_error( $r ) ? '' : ' (it went through)' ) );
+		break;
+	case 'm_mid_arm': // live: the client edits that post while the push runs
+		$ids = get_posts( array( 'post_type' => 'post', 'post_status' => 'publish', 'numberposts' => 1, 'fields' => 'ids', 'title' => 'Mid-push target' ) );
+		if ( ! $ids ) {
+			$ids = array( wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'Mid-push target' ) ) );
+		}
+		update_option( 'livepull_test_edit_during', (int) $ids[0], false );
+		t_save( 'push_mid', array( 'sid' => LivePull_Ids::for_post( $ids[0] ), 'id' => (int) $ids[0] ) );
+		break;
+	case 'm_mid_verify': // live
+		$m = t_load( 'push_mid' );
+		t_eq( get_the_title( $m['id'] ), 'Client edit mid-push', 'the client\'s edit made during the push is kept' );
+		delete_option( 'livepull_test_edit_during' );
+		break;
+
+	case 'm_comment_push': // staging: edit a page that exists on live, push
+		$m  = t_load( 'push_mid' );
+		$id = p_id( $m['sid'] );
+		wp_update_post( array( 'ID' => $id, 'post_content' => '<p>Pushed before a comment</p>' ) );
+		$r = p_push( array( 'post:' . $m['sid'] ), array( 'post:' . $m['sid'] ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'pushed an edit' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		break;
+	case 'm_comment_add': // live: a visitor comments afterwards
+		$m = t_load( 'push_mid' );
+		$c = wp_insert_comment( array( 'comment_post_ID' => $m['id'], 'comment_content' => 'Visitor comment after the push', 'comment_approved' => 1, 'comment_author' => 'Visitor' ) );
+		t_save( 'push_mid_c', array( 'id' => $c ) );
+		break;
+	case 'm_comment_verify': // live, after undo
+		$m = t_load( 'push_mid' );
+		$c = get_comment( (int) t_load( 'push_mid_c' )['id'] );
+		t_ok( $c && 'Visitor comment after the push' === $c->comment_content && '1' === $c->comment_approved, 'undo keeps comments made after the push' );
+		t_eq( (int) get_comments_number( $m['id'] ), (int) get_comments( array( 'post_id' => $m['id'], 'count' => true, 'status' => 'approve' ) ), 'and the comment count is right' );
+		t_ok( false === strpos( get_post_field( 'post_content', $m['id'] ), 'Pushed before a comment' ), 'while the pushed edit itself is undone' );
+		break;
+
+	case 'm_cat_make': // staging: a new category, pushed
+		$c = wp_insert_term( 'Review category', 'category' );
+		$r = p_push( array( 'term:' . LivePull_Ids::for_term( $c['term_id'] ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'a new category pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		t_save( 'push_mc', array( 'sid' => LivePull_Ids::for_term( $c['term_id'] ) ) );
+		break;
+	case 'm_cat_client': // live: the client files a post of their own under it
+		$m = t_load( 'push_mc' );
+		$q = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'Client post in review category', 'post_category' => array( (int) LivePull_Ids::map( 'term' )[ $m['sid'] ] ) ) );
+		$m['q'] = $q;
+		t_save( 'push_mc', $m );
+		break;
+	case 'm_cat_delete': // staging: delete the category, push the deletion
+		$m = t_load( 'push_mc' );
+		wp_delete_term( (int) LivePull_Ids::map( 'term' )[ $m['sid'] ], 'category' );
+		$r = p_push( array( 'term:' . $m['sid'] ), array(), true );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'the category deletion pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		break;
+	case 'm_cat_edit': // live: the client edits their post afterwards
+		$m = t_load( 'push_mc' );
+		wp_update_post( array( 'ID' => $m['q'], 'post_title' => 'Client post edited after the push' ) );
+		break;
+	case 'm_undo_refused': // live: undo must ask first
+		$rec = p_latest_push();
+		$r   = LivePull_Push::undo( $rec['id'] );
+		t_ok( is_wp_error( $r ) && 'livepull_push_undo_changed' === $r->get_error_code() && false !== strpos( $r->get_error_message(), $arg ), 'undo asks first: ' . $arg . ( is_wp_error( $r ) ? ' (' . $r->get_error_message() . ')' : ' (it went ahead)' ) );
+		break;
+	case 'm_cat_verify': // live, after a forced undo: the category is back with the client's post in it
+		$m = t_load( 'push_mc' );
+		$t = (int) ( LivePull_Ids::map( 'term' )[ $m['sid'] ] ?? 0 );
+		t_ok( $t && has_term( $t, 'category', $m['q'] ), 'after undo, the client\'s post is in the category again' );
+		break;
+
+	case 'm_media_push': // staging: a new image, pushed
+		$img = t_image( 'Review image' );
+		$r   = p_push( array( 'post:' . LivePull_Ids::for_post( $img ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'a new image pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		t_save( 'push_mm', array( 'sid' => LivePull_Ids::for_post( $img ) ) );
+		break;
+	case 'm_media_use': // live: the client uses it on a page of their own
+		$id = p_id( t_load( 'push_mm' )['sid'] );
+		wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Client page using the image', 'post_content' => '<!-- wp:image {"id":' . $id . '} --><figure class="wp-block-image"><img src="' . wp_get_attachment_url( $id ) . '" class="wp-image-' . $id . '"/></figure><!-- /wp:image -->' ) );
 		break;
 
 	/* -------------------------------------------- H. randomised rounds */

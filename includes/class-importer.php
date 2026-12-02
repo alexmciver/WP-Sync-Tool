@@ -832,6 +832,15 @@ final class LivePull_Importer {
 		$remote_id = (int) $remote_id;
 		$sid       = isset( $idmap[ $kind ][ $remote_id ] ) ? $idmap[ $kind ][ $remote_id ] : ( isset( $idmap[ $kind ][ (string) $remote_id ] ) ? $idmap[ $kind ][ (string) $remote_id ] : null );
 		if ( ! $sid ) {
+			if ( $this->opts['strict_refs'] && $remote_id > 0 ) {
+				// Pushes: an ID the other site couldn't name (something that no longer exists
+				// there) would point at an unrelated item here, so it's cleared instead.
+				$note = 'A reference to something that no longer exists on the site pushing was cleared.';
+				if ( ! in_array( $note, $this->report['skipped'], true ) ) {
+					$this->report['skipped'][] = $note;
+				}
+				return 0;
+			}
 			return $remote_id; // Not a live object we know about: leave untouched.
 		}
 		$local = $this->resolve_sid( $kind, $sid );

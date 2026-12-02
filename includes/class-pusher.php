@@ -164,7 +164,9 @@ final class LivePull_Pusher {
 				'blocked'  => $gone && isset( $live['label'] ) && 0 === strpos( (string) $live['label'], 'Media ' )
 					? __( 'Media is never deleted by a push. Delete it on live by hand if you need to.', 'livepull' )
 					/* translators: %s: file name */
-					: ( ! empty( $live['clash'] ) ? sprintf( __( 'Live already has a different file called %s. Upload it again here under another name to push it.', 'livepull' ), (string) $live['clash'] ) : '' ),
+					: ( ! empty( $live['refused'] ) ? (string) $live['refused']
+					/* translators: %s: file name */
+					: ( ! empty( $live['clash'] ) ? sprintf( __( 'Live already has a different file called %s. Upload it again here under another name to push it.', 'livepull' ), (string) $live['clash'] ) : '' ) ),
 			);
 		}
 		// Menus: the menu row's name.
@@ -195,15 +197,24 @@ final class LivePull_Pusher {
 	private static function ask_plan() {
 		// Each changed media item's file, so live can say if that name is already taken there.
 		$files = array();
+		$types = array(); // So live can say up front if it won't take something.
 		$map   = LivePull_Ids::map( 'post' );
+		$tmap  = LivePull_Ids::map( 'term' );
 		foreach ( array_keys( self::pushable() ) as $key ) {
 			$sid = substr( $key, 5 );
-			if ( 0 === strpos( $key, 'post:' ) && isset( $map[ $sid ] ) && 'attachment' === get_post_type( $map[ $sid ] ) ) {
-				$files[ $key ] = (string) get_post_meta( $map[ $sid ], '_wp_attached_file', true );
+			if ( 0 === strpos( $key, 'post:' ) && isset( $map[ $sid ] ) ) {
+				$types[ $key ] = (string) get_post_type( $map[ $sid ] );
+				if ( 'attachment' === $types[ $key ] ) {
+					$files[ $key ] = (string) get_post_meta( $map[ $sid ], '_wp_attached_file', true );
+				}
+			} elseif ( 0 === strpos( $key, 'term:' ) && isset( $tmap[ $sid ] ) ) {
+				$t = get_term( $tmap[ $sid ] );
+				$types[ $key ] = $t && ! is_wp_error( $t ) ? $t->taxonomy : '';
 			}
 		}
 		return self::client()->post( 'push/plan', array(
 			'files'        => $files,
+			'types'        => $types,
 			'keys'         => array_keys( self::pushable() ),
 			'cursor'       => (int) get_option( 'livepull_cursor', 0 ),
 			'site_key'     => LivePull_Config::site_key(),
@@ -402,12 +413,20 @@ final class LivePull_Pusher {
 	 */
 	public static function step( array $state, $budget = 8 ) {
 		$t0 = microtime( true );
+		$busy = 0;
 		do {
 			$r = self::step_once( $state );
-			if ( is_wp_error( $r ) ) {
-				self::abort( $state, $r->get_error_message() );
-				return $r;
+			if ( is_wp_error( $r ) && 'livepull_push_step_busy' === $r->get_error_code() && $busy < 30 ) {
+				// Live is still finishing the last step (a slow request): wait, then carry on.
+				++$busy;
+				sleep( 2 );
+				continue;
 			}
+			if ( is_wp_error( $r ) ) {
+				$outcome = self::abort( $state, $r->get_error_message() );
+				return new WP_Error( $r->get_error_code(), $outcome, $r->get_error_data() );
+			}
+			$busy = 0;
 			$state = $r;
 			update_option( self::STATE, $state, false );
 			LivePull_Puller::lock_renew( $state['lock'] );
@@ -526,9 +545,24 @@ final class LivePull_Pusher {
 	}
 
 	/** Something went wrong: ask live to put everything back, and tidy up here. */
+	/** @return string What happened, for the person pushing. */
 	public static function abort( array $state, $why = '' ) {
+		$why  = (string) $why;
+		$note = 'Push stopped; live was put back as it was';
+		$msg  = $why;
 		if ( ! empty( $state['token'] ) ) {
-			self::client()->post( 'push/rollback', array( 'token' => $state['token'], 'reason' => (string) $why ) );
+			$r = self::client()->post( 'push/rollback', array( 'token' => $state['token'], 'reason' => $why ) );
+			if ( is_wp_error( $r ) && 'livepull_push_gone' === $r->get_error_code() ) {
+				// Already closed on live: put back already (live says so in the error), or it
+				// actually finished and only the answer was lost.
+				$note = 'Push stopped; live says this push is already closed';
+				if ( false === strpos( $why, 'put back' ) ) {
+					$msg .= ' Live says this push is already closed: check Recent pushes on live to see whether it finished or was put back.';
+				}
+			} elseif ( is_wp_error( $r ) ) {
+				$note = 'Push stopped; live could not confirm it was put back';
+				$msg .= ' Live couldn\'t confirm it was put back (' . $r->get_error_message() . '). It puts an unfinished push back by itself within about 15 minutes; check Recent pushes on live.';
+			}
 		}
 		if ( ! empty( $state['file'] ) ) {
 			wp_delete_file( $state['file'] );
@@ -537,7 +571,8 @@ final class LivePull_Pusher {
 			LivePull_Puller::lock_release( $state['lock'] );
 		}
 		delete_option( self::STATE );
-		LivePull_History::add( 'push', array( 'errors' => array( LivePull_Config::scrub( (string) $why ) ) ), array( 'source' => isset( $state['source'] ) ? $state['source'] : 'manual', 'note' => 'Push stopped; live was put back as it was' ) );
+		LivePull_History::add( 'push', array( 'errors' => array( LivePull_Config::scrub( $msg ) ) ), array( 'source' => isset( $state['source'] ) ? $state['source'] : 'manual', 'note' => $note ) );
+		return $msg;
 	}
 
 	/** A push left half-way (browser closed): live puts it back by itself; tidy up here. */

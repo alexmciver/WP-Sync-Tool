@@ -126,6 +126,11 @@ final class LivePull_Client {
 			$data = json_decode( $raw, true );
 			if ( ! is_array( $data ) ) {
 				$last_error = new WP_Error( 'livepull_not_json', sprintf( 'The live site returned a web page instead of data (HTTP %d). A firewall or cache may be blocking LivePull\'s requests to /wp-json/.', $code ), array( 'status' => $code ) );
+				// Only a "not found" page means the request didn't arrive: try the other address
+				// style. Anything else (an error page) may mean it did, so it's never sent twice.
+				if ( 404 !== $code ) {
+					return $last_error;
+				}
 				continue;
 			}
 			if ( 404 === $code && isset( $data['code'] ) && 'rest_no_route' === $data['code'] ) {

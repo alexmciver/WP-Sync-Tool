@@ -141,12 +141,18 @@ cat > "$LIVE/wp-content/mu-plugins/test-push-fail.php" <<'PHP'
 	if ( get_option( 'livepull_test_fail_chunk' ) && $start > 0 ) {
 		throw new RuntimeException( 'test failure after the first chunk' );
 	}
+	// The client edits a pushed post while the push is running.
+	$edit = (int) get_option( 'livepull_test_edit_during' );
+	if ( $edit && 'Client edit mid-push' !== get_the_title( $edit ) ) {
+		wp_update_post( array( 'ID' => $edit, 'post_title' => 'Client edit mid-push' ) );
+	}
 } );
 PHP
 PUSH_CODE=$(wp --path="$LIVE" --user=1 livepull push-allow --expires=1d 2>&1 | grep -o 'livepullpush1:[A-Za-z0-9+/=]*')
 PT="$ROOT/tests/push.php"
 S() { wp --path="$LOCAL" --user=1 eval-file "$PT" "$@" 2>&1 | sed 's#^#  [push] #'; }
 P() { wp --path="$LIVE" --user=1 eval-file "$PT" "$@" 2>&1 | sed 's#^#  [push] #'; }
+PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/null 2>&1; }
 {
 	S connect "$PUSH_CODE"
 	say "   A. Pushing new and changed content"
@@ -186,7 +192,14 @@ P() { wp --path="$LIVE" --user=1 eval-file "$PT" "$@" 2>&1 | sed 's#^#  [push] #
 	say "   K. Kinds of content staging doesn't sync aren't offered"
 	S k_staging; P k_verify
 	say "   L. Polylang translations (when Polylang is on)"
-	P fp_save before_l; S l_staging; P l_verify; P undo_latest; P fp_check before_l
+	P fp_save before_l; S l_staging; P l_verify; P l_undo; P fp_check before_l
+	say "   M. Checks from the independent review"
+	P m_live; S m_types; P m_types_verify
+	P m_mid_arm; PULL; S m_mid_staging; P m_mid_verify
+	PULL; S m_comment_push; P m_comment_add; P undo_latest; P m_comment_verify
+	PULL; S m_cat_make; P m_cat_client; PULL; S m_cat_delete; P m_cat_edit
+	P m_undo_refused "Client post edited after the push"; P undo_latest force; P m_cat_verify
+	PULL; S m_media_push; P m_media_use; P m_undo_refused "Review image"; P undo_latest force
 	say "   H. Randomised rounds"
 	for r in $(seq 1 ${LIVEPULL_PUSH_ROUNDS:-12}); do
 		S h_staging "$r"; P h_live "$r"
