@@ -147,7 +147,10 @@ final class LivePull_Pusher {
 				'conflict' => ! empty( $live['conflict'] ),
 				'menu'     => $menu,
 				'kind'     => $kind,
-				'blocked'  => $gone && isset( $live['label'] ) && 0 === strpos( (string) $live['label'], 'Media ' ) ? __( 'Media is never deleted by a push. Delete it on live by hand if you need to.', 'livepull' ) : '',
+				'blocked'  => $gone && isset( $live['label'] ) && 0 === strpos( (string) $live['label'], 'Media ' )
+					? __( 'Media is never deleted by a push. Delete it on live by hand if you need to.', 'livepull' )
+					/* translators: %s: file name */
+					: ( ! empty( $live['clash'] ) ? sprintf( __( 'Live already has a different file called %s. Upload it again here under another name to push it.', 'livepull' ), (string) $live['clash'] ) : '' ),
 			);
 		}
 		// Menus: the menu row's name.
@@ -176,7 +179,17 @@ final class LivePull_Pusher {
 	}
 
 	private static function ask_plan() {
+		// Each changed media item's file, so live can say if that name is already taken there.
+		$files = array();
+		$map   = LivePull_Ids::map( 'post' );
+		foreach ( array_keys( self::pushable() ) as $key ) {
+			$sid = substr( $key, 5 );
+			if ( 0 === strpos( $key, 'post:' ) && isset( $map[ $sid ] ) && 'attachment' === get_post_type( $map[ $sid ] ) ) {
+				$files[ $key ] = (string) get_post_meta( $map[ $sid ], '_wp_attached_file', true );
+			}
+		}
 		return self::client()->post( 'push/plan', array(
+			'files'        => $files,
 			'keys'         => array_keys( self::pushable() ),
 			'cursor'       => (int) get_option( 'livepull_cursor', 0 ),
 			'site_key'     => LivePull_Config::site_key(),

@@ -239,7 +239,13 @@ final class LivePull_Push {
 				$ids  = wp_get_object_terms( $id, 'nav_menu', array( 'fields' => 'ids' ) );
 				$menu = is_array( $ids ) && $ids ? (string) LivePull_Ids::for_term( (int) $ids[0], false ) : ''; // Read-only: never stamps a new ID.
 			}
+			$clash = '';
+			if ( ! $id && 'post' === $type && isset( $body['files'][ $key ] ) && is_string( $body['files'][ $key ] ) ) {
+				$dest  = LivePull_Importer::safe_dest( $body['files'][ $key ] );
+				$clash = $dest && file_exists( $dest ) ? basename( $dest ) : '';
+			}
 			$out[ $key ] = array(
+				'clash'    => $clash,
 				'on_live'  => (bool) $id,
 				'label'    => $id ? LivePull_Importer::display_label( $key, $id, '' ) : '',
 				'conflict' => isset( $changed[ $key ] ),

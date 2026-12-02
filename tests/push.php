@@ -211,6 +211,17 @@ function p_match( array $keys, $msg ) {
 	foreach ( $keys as $k ) {
 		$a = isset( $s[ $k ] ) ? $s[ $k ] : null;
 		$b = isset( $l[ $k ] ) ? $l[ $k ] : null;
+		// A new page whose address is already used by a different item on live gets "-2" etc.
+		// (live's item keeps its address). Only accepted when that other item really exists.
+		if ( is_array( $a ) && is_array( $b ) && isset( $a['slug'], $b['slug'], $a['type'] ) && $a['slug'] !== $b['slug']
+			&& preg_match( '/^' . preg_quote( $a['slug'], '/' ) . '-\d+$/', $b['slug'] ) ) {
+			foreach ( $l as $ok => $ov ) {
+				if ( $ok !== $k && is_array( $ov ) && isset( $ov['slug'], $ov['type'] ) && $ov['slug'] === $a['slug'] && $ov['type'] === $a['type'] ) {
+					$b['slug'] = $a['slug'];
+					break;
+				}
+			}
+		}
 		if ( $a !== $b ) {
 			$diff = array();
 			foreach ( array_unique( array_merge( array_keys( (array) $a ), array_keys( (array) $b ) ) ) as $f ) {
@@ -742,8 +753,10 @@ switch ( $phase ) {
 		wp_mkdir_p( $up['path'] );
 		file_put_contents( $up['path'] . '/clash.jpg', 'staging file' );
 		$id = wp_insert_attachment( array( 'post_title' => 'Clash', 'post_mime_type' => 'image/jpeg', 'post_status' => 'inherit' ), $up['path'] . '/clash.jpg' );
+		$row = p_plan_row( 'post:' . LivePull_Ids::for_post( $id ) );
+		t_ok( $row && false !== strpos( $row['blocked'], 'clash.jpg' ), 'checking what to push already flags media whose file name is taken on live' );
 		$r  = p_push( array( 'post:' . LivePull_Ids::for_post( $id ) ) );
-		t_ok( is_wp_error( $r ) && false !== strpos( $r->get_error_message(), 'clash.jpg' ), 'new media whose file name is taken on live is refused, saying which file' );
+		t_ok( is_wp_error( $r ) && false !== strpos( $r->get_error_message(), 'clash.jpg' ), 'and pushing it anyway is refused, saying which file' );
 		wp_delete_attachment( $id, true );
 		break;
 	case 'j_clash_verify': // live
@@ -756,7 +769,10 @@ switch ( $phase ) {
 		mt_srand( 1000 + (int) $arg );
 		$posts = get_posts( array( 'post_type' => array( 'post', 'page' ), 'post_status' => 'publish', 'numberposts' => -1, 'fields' => 'ids', 'orderby' => 'ID', 'order' => 'ASC' ) );
 		$cats  = get_terms( array( 'taxonomy' => 'category', 'hide_empty' => false, 'fields' => 'ids' ) );
-		$imgs  = get_posts( array( 'post_type' => 'attachment', 'numberposts' => -1, 'fields' => 'ids', 'post_status' => 'any' ) );
+		// Staging's own WooCommerce placeholder clashes by name with live's (tested in J).
+		$imgs  = array_values( array_filter( get_posts( array( 'post_type' => 'attachment', 'numberposts' => -1, 'fields' => 'ids', 'post_status' => 'any' ) ), function ( $i ) {
+			return false === strpos( (string) get_post_meta( $i, '_wp_attached_file', true ), 'woocommerce-placeholder' );
+		} ) );
 		for ( $i = 0; $i < 6; $i++ ) {
 			$op = mt_rand( 0, 6 );
 			if ( 0 === $op || ! $posts ) {
