@@ -467,12 +467,14 @@ final class LivePull_Config {
 		return $fs;
 	}
 
-	public static function post_type_ok( $type ) {
-		return $type && ! in_array( $type, self::excluded_post_types(), true );
+	/** @param bool $local true: what this site pulls; false: what it records as a live site. */
+	public static function post_type_ok( $type, $local = true ) {
+		return $type && ! in_array( $type, self::excluded_post_types( $local ), true );
 	}
 
-	public static function taxonomy_ok( $tax ) {
-		return $tax && ! in_array( $tax, self::excluded_taxonomies(), true );
+	/** @param bool $local As post_type_ok(). */
+	public static function taxonomy_ok( $tax, $local = true ) {
+		return $tax && ! in_array( $tax, self::excluded_taxonomies( $local ), true );
 	}
 
 	/** Live sites: tidy the change log daily (local sites keep theirs for conflict checks). */

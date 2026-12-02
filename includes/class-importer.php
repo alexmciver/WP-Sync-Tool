@@ -57,7 +57,7 @@ final class LivePull_Importer {
 	 */
 	public function __construct( $client, array $remote, array $opts ) {
 		$this->client = $client;
-		$this->opts   = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'redownload' => false, 'url_replace' => true, 'force' => array(), 'defer_files' => false, 'strict_refs' => false, 'match' => true ) );
+		$this->opts   = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'redownload' => false, 'url_replace' => true, 'force' => array(), 'defer_files' => false, 'strict_refs' => false, 'match' => true, 'live_rules' => false ) );
 
 		if ( $this->opts['url_replace'] ) {
 			$this->build_url_map( $remote );
@@ -376,7 +376,7 @@ final class LivePull_Importer {
 	 * send content, never settings or kinds of content outside what LivePull pulls: this
 	 * stops a compromised or spoofed live site from changing anything else on this site.
 	 */
-	public static function refused( array $item ) {
+	public static function refused( array $item, $local = true ) {
 		$type = isset( $item['type'] ) ? $item['type'] : '';
 		if ( ! in_array( $type, array( 'post', 'term', 'option', 'comment' ), true ) || empty( $item['sync_id'] ) || ! is_string( $item['sync_id'] ) ) {
 			return 'Ignored an item of an unknown kind sent by live.';
@@ -389,10 +389,16 @@ final class LivePull_Importer {
 		}
 		if ( 'post' === $type ) {
 			$pt = isset( $item['post']['post_type'] ) ? (string) $item['post']['post_type'] : '';
+			if ( ! $local ) { // A push arriving on live: the kinds live records.
+				return LivePull_Config::post_type_ok( $pt, false ) ? '' : sprintf( 'Live doesn\'t take content of type "%s".', $pt );
+			}
 			return LivePull_Config::post_type_ok( $pt ) ? '' : sprintf( 'Ignored content of type "%s": that type isn\'t pulled.', $pt );
 		}
 		if ( 'term' === $type ) {
 			$tax = isset( $item['term']['taxonomy'] ) ? (string) $item['term']['taxonomy'] : '';
+			if ( ! $local ) {
+				return LivePull_Config::taxonomy_ok( $tax, false ) ? '' : sprintf( 'Live doesn\'t take terms in "%s".', $tax );
+			}
 			return LivePull_Config::taxonomy_ok( $tax ) ? '' : sprintf( 'Ignored a term in "%s": that taxonomy isn\'t pulled.', $tax );
 		}
 		$name = isset( $item['option']['name'] ) ? (string) $item['option']['name'] : '';
@@ -575,7 +581,7 @@ final class LivePull_Importer {
 	}
 
 	private function apply_option( array $item, $cb ) {
-		if ( self::refused( $item ) ) {
+		if ( self::refused( $item, ! $this->opts['live_rules'] ) ) {
 			return;
 		}
 		$o     = self::option_as_allowed( $item['option'] );
@@ -618,7 +624,7 @@ final class LivePull_Importer {
 			return $this->handled[ $key ];
 		}
 		// Only accept what normal pulls are meant to bring over, whatever live sends.
-		$refused = self::refused( $item );
+		$refused = self::refused( $item, ! $this->opts['live_rules'] );
 		if ( $refused ) {
 			$this->handled[ $key ]       = 0;
 			$this->report['skipped'][] = $refused;

@@ -145,7 +145,17 @@ function p_describe( $type, $id ) {
 		if ( ! $t || is_wp_error( $t ) ) {
 			return null;
 		}
-		return array( 'name' => $t->name, 'slug' => $t->slug, 'tax' => $t->taxonomy, 'desc' => $norm( $t->description, 'term_description' ), 'parent' => $t->parent ? LivePull_Ids::for_term( $t->parent, false ) : '' );
+		$dk   = LivePull_Refs::description_kind( $t->taxonomy );
+		$desc = $norm( $t->description, 'term_description' );
+		if ( $dk ) { // Polylang translation group: compare which items it links, not ID numbers.
+			$map  = maybe_unserialize( $t->description );
+			$desc = array();
+			foreach ( is_array( $map ) ? $map : array() as $lang => $oid ) {
+				$desc[ $lang ] = 'post' === $dk ? LivePull_Ids::for_post( (int) $oid, false ) : LivePull_Ids::for_term( (int) $oid, false );
+			}
+			ksort( $desc );
+		}
+		return array( 'name' => $t->name, 'slug' => $t->slug, 'tax' => $t->taxonomy, 'desc' => $desc, 'parent' => $t->parent ? LivePull_Ids::for_term( $t->parent, false ) : '' );
 	}
 	$p = get_post( $id );
 	if ( ! $p ) {
@@ -762,6 +772,56 @@ switch ( $phase ) {
 	case 'j_clash_verify': // live
 		$up = wp_upload_dir( '2026/12' );
 		t_eq( file_get_contents( $up['path'] . '/clash.jpg' ), 'client file', 'live\'s file with that name is untouched' );
+		break;
+
+	/* ------------------- K. kinds of content this site doesn't sync aren't offered */
+	case 'k_staging':
+		$was = LivePull_Config::groups();
+		LivePull_Config::save_groups( array() ); // Templates off here.
+		$id  = wp_insert_post( array( 'post_type' => 'et_pb_layout', 'post_status' => 'publish', 'post_title' => 'Library layout', 'post_content' => 'layout' ) );
+		$key = 'post:' . LivePull_Ids::for_post( $id );
+		t_ok( ! p_plan_row( $key ), 'a Divi Library item isn\'t offered while templates are switched off here' );
+		wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'Next to a layout' ) );
+		$r = p_push( null );
+		t_ok( ! is_wp_error( $r ), 'pushing everything still works with it there' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		LivePull_Config::save_groups( array( 'templates' => true ) );
+		t_ok( (bool) p_plan_row( $key ), 'with templates switched on here, it is offered' );
+		$r = p_push( array( $key ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'and it pushes to live' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		LivePull_Config::save_groups( $was );
+		t_save( 'push_k', array( 'sid' => substr( $key, 5 ) ) );
+		break;
+	case 'k_verify': // live
+		$k = t_load( 'push_k' );
+		t_eq( get_post_type( p_id( $k['sid'] ) ), 'et_pb_layout', 'the template is on live' );
+		break;
+
+	/* ---------------------- L. Polylang: translations stay linked; undo is exact */
+	case 'l_staging':
+		if ( ! function_exists( 'pll_set_post_language' ) || ! PLL()->model->get_language( 'fr' ) ) {
+			t_save( 'push_l', array() );
+			break;
+		}
+		$en = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Pushed hello' ) );
+		$fr = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Pushed bonjour' ) );
+		pll_set_post_language( $en, 'en' );
+		pll_set_post_language( $fr, 'fr' );
+		pll_save_post_translations( array( 'en' => $en, 'fr' => $fr ) );
+		$r = p_push( null );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'a translated pair pushes' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		t_save( 'push_l', array( 'en' => LivePull_Ids::for_post( $en ), 'fr' => LivePull_Ids::for_post( $fr ) ) );
+		break;
+	case 'l_verify': // live
+		$l = t_load( 'push_l' );
+		if ( ! $l ) {
+			break;
+		}
+		$en = p_id( $l['en'] );
+		$fr = p_id( $l['fr'] );
+		t_eq( pll_get_post_language( $en ), 'en', 'the English page is English on live' );
+		t_eq( pll_get_post_language( $fr ), 'fr', 'the French page is French on live' );
+		t_eq( (int) pll_get_post( $en, 'fr' ), $fr, 'on live, the English page links to its French translation' );
+		t_eq( (int) pll_get_post( $fr, 'en' ), $en, 'and the French one back' );
 		break;
 
 	/* -------------------------------------------- H. randomised rounds */

@@ -183,6 +183,10 @@ P() { wp --path="$LIVE" --user=1 eval-file "$PT" "$@" 2>&1 | sed 's#^#  [push] #
 	say "   J. Look-alikes on live are never taken over"
 	P j_live; S j_staging; P j_verify
 	P fp_save before_j; S j_clash; P fp_check before_j; P j_clash_verify
+	say "   K. Kinds of content staging doesn't sync aren't offered"
+	S k_staging; P k_verify
+	say "   L. Polylang translations (when Polylang is on)"
+	P fp_save before_l; S l_staging; P l_verify; P undo_latest; P fp_check before_l
 	say "   H. Randomised rounds"
 	for r in $(seq 1 ${LIVEPULL_PUSH_ROUNDS:-12}); do
 		S h_staging "$r"; P h_live "$r"

@@ -501,10 +501,13 @@ final class LivePull_Push {
 				if ( $id && 'attachment' === get_post_type( $id ) ) {
 					return 'Media is never deleted by a push. Delete it on live by hand if you need to.';
 				}
+				if ( $id && ! LivePull_Config::post_type_ok( get_post_type( $id ), false ) ) {
+					return sprintf( 'Live doesn\'t take content of type "%s".', get_post_type( $id ) );
+				}
 			}
 			return '';
 		}
-		$refused = LivePull_Importer::refused( $item );
+		$refused = LivePull_Importer::refused( $item, false );
 		if ( $refused ) {
 			return $refused;
 		}
@@ -562,6 +565,9 @@ final class LivePull_Push {
 			$rec['applied'] = 0;
 			self::save_record( $rec );
 		}
+		// From here, what other plugins do in reaction (Polylang adding translation groups,
+		// for example) is recorded too, so undo and rollback put that back as well.
+		self::watch_begin( $rec );
 
 		$upserts = array_values( array_filter( LivePull_Importer::sort_items( $items ), function ( $i ) {
 			return empty( $i['deleted'] );
@@ -601,6 +607,7 @@ final class LivePull_Push {
 			$rec['applied'] = $total;
 		}
 		$rec['report'] = $report;
+		self::watch_end( $rec );
 		self::save_record( $rec );
 		return array( 'applied' => (int) $rec['applied'], 'total' => $total, 'done' => (int) $rec['applied'] >= $total );
 	}
@@ -831,6 +838,7 @@ final class LivePull_Push {
 				'match'       => false, // Never take over an existing live item that merely looks the same.
 				'strict_refs' => true,  // Never leave staging's IDs in place.
 				'defer_files' => true,  // Media arrived first; nothing is fetched from staging.
+				'live_rules'  => true,  // Accept the kinds of content live records, not what it would pull.
 			)
 		);
 	}
@@ -884,8 +892,105 @@ final class LivePull_Push {
 		if ( false === $json || strlen( $json ) !== (int) file_put_contents( $file, $json ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 			return self::error( 'livepull_push_disk', 'Live couldn\'t save its backup for the push (is its disk full?). Nothing was changed.', 507 );
 		}
+		$side = array(
+			'max_post' => $snap['max_post'],
+			'max_term' => $snap['max_term'],
+			'skip'     => array_fill_keys( array_keys( $snap['objects'] ), true ),
+			'objects'  => array(),
+			'made'     => array(),
+			'added'    => array(),
+			'removed'  => array(),
+		);
+		$sj = wp_json_encode( $side );
+		if ( false === $sj || strlen( $sj ) !== (int) file_put_contents( self::dir( $rec ) . '/side.json', $sj ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			return self::error( 'livepull_push_disk', 'Live couldn\'t save its backup for the push (is its disk full?). Nothing was changed.', 507 );
+		}
 		$rec['backup'] = 'backup.json';
 		return true;
+	}
+
+	/* ------------------------------------------------ knock-on changes by other plugins */
+
+	/** @var array|null What other code changes while a push is being applied. */
+	private static $watch = null;
+
+	private static function side_load( array $rec ) {
+		$file = self::dir( $rec ) . '/side.json';
+		$side = file_exists( $file ) ? json_decode( (string) file_get_contents( $file ), true ) : null; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		return is_array( $side ) ? $side : null;
+	}
+
+	private static function watch_begin( array $rec ) {
+		static $hooked = false;
+		self::$watch = self::side_load( $rec );
+		if ( $hooked || null === self::$watch ) {
+			return;
+		}
+		$hooked = true;
+		$touch  = function ( $kind ) {
+			return function ( ...$a ) use ( $kind ) {
+				// Meta hooks pass (meta_id(s), object_id, ...); the others pass the object first.
+				$id = in_array( current_action(), array( 'update_post_meta', 'delete_post_meta', 'update_term_meta', 'delete_term_meta' ), true ) ? $a[1] : $a[0];
+				if ( is_object( $id ) ) {
+					$id = isset( $id->term_id ) ? $id->term_id : 0;
+				}
+				self::watch_touch( $kind, (int) $id );
+			};
+		};
+		foreach ( array( 'pre_post_update', 'before_delete_post', 'add_post_meta', 'update_post_meta', 'delete_post_meta' ) as $h ) {
+			add_action( $h, $touch( 'post' ), 0, 4 );
+		}
+		foreach ( array( 'edit_terms', 'pre_delete_term', 'add_term_meta', 'update_term_meta', 'delete_term_meta' ) as $h ) {
+			add_action( $h, $touch( 'term' ), 0, 4 );
+		}
+		add_action( 'wp_insert_post', function ( $id, $post, $update ) {
+			if ( null !== self::$watch && ! $update && (int) $id > (int) self::$watch['max_post'] ) {
+				self::$watch['made'][] = 'post:' . (int) $id;
+			}
+		}, 0, 3 );
+		add_action( 'created_term', function ( $id ) {
+			if ( null !== self::$watch && (int) $id > (int) self::$watch['max_term'] ) {
+				self::$watch['made'][] = 'term:' . (int) $id;
+			}
+		}, 0, 1 );
+		add_action( 'add_term_relationship', function ( $object_id, $tt_id ) {
+			if ( null !== self::$watch ) {
+				self::$watch['added'][] = array( (int) $object_id, (int) $tt_id );
+			}
+		}, 0, 2 );
+		add_action( 'delete_term_relationships', function ( $object_id, $tt_ids ) {
+			global $wpdb;
+			if ( null === self::$watch ) {
+				return;
+			}
+			foreach ( (array) $tt_ids as $tt ) {
+				$order = $wpdb->get_var( $wpdb->prepare( 'SELECT term_order FROM %i WHERE object_id = %d AND term_taxonomy_id = %d', $wpdb->term_relationships, $object_id, $tt ) );
+				if ( null !== $order ) {
+					self::$watch['removed'][] = array( (int) $object_id, (int) $tt, (int) $order );
+				}
+			}
+		}, 0, 2 );
+	}
+
+	/** Back up an existing object the first time something changes it during the push. */
+	private static function watch_touch( $kind, $id ) {
+		if ( null === self::$watch || $id <= 0 || $id > (int) self::$watch[ 'post' === $kind ? 'max_post' : 'max_term' ] ) {
+			return;
+		}
+		$key = $kind . ':' . $id;
+		if ( isset( self::$watch['skip'][ $key ] ) || isset( self::$watch['objects'][ $key ] ) ) {
+			return;
+		}
+		self::$watch['objects'][ $key ] = self::rows( $kind, $id );
+	}
+
+	private static function watch_end( array $rec ) {
+		if ( null === self::$watch ) {
+			return;
+		}
+		self::$watch['made'] = array_values( array_unique( self::$watch['made'] ) );
+		file_put_contents( self::dir( $rec ) . '/side.json', wp_json_encode( self::$watch ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		self::$watch = null;
 	}
 
 	/** Objects a deletion also changes. */
@@ -920,6 +1025,31 @@ final class LivePull_Push {
 	}
 
 	/** The exact database rows of one object. */
+	/**
+	 * Taxonomies whose objects are terms, not posts (Polylang's term languages and term
+	 * translation groups). Their rows in term_relationships use a term ID as object_id, which can
+	 * equal an unrelated post's ID, so a post's backup and restore never include them.
+	 */
+	public static function term_object_taxonomies() {
+		$out = array( 'term_language', 'term_translations' );
+		foreach ( get_taxonomies( array(), 'objects' ) as $t ) {
+			if ( in_array( 'term', (array) $t->object_type, true ) ) {
+				$out[] = $t->name;
+			}
+		}
+		return array_values( array_unique( apply_filters( 'livepull_term_object_taxonomies', $out ) ) );
+	}
+
+	/** SQL for a post's own rows in term_relationships (alias tr), with its arguments. */
+	private static function post_rels_where( $id ) {
+		global $wpdb;
+		$tax = self::term_object_taxonomies();
+		return array(
+			'tr.object_id = %d AND NOT EXISTS ( SELECT 1 FROM %i tt WHERE tt.term_taxonomy_id = tr.term_taxonomy_id AND tt.taxonomy IN (' . implode( ',', array_fill( 0, count( $tax ), '%s' ) ) . ') )',
+			array_merge( array( (int) $id, $wpdb->term_taxonomy ), $tax ),
+		);
+	}
+
 	private static function rows( $kind, $id ) {
 		global $wpdb;
 		$q    = function ( $sql, ...$args ) use ( $wpdb ) {
@@ -929,6 +1059,7 @@ final class LivePull_Push {
 			}, (array) $rows );
 		};
 		if ( 'post' === $kind ) {
+			$prw      = self::post_rels_where( $id );
 			$comments = $q( 'SELECT * FROM %i WHERE comment_post_ID = %d', $wpdb->comments, $id );
 			$cids     = array_map( function ( $c ) {
 				return (int) $c['comment_ID'];
@@ -936,12 +1067,13 @@ final class LivePull_Push {
 			return array(
 				'posts'              => $q( 'SELECT * FROM %i WHERE ID = %d', $wpdb->posts, $id ),
 				'postmeta'           => $q( 'SELECT * FROM %i WHERE post_id = %d', $wpdb->postmeta, $id ),
-				'term_relationships' => $q( 'SELECT * FROM %i WHERE object_id = %d', $wpdb->term_relationships, $id ),
+				'term_relationships' => $q( 'SELECT tr.* FROM %i tr WHERE ' . $prw[0], $wpdb->term_relationships, ...$prw[1] ),
 				'comments'           => $comments,
 				'commentmeta'        => $cids ? $q( 'SELECT * FROM %i WHERE comment_id IN (' . implode( ',', array_fill( 0, count( $cids ), '%d' ) ) . ')', $wpdb->commentmeta, ...$cids ) : array(),
 			);
 		}
-		$tt = $q( 'SELECT * FROM %i WHERE term_id = %d', $wpdb->term_taxonomy, $id );
+		$tax = self::term_object_taxonomies();
+		$tt  = $q( 'SELECT * FROM %i WHERE term_id = %d', $wpdb->term_taxonomy, $id );
 		$tt_ids = array_map( function ( $r ) {
 			return (int) $r['term_taxonomy_id'];
 		}, $tt );
@@ -949,7 +1081,11 @@ final class LivePull_Push {
 			'terms'              => $q( 'SELECT * FROM %i WHERE term_id = %d', $wpdb->terms, $id ),
 			'term_taxonomy'      => $tt,
 			'termmeta'           => $q( 'SELECT * FROM %i WHERE term_id = %d', $wpdb->termmeta, $id ),
-			'term_relationships' => $tt_ids ? $q( 'SELECT * FROM %i WHERE term_taxonomy_id IN (' . implode( ',', array_fill( 0, count( $tt_ids ), '%d' ) ) . ')', $wpdb->term_relationships, ...$tt_ids ) : array(),
+			'term_relationships' => array_merge(
+				$tt_ids ? $q( 'SELECT * FROM %i WHERE term_taxonomy_id IN (' . implode( ',', array_fill( 0, count( $tt_ids ), '%d' ) ) . ')', $wpdb->term_relationships, ...$tt_ids ) : array(),
+				// Its own language and translation-group links (object_id is this term).
+				$q( 'SELECT tr.* FROM %i tr JOIN %i tt ON tt.term_taxonomy_id = tr.term_taxonomy_id WHERE tr.object_id = %d AND tt.taxonomy IN (' . implode( ',', array_fill( 0, count( $tax ), '%s' ) ) . ')', $wpdb->term_relationships, $wpdb->term_taxonomy, $id, ...$tax )
+			),
 		);
 	}
 
@@ -970,7 +1106,8 @@ final class LivePull_Push {
 		$tt_touched = array();
 		$clear      = function ( $kind, $id ) use ( $wpdb, &$tt_touched ) {
 			if ( 'post' === $kind ) {
-				foreach ( $wpdb->get_col( $wpdb->prepare( 'SELECT term_taxonomy_id FROM %i WHERE object_id = %d', $wpdb->term_relationships, $id ) ) as $t ) {
+				$prw = self::post_rels_where( $id );
+				foreach ( $wpdb->get_col( $wpdb->prepare( 'SELECT tr.term_taxonomy_id FROM %i tr WHERE ' . $prw[0], $wpdb->term_relationships, ...$prw[1] ) ) as $t ) { // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
 					$tt_touched[ (int) $t ] = true;
 				}
 				$cids = $wpdb->get_col( $wpdb->prepare( 'SELECT comment_ID FROM %i WHERE comment_post_ID = %d', $wpdb->comments, $id ) );
@@ -979,7 +1116,7 @@ final class LivePull_Push {
 				}
 				$wpdb->delete( $wpdb->comments, array( 'comment_post_ID' => $id ) );
 				$wpdb->delete( $wpdb->postmeta, array( 'post_id' => $id ) );
-				$wpdb->delete( $wpdb->term_relationships, array( 'object_id' => $id ) );
+				$wpdb->query( $wpdb->prepare( 'DELETE tr FROM %i tr WHERE ' . $prw[0], $wpdb->term_relationships, ...$prw[1] ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
 				$wpdb->delete( $wpdb->posts, array( 'ID' => $id ) );
 				clean_post_cache( $id );
 			} else {
@@ -988,6 +1125,12 @@ final class LivePull_Push {
 					$tt_touched[ (int) $t ] = true;
 					$wpdb->delete( $wpdb->term_relationships, array( 'term_taxonomy_id' => (int) $t ) );
 				}
+				// The term's own language and translation-group links (object_id is the term).
+				$tax = self::term_object_taxonomies();
+				foreach ( $wpdb->get_col( $wpdb->prepare( 'SELECT tr.term_taxonomy_id FROM %i tr JOIN %i tt ON tt.term_taxonomy_id = tr.term_taxonomy_id WHERE tr.object_id = %d AND tt.taxonomy IN (' . implode( ',', array_fill( 0, count( $tax ), '%s' ) ) . ')', $wpdb->term_relationships, $wpdb->term_taxonomy, $id, ...$tax ) ) as $t ) { // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
+					$tt_touched[ (int) $t ] = true;
+					$wpdb->delete( $wpdb->term_relationships, array( 'object_id' => $id, 'term_taxonomy_id' => (int) $t ) );
+				}
 				$wpdb->delete( $wpdb->termmeta, array( 'term_id' => $id ) );
 				$wpdb->delete( $wpdb->term_taxonomy, array( 'term_id' => $id ) );
 				$wpdb->delete( $wpdb->terms, array( 'term_id' => $id ) );
@@ -995,15 +1138,70 @@ final class LivePull_Push {
 			}
 		};
 
-		// What the push created goes.
+		$side = self::side_load( $rec );
+		$side = $side ? $side : array( 'objects' => array(), 'made' => array(), 'added' => array(), 'removed' => array() );
+
+		// Links other plugins added or removed during the push, undone exactly; counts follow.
+		$delta = array();
+		foreach ( array_reverse( (array) $side['added'] ) as $r ) {
+			$n = (int) $wpdb->delete( $wpdb->term_relationships, array( 'object_id' => (int) $r[0], 'term_taxonomy_id' => (int) $r[1] ) );
+			if ( $n ) {
+				$delta[ (int) $r[1] ] = ( isset( $delta[ (int) $r[1] ] ) ? $delta[ (int) $r[1] ] : 0 ) - $n;
+			}
+		}
+		foreach ( (array) $side['removed'] as $r ) {
+			$there = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE object_id = %d AND term_taxonomy_id = %d', $wpdb->term_relationships, $r[0], $r[1] ) );
+			if ( ! $there && $wpdb->insert( $wpdb->term_relationships, array( 'object_id' => (int) $r[0], 'term_taxonomy_id' => (int) $r[1], 'term_order' => (int) $r[2] ) ) ) {
+				$delta[ (int) $r[1] ] = ( isset( $delta[ (int) $r[1] ] ) ? $delta[ (int) $r[1] ] : 0 ) + 1;
+			}
+		}
+
+		// What the push created goes, including what other plugins created alongside it.
+		$made = array_values( array_unique( array_merge( $made, (array) $side['made'] ) ) );
 		foreach ( $made as $o ) {
 			list( $kind, $id ) = explode( ':', $o );
 			if ( ! isset( $snap['objects'][ $o ] ) ) {
 				$clear( $kind, (int) $id );
 			}
 		}
+		// Existing terms other plugins changed: their own rows back, without touching which
+		// posts use them (that's put back above, link by link).
+		foreach ( (array) $side['objects'] as $o => $tables ) {
+			list( $kind, $id ) = explode( ':', $o );
+			if ( 'term' !== $kind || isset( $snap['objects'][ $o ] ) ) {
+				continue;
+			}
+			$id = (int) $id;
+			$wpdb->delete( $wpdb->termmeta, array( 'term_id' => $id ) );
+			foreach ( array( 'terms', 'term_taxonomy', 'termmeta' ) as $table ) {
+				foreach ( isset( $tables[ $table ] ) ? (array) $tables[ $table ] : array() as $row ) {
+					$row = array_map( array( 'LivePull_Schema', 'unpack' ), (array) $row );
+					if ( 'term_taxonomy' === $table ) {
+						$there = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE term_taxonomy_id = %d', $wpdb->term_taxonomy, (int) $row['term_taxonomy_id'] ) );
+						if ( $there ) {
+							unset( $row['count'] ); // Kept; links put back above adjust it below.
+							$wpdb->update( $wpdb->term_taxonomy, $row, array( 'term_taxonomy_id' => (int) $row['term_taxonomy_id'] ) );
+						} else {
+							// Deleted during the push: back as it was, links re-added above count from zero.
+							$row['count'] = 0;
+							$wpdb->insert( $wpdb->term_taxonomy, $row );
+						}
+					} else {
+						$wpdb->replace( $wpdb->$table, $row );
+					}
+				}
+			}
+			clean_term_cache( $id );
+		}
+
 		// What it changed comes back, row for row. Terms first so relationships land after.
+		// Existing posts other plugins changed during the push come back the same way.
 		$objects = (array) $snap['objects'];
+		foreach ( (array) $side['objects'] as $o => $tables ) {
+			if ( 0 === strpos( $o, 'post:' ) && ! isset( $objects[ $o ] ) ) {
+				$objects[ $o ] = $tables;
+			}
+		}
 		uksort( $objects, function ( $a, $b ) {
 			return strcmp( $b, $a ); // "term:" before "post:".
 		} );
@@ -1035,6 +1233,12 @@ final class LivePull_Push {
 			$dest = LivePull_Importer::safe_dest( $path );
 			if ( $dest && file_exists( $dest ) ) {
 				wp_delete_file( $dest );
+			}
+		}
+		// Links undone above, in taxonomies not recounted below (Polylang's languages, say).
+		foreach ( $delta as $tt => $d ) {
+			if ( ! isset( $tt_touched[ $tt ] ) ) {
+				$wpdb->query( $wpdb->prepare( 'UPDATE %i SET count = GREATEST( 0, CAST( count AS SIGNED ) + %d ) WHERE term_taxonomy_id = %d', $wpdb->term_taxonomy, $d, $tt ) );
 			}
 		}
 		// Category and tag counts as they were.
@@ -1080,6 +1284,7 @@ final class LivePull_Push {
 
 	/** Put live back and close the push as failed. */
 	private static function rollback( array $rec, $why ) {
+		self::watch_end( $rec ); // Whatever the failed step had already done is put back too.
 		if ( 'open' !== $rec['status'] ) {
 			return;
 		}
@@ -1105,6 +1310,14 @@ final class LivePull_Push {
 	public static function changed_since( array $rec ) {
 		global $wpdb;
 		$keys = array_flip( array_merge( $rec['keys'], $rec['deps'] ) );
+		$side = self::side_load( $rec );
+		foreach ( $side ? array_keys( (array) $side['objects'] ) : array() as $o ) {
+			list( $kind, $id ) = explode( ':', $o );
+			$sid = 'post' === $kind ? LivePull_Ids::for_post( (int) $id, false ) : LivePull_Ids::for_term( (int) $id, false );
+			if ( $sid ) {
+				$keys[ $kind . ':' . $sid ] = true;
+			}
+		}
 		$out  = array();
 		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE source = 'local' AND id > %d", LivePull_Config::table(), (int) $rec['log_after'] ) ) as $r ) {
 			$k = $r->object_type . ':' . $r->sync_id;

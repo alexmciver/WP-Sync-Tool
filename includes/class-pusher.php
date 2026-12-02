@@ -72,10 +72,24 @@ final class LivePull_Pusher {
 	/** Keys changed here that a push can send. */
 	private static function pushable() {
 		$out = array();
+		$maps = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
 		foreach ( LivePull_Importer::locally_changed() as $key => $action ) {
-			if ( 0 === strpos( $key, 'post:' ) || 0 === strpos( $key, 'term:' ) ) {
-				$out[ $key ] = $action;
+			if ( ! preg_match( '/^(post|term):(.+)$/', $key, $m ) ) {
+				continue;
 			}
+			// Only kinds of content this site syncs (its Settings): a Divi Library item or a
+			// form here isn't offered unless that kind is switched on.
+			$id = isset( $maps[ $m[1] ][ $m[2] ] ) ? (int) $maps[ $m[1] ][ $m[2] ] : 0;
+			if ( $id && 'post' === $m[1] && ! LivePull_Config::post_type_ok( get_post_type( $id ) ) ) {
+				continue;
+			}
+			if ( $id && 'term' === $m[1] ) {
+				$t = get_term( $id );
+				if ( $t && ! is_wp_error( $t ) && ! LivePull_Config::taxonomy_ok( $t->taxonomy ) ) {
+					continue;
+				}
+			}
+			$out[ $key ] = $action;
 		}
 		return $out;
 	}
