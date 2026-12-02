@@ -254,6 +254,7 @@ tests/perf.sh                        # big-site test
 ## Limitations
 
 - **Pushes carry content, not code or settings.** Theme and plugin files, settings, users and comments are deployed your usual way. Media is never deleted by a push.
+- **Polylang:** pages and posts keep their language and translations, but a category's or tag's language isn't carried across yet. If a category has a language on one site and not the other, Polylang may file a post under its own copy of that category for the post's language.
 - Not supported yet: **multisite**, **WPML** (Polylang content works as normal posts/terms), **Gravity Forms** forms and other data kept in plugin-specific tables during normal pulls. Use *Copy everything* for those.
 - Conflicts are per item (a whole post or term), not per field.
 - Must-use-plugin installs work but can't update themselves.

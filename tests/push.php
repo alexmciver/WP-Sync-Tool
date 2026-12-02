@@ -167,7 +167,21 @@ function p_describe( $type, $id ) {
 			continue;
 		}
 		foreach ( (array) wp_get_object_terms( $id, $tax, array( 'fields' => 'ids' ) ) as $tid ) {
-			$terms[] = LivePull_Ids::for_term( $tid, false );
+			$sid = LivePull_Ids::for_term( $tid, false );
+			// Known limitation: a category's Polylang language isn't carried across, so Polylang
+			// may file a post under its own same-named copy of a category for the post's
+			// language. Count that copy as the category it stands in for.
+			if ( ! $sid && function_exists( 'pll_get_term_language' ) && pll_get_term_language( $tid ) ) {
+				$t = get_term( $tid );
+				foreach ( get_terms( array( 'taxonomy' => $tax, 'name' => $t->name, 'hide_empty' => false, 'lang' => '' ) ) as $o ) {
+					$osid = LivePull_Ids::for_term( $o->term_id, false );
+					if ( $osid && (int) $o->parent === (int) $t->parent ) {
+						$sid = $osid;
+						break;
+					}
+				}
+			}
+			$terms[] = $sid;
 		}
 	}
 	sort( $terms );
