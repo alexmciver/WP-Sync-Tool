@@ -433,6 +433,7 @@ switch ( $phase ) {
 	case 'a_after': // staging: pull brings nothing back
 		$plan = LivePull_Pusher::plan();
 		t_eq( is_wp_error( $plan ) ? -1 : count( $plan['items'] ), 0, 'nothing left to push' );
+		t_ok( ! LivePull_Pusher::current() && ! get_option( 'livepull_push_state' ), 'a finished push leaves nothing behind that could look unfinished' );
 		break;
 
 	/* ------------------------------------------------ B. undo is exact */

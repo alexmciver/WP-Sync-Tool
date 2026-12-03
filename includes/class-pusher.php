@@ -453,6 +453,10 @@ final class LivePull_Pusher {
 			$busy = 0;
 			$state            = $r;
 			$state['touched'] = time();
+			if ( ! empty( $state['done'] ) ) {
+				delete_option( self::STATE ); // Finished: nothing left to resume or stop.
+				break;
+			}
 			update_option( self::STATE, $state, false );
 			LivePull_Puller::lock_renew( $state['lock'] );
 		} while ( ! $state['done'] && ( 0 == $budget || microtime( true ) - $t0 < $budget ) ); // phpcs:ignore Universal.Operators.StrictComparisons -- 0 or 0.0.
@@ -610,6 +614,6 @@ final class LivePull_Pusher {
 	/** A push left half-way (browser closed): live puts it back by itself; tidy up here. */
 	public static function current() {
 		$s = get_option( self::STATE );
-		return is_array( $s ) ? $s : null;
+		return is_array( $s ) && empty( $s['done'] ) ? $s : null;
 	}
 }
