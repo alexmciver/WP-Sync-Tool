@@ -2,6 +2,10 @@
 
 All notable changes to LivePull. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.4.1
+- Fix: *Changes waiting on live* counts only what a pull would bring. Before, LivePull's own records of pushes and undos (and comments, on sites that don't pull them) made it run high: 8 waiting when a pull found 1.
+- Fix: something deleted on live that is already in the Bin here is no longer a conflict. It's left in the Bin (so anything edited before binning can still be restored), emptying the Bin later isn't counted as a change here, and restoring it offers it as a new item to push.
+
 ## 1.4.0
 - **Push to live.** When the work on staging is ready, send it to live: *Tools → LivePull → Push to live* lists everything changed on staging since the last pull (new, edited and deleted pages, posts, media, menus, categories and tags), with a tick box for each.
   - Off until live allows it: *Allow pushes* on live gives a push code (a separate key, stored only as a hash) that expires after 1 hour, 1 day, 7 days, 30 days or when switched off.
@@ -21,8 +25,6 @@ All notable changes to LivePull. Versions follow [semantic versioning](https://s
   - Terminal: `wp livepull push-allow`, `push-off`, `pushes`, `push-undo` on live; `push-connect` and `push` on staging.
 - **What's new inside WordPress.** The version number at the top of *Tools → LivePull* links to this changelog, the Plugins screen has a *What's new* link, and after an update LivePull says once what version it was updated to.
 - Fix: deleting media on live is now recorded, so local sites learn about it (before, a deleted image was never noticed by pulls).
-- Fix: *Changes waiting on live* counts only what a pull would bring. Before, LivePull's own records of pushes and undos (and comments, on sites that don't pull them) made it run high: 8 waiting when a pull found 1.
-- Fix: something deleted on live that is already in the Bin here is no longer a conflict. It's left in the Bin (so anything edited before binning can still be restored), emptying the Bin later isn't counted as a change here, and restoring it offers it as a new item to push.
 
 ## 1.3.7
 - **Plain names.** Items are named the way people know them, in conflicts, the pick list, reports and history: `Page "About"`, `Category "News"`, `Media "logo"`, `Menu "Header"`, and menu links by their text and menu (`Menu link "Services" in the "Header" menu`) instead of `nav_menu_item "(no title)" (local #1361)`. Conflicts saved by earlier versions show the new names too.
