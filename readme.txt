@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.4.0
+Stable tag: 1.4.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -95,12 +95,14 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 
 == Changelog ==
 
+= 1.4.1 =
+* Fix: "Changes waiting on live" counts only what a pull would bring, not LivePull's own records of pushes and undos.
+* Fix: something deleted on live that's already in this site's Bin is no longer a conflict; it's left in the Bin.
+
 = 1.4.0 =
 * Push to live: send pages, posts, media, menus and categories changed on staging up to live. Opt-in on live with an expiring push code; the client's edits on live are never overwritten; exact backup first, automatic rollback on any failure, and undo.
 * What's new: the changelog is now shown inside WordPress (Tools → LivePull → What's new, and on the Plugins screen).
 * Fix: deleting media on live is now recorded, so local copies learn about it.
-* Fix: "Changes waiting on live" counts only what a pull would bring, not LivePull's own records of pushes and undos.
-* Fix: something deleted on live that's already in this site's Bin is no longer a conflict; it's left in the Bin.
 
 = 1.3.7 =
 * Clearer names everywhere: "Page "About"", "Menu link "Services" in the "Header" menu", "Category "News"", with no internal ID numbers.
@@ -178,6 +180,9 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 * First release.
 
 == Upgrade Notice ==
+
+= 1.4.1 =
+Fixes the changes-waiting count and a false conflict after undoing a push. Update both sites.
 
 = 1.4.0 =
 Push to live: send what you changed on staging up to live, with backups and undo. Update both sites.

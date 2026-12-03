@@ -75,6 +75,7 @@ jobs:
           { cat .github/release-header.md; echo; cat changes.txt; } > notes.txt
           gh release create "v${{ steps.v.outputs.version }}" dist/*.zip dist/*.sha256 dist/*.sig \
             --title "LivePull ${{ steps.v.outputs.version }}" \
+            --target "$GITHUB_SHA" \
             --notes-file notes.txt
 
       # Started by hand (Actions → Release → Run workflow) for a version that's already
