@@ -141,6 +141,11 @@ cat > "$LIVE/wp-content/mu-plugins/test-push-fail.php" <<'PHP'
 	if ( get_option( 'livepull_test_fail_chunk' ) && $start > 0 ) {
 		throw new RuntimeException( 'test failure after the first chunk' );
 	}
+	// The client edits a pushed post while a later part of the push is running.
+	$late = (int) get_option( 'livepull_test_edit_during_late' );
+	if ( $late && $start > 0 && 'Client edit mid-push' !== get_the_title( $late ) ) {
+		wp_update_post( array( 'ID' => $late, 'post_title' => 'Client edit mid-push' ) );
+	}
 	// The client edits a pushed post while the push is running.
 	$edit = (int) get_option( 'livepull_test_edit_during' );
 	if ( $edit && 'Client edit mid-push' !== get_the_title( $edit ) ) {
@@ -200,6 +205,15 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	PULL; S m_cat_make; P m_cat_client; PULL; S m_cat_delete; P m_cat_edit
 	P m_undo_refused "Client post edited after the push"; P undo_latest force; P m_cat_verify
 	PULL; S m_media_push; P m_media_use; P m_undo_refused "Review image"; P undo_latest force
+	say "   N. Checks from the second review"
+	P n1_live; PULL; S n1_push; P n1_delete; P undo_latest; P n1_verify
+	P n2_live; PULL; S n2_push; P n2_verify
+	S n3_push; P n3_mention; P undo_latest
+	S n3_push; P n3_icon; P m_undo_refused "Icon image"; P n3_clear; P undo_latest
+	S n6_stray
+	P n7_live; S n7_staging; P n7_verify
+	PULL; S n8_page; P n8_arm; PULL; S n8_push; P n8_verify
+	P n9_live; PULL; S n9_push; P n9_remove; P undo_latest; P n9_verify
 	say "   H. Randomised rounds"
 	for r in $(seq 1 ${LIVEPULL_PUSH_ROUNDS:-12}); do
 		S h_staging "$r"; P h_live "$r"

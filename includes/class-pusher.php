@@ -562,6 +562,8 @@ final class LivePull_Pusher {
 			} elseif ( is_wp_error( $r ) ) {
 				$note = 'Push stopped; live could not confirm it was put back';
 				$msg .= ' Live couldn\'t confirm it was put back (' . $r->get_error_message() . '). It puts an unfinished push back by itself within about 15 minutes; check Recent pushes on live.';
+			} elseif ( false === strpos( $why, 'put back' ) ) {
+				$msg .= ' Live was put back as it was.';
 			}
 		}
 		if ( ! empty( $state['file'] ) ) {

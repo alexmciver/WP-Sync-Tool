@@ -32,6 +32,7 @@ final class LivePull_Importer {
 	private $url_from      = array();
 	private $url_to        = array();
 	private $authors       = array();
+	private $linked_only   = array(); // Pushes: terms already on this site, used as they are.
 
 	public $report = array(
 		'created'   => array(),
@@ -191,6 +192,9 @@ final class LivePull_Importer {
 			// The queue can grow while we go (fetched dependencies), so no foreach.
 			for ( $i = 0; $i < count( $this->ref_queue ); $i++ ) {
 				list( $item, $id ) = $this->ref_queue[ $i ];
+				if ( 'term' === $item['type'] && isset( $this->linked_only[ (int) $id ] ) ) {
+					continue; // Live's own term: nothing about it is rewritten.
+				}
 				self::$stripped = false;
 				$this->apply_refs( $item, $id );
 				$this->note_stripped( $item );
@@ -1189,8 +1193,22 @@ final class LivePull_Importer {
 		if ( ! $local ) {
 			// Same slug in the same taxonomy is the same term; adopt it rather than create "-2".
 			$existing = get_term_by( 'slug', $t['slug'], $t['taxonomy'] );
+			if ( $existing && $this->opts['live_rules'] ) {
+				// Pushes: live's term is used as it is (posts are filed under it) and never
+				// changed; it only gets this item's ID if it has none yet.
+				$id = (int) $existing->term_id;
+				if ( ! get_term_meta( $id, LivePull_Config::META_KEY, true ) ) {
+					update_term_meta( $id, LivePull_Config::META_KEY, $item['sync_id'] );
+				}
+				$this->linked_only[ $id ] = true;
+				return $id;
+			}
 			if ( $existing ) {
 				$local = (int) $existing->term_id;
+			}
+			if ( ! $existing && $this->opts['live_rules'] && LivePull_Push::taxonomy_structural( $t['taxonomy'] ) ) {
+				$this->report['errors'][] = sprintf( 'Live has no "%1$s" in %2$s, and a push doesn\'t create those.', $t['name'], $t['taxonomy'] );
+				return 0;
 			}
 		}
 		$args = wp_slash( array( 'name' => self::html( $t['name'] ), 'slug' => $t['slug'], 'description' => self::html( $this->urls( $t['description'] ) ) ) );

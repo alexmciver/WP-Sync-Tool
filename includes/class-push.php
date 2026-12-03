@@ -834,8 +834,14 @@ final class LivePull_Push {
 		if ( isset( $held[ $id ] ) ) {
 			return true;
 		}
-		$got = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', substr( 'livepull_push_' . $wpdb->prefix . $id, 0, 64 ), (int) $wait ) );
-		if ( 1 === $got ) {
+		$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', substr( 'livepull_push_' . $wpdb->prefix . $id, 0, 64 ), (int) $wait ) );
+		if ( null === $got || '' !== (string) $wpdb->last_error ) {
+			// Database without named locks (some clusters and proxies): carry on without; the
+			// site-wide lock still allows only one push at a time.
+			$held[ $id ] = true;
+			return true;
+		}
+		if ( 1 === (int) $got ) {
 			$held[ $id ] = true;
 			return true;
 		}
@@ -867,7 +873,10 @@ final class LivePull_Push {
 			if ( 'open' !== $rec['status'] ) {
 				continue;
 			}
-			if ( ( $all || time() - (int) $rec['active'] > LivePull_Puller::LOCK_STALE ) && self::step_lock( $rec['id'], 0 ) ) {
+			$idle = time() - (int) $rec['active'];
+			// A step can hold its lock while it runs; nothing runs for an hour, so after that the
+			// push is put back regardless.
+			if ( ( $all || $idle > LivePull_Puller::LOCK_STALE ) && ( self::step_lock( $rec['id'], 0 ) || $idle > 4 * LivePull_Puller::LOCK_STALE ) ) {
 				wp_cache_delete( self::RECORDS, 'options' );
 				$now = self::record( $rec['id'] );
 				if ( $now && 'open' === $now['status'] ) {
@@ -1253,11 +1262,19 @@ final class LivePull_Push {
 			}
 		}
 
-		// What the push created goes, including what other plugins created alongside it.
-		$made = array_values( array_unique( array_merge( $made, (array) $side['made'] ) ) );
+		// What the push created goes, including what other plugins created alongside it, except
+		// what a version the client kept (edited during the push) now uses.
+		$made    = array_values( array_unique( array_merge( $made, (array) $side['made'] ) ) );
+		$in_use  = $keep ? self::used_by( array_keys( $keep ), $made ) : array();
+		$kept_files = array();
+		foreach ( array_keys( $in_use ) as $o ) {
+			if ( 0 === strpos( $o, 'post:' ) && 'attachment' === get_post_type( (int) substr( $o, 5 ) ) ) {
+				$kept_files = array_merge( $kept_files, self::attachment_paths( (int) substr( $o, 5 ) ) );
+			}
+		}
 		foreach ( $made as $o ) {
 			list( $kind, $id ) = explode( ':', $o );
-			if ( ! isset( $snap['objects'][ $o ] ) ) {
+			if ( ! isset( $snap['objects'][ $o ] ) && ! isset( $in_use[ $o ] ) ) {
 				$clear( $kind, (int) $id, true );
 			}
 		}
@@ -1316,13 +1333,20 @@ final class LivePull_Push {
 				foreach ( (array) $rows as $row ) {
 					$row = array_map( array( 'LivePull_Schema', 'unpack' ), (array) $row );
 					if ( 'term_relationships' === $table ) {
+						// A term's backup also lists the posts filed under it, but each of
+						// those posts puts back its own links. Only the term's own (its
+						// language, its translation group) come from here, so a post the
+						// client has taken out of the category since stays out.
+						if ( 0 === strpos( $o, 'term:' ) && (int) $row['object_id'] !== (int) substr( $o, 5 ) ) {
+							continue;
+						}
 						$tt_touched[ (int) $row['term_taxonomy_id'] ] = true;
 					}
 					if ( 'comments' === $table ) {
 						// Comments are only put back if the push hid them (moving the post to the
-						// Bin does that) or they're gone; replies and moderation since are kept.
+						// Bin does that); replies, moderation and deletions since are kept.
 						$now = $wpdb->get_var( $wpdb->prepare( 'SELECT comment_approved FROM %i WHERE comment_ID = %d', $wpdb->comments, (int) $row['comment_ID'] ) );
-						if ( null !== $now && 'post-trashed' !== $now ) {
+						if ( 'post-trashed' !== $now ) { // Gone means someone deleted it since: it stays gone.
 							$skip_cm[ (int) $row['comment_ID'] ] = true;
 							continue;
 						}
@@ -1341,8 +1365,8 @@ final class LivePull_Push {
 				clean_term_cache( (int) $id );
 			}
 		}
-		// Uploaded files go.
-		foreach ( (array) $rec['created_files'] as $path ) {
+		// Uploaded files go (except those of media kept above).
+		foreach ( array_diff( (array) $rec['created_files'], $kept_files ) as $path ) {
 			$dest = LivePull_Importer::safe_dest( $path );
 			if ( $dest && file_exists( $dest ) ) {
 				wp_delete_file( $dest );
@@ -1370,6 +1394,12 @@ final class LivePull_Push {
 		LivePull_Logger::resume();
 		wp_cache_flush();
 		LivePull_Puller::after_pull( LivePull_Puller::empty_report() );
+		$labels = array();
+		foreach ( array_keys( $in_use ) as $o ) {
+			list( $kind, $id ) = explode( ':', $o );
+			$labels[] = LivePull_Importer::display_label( $kind . ':', (int) $id, $o );
+		}
+		return $labels;
 	}
 
 	/**
@@ -1411,7 +1441,10 @@ final class LivePull_Push {
 					$keep[ $type . ':' . $id ] = true;
 				}
 			}
-			self::restore( $rec, self::made( $rec ), $keep );
+			$kept = self::restore( $rec, self::made( $rec ), $keep );
+			if ( $kept ) {
+				$why .= ' Kept, because the client\'s edit made during the push uses them: ' . implode( ', ', $kept ) . '.';
+			}
 		}
 		$rec['status'] = 'failed';
 		$rec['error']  = LivePull_Config::scrub( (string) $why );
@@ -1434,12 +1467,29 @@ final class LivePull_Push {
 			}
 			$main = (string) $i['meta']['_wp_attached_file'][0];
 			$dir  = dirname( $main );
+			$dir  = '.' === $dir ? '' : $dir . '/';
 			$ok[ $main ] = true;
-			foreach ( isset( $i['files'] ) ? (array) $i['files'] : array() as $f ) {
-				$path = isset( $f['path'] ) ? (string) $f['path'] : '';
-				// An image's sizes sit next to it, in the same folder.
-				if ( '' !== $path && dirname( $path ) === $dir ) {
-					$ok[ $path ] = true;
+			// Its resized copies and the original of a scaled image, as named in its metadata.
+			$meta = isset( $i['meta']['_wp_attachment_metadata'][0] ) ? LivePull_Payload::unserialize( (string) $i['meta']['_wp_attachment_metadata'][0] ) : null;
+			if ( is_array( $meta ) ) {
+				foreach ( isset( $meta['sizes'] ) && is_array( $meta['sizes'] ) ? $meta['sizes'] : array() as $size ) {
+					$names = array( is_array( $size ) && isset( $size['file'] ) ? $size['file'] : '' );
+					foreach ( is_array( $size ) && isset( $size['sources'] ) && is_array( $size['sources'] ) ? $size['sources'] : array() as $src ) {
+						$names[] = is_array( $src ) && isset( $src['file'] ) ? $src['file'] : ''; // Extra formats (WebP copies).
+					}
+					foreach ( $names as $n ) {
+						if ( is_string( $n ) && '' !== $n && basename( $n ) === $n ) {
+							$ok[ $dir . $n ] = true;
+						}
+					}
+				}
+				if ( ! empty( $meta['original_image'] ) && is_string( $meta['original_image'] ) && basename( $meta['original_image'] ) === $meta['original_image'] ) {
+					$ok[ $dir . $meta['original_image'] ] = true;
+				}
+				foreach ( isset( $meta['sources'] ) && is_array( $meta['sources'] ) ? $meta['sources'] : array() as $src ) {
+					if ( is_array( $src ) && isset( $src['file'] ) && is_string( $src['file'] ) && basename( $src['file'] ) === $src['file'] ) {
+						$ok[ $dir . $src['file'] ] = true;
+					}
 				}
 			}
 		}
@@ -1451,13 +1501,94 @@ final class LivePull_Push {
 		return '';
 	}
 
+	/**
+	 * Keys of everything in the push's backup and knock-on record (posts in a deleted
+	 * category, child pages, menu links, what other plugins changed), by sync ID.
+	 */
+	private static function backed_up_keys( array $rec ) {
+		$file    = self::dir( $rec ) . '/backup.json';
+		$snap    = file_exists( $file ) ? json_decode( (string) file_get_contents( $file ), true ) : null; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+		$side    = self::side_load( $rec );
+		$objects = array_merge( is_array( $snap ) ? array_keys( (array) $snap['objects'] ) : array(), $side ? array_keys( (array) $side['objects'] ) : array() );
+		$out     = array();
+		foreach ( $objects as $o ) {
+			list( $kind, $id ) = explode( ':', $o );
+			$sid = 'post' === $kind ? LivePull_Ids::for_post( (int) $id, false ) : LivePull_Ids::for_term( (int) $id, false );
+			if ( $sid ) {
+				$out[] = $kind . ':' . $sid;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Which of $made the given objects use: categories and tags they're filed under, media by
+	 * ID (featured image, image blocks, galleries) or by file path in content and meta.
+	 *
+	 * @return array [ "kind:id" => true ]
+	 */
+	private static function used_by( array $objects, array $made ) {
+		global $wpdb;
+		$made = array_flip( $made );
+		$out  = array();
+		foreach ( $objects as $o ) {
+			if ( 0 !== strpos( $o, 'post:' ) ) {
+				continue;
+			}
+			$pid = (int) substr( $o, 5 );
+			foreach ( $wpdb->get_col( $wpdb->prepare( 'SELECT tt.term_id FROM %i tr JOIN %i tt ON tt.term_taxonomy_id = tr.term_taxonomy_id WHERE tr.object_id = %d', $wpdb->term_relationships, $wpdb->term_taxonomy, $pid ) ) as $tid ) {
+				if ( isset( $made[ 'term:' . (int) $tid ] ) ) {
+					$out[ 'term:' . (int) $tid ] = true;
+				}
+			}
+			$text = (string) get_post_field( 'post_content', $pid );
+			foreach ( $wpdb->get_col( $wpdb->prepare( 'SELECT meta_value FROM %i WHERE post_id = %d', $wpdb->postmeta, $pid ) ) as $v ) {
+				$text .= "\n" . $v;
+			}
+			$thumb = (int) get_post_meta( $pid, '_thumbnail_id', true );
+			foreach ( array_keys( $made ) as $m ) {
+				if ( 0 !== strpos( $m, 'post:' ) ) {
+					continue;
+				}
+				$mid  = (int) substr( $m, 5 );
+				$file = (string) get_post_meta( $mid, '_wp_attached_file', true );
+				$dot  = strrpos( $file, '.' );
+				if ( $thumb === $mid || false !== strpos( $text, 'wp-image-' . $mid ) || ( '' !== $file && false !== strpos( $text, false === $dot ? $file : substr( $file, 0, $dot ) ) ) ) {
+					$out[ $m ] = true;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/** An attachment's file and its sizes, relative to uploads. */
+	private static function attachment_paths( $id ) {
+		$file = (string) get_post_meta( $id, '_wp_attached_file', true );
+		if ( '' === $file ) {
+			return array();
+		}
+		$dir  = dirname( $file );
+		$dir  = '.' === $dir ? '' : $dir . '/';
+		$out  = array( $file );
+		$meta = wp_get_attachment_metadata( $id );
+		foreach ( is_array( $meta ) && isset( $meta['sizes'] ) ? (array) $meta['sizes'] : array() as $size ) {
+			if ( ! empty( $size['file'] ) ) {
+				$out[] = $dir . $size['file'];
+			}
+		}
+		if ( is_array( $meta ) && ! empty( $meta['original_image'] ) ) {
+			$out[] = $dir . $meta['original_image'];
+		}
+		return $out;
+	}
+
 	/** Labels of pushed items the client changed on live after the push began. */
 	private static function changed_during( array $rec, $as_keys = false ) {
 		global $wpdb;
 		if ( ! isset( $rec['log_begin'] ) ) {
 			return array();
 		}
-		$keys = array_flip( array_merge( $rec['keys'], $rec['deps'] ) );
+		$keys = array_flip( array_merge( $rec['keys'], $rec['deps'], self::backed_up_keys( $rec ) ) );
 		$out  = array();
 		$maps = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
 		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE source = 'local' AND id > %d", LivePull_Config::table(), (int) $rec['log_begin'] ) ) as $r ) {
@@ -1490,7 +1621,9 @@ final class LivePull_Push {
 			}
 		}
 		$out  = array();
-		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE source = 'local' AND id > %d", LivePull_Config::table(), (int) $rec['log_after'] ) ) as $r ) {
+		// From when the push began: an edit to a related item while it ran counts too.
+		$from = isset( $rec['log_begin'] ) ? (int) $rec['log_begin'] : (int) $rec['log_after'];
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE source = 'local' AND id > %d", LivePull_Config::table(), $from ) ) as $r ) {
 			$k = $r->object_type . ':' . $r->sync_id;
 			if ( isset( $keys[ $k ] ) ) {
 				$out[] = $k;
@@ -1505,7 +1638,7 @@ final class LivePull_Push {
 				$involved[ (int) substr( $o, 5 ) ] = true;
 			}
 		}
-		$since = gmdate( 'Y-m-d H:i:s', (int) ( isset( $rec['finished'] ) ? $rec['finished'] : $rec['time'] ) - 1 );
+		$since = gmdate( 'Y-m-d H:i:s', (int) $rec['time'] - 1 );
 		foreach ( $made as $o ) {
 			if ( 0 !== strpos( $o, 'post:' ) ) {
 				continue;
@@ -1523,24 +1656,62 @@ final class LivePull_Push {
 			if ( 'attachment' !== get_post_type( $id ) ) {
 				continue;
 			}
-			$file  = (string) get_post_meta( $id, '_wp_attached_file', true );
-			$stem  = '' !== $file ? '%' . $wpdb->esc_like( pathinfo( $file, PATHINFO_FILENAME ) ) . '%' : '%wp-image-' . $id . '"%';
-			$users = $wpdb->get_col( $wpdb->prepare(
-				"SELECT p.ID FROM %i p WHERE p.post_modified_gmt >= %s AND p.post_type NOT IN ('revision','attachment') AND (
-					p.post_content LIKE %s OR p.post_content LIKE %s
-					OR p.ID IN ( SELECT post_id FROM %i WHERE ( meta_key = '_thumbnail_id' AND meta_value = %s ) OR meta_value LIKE %s )
-				)",
-				$wpdb->posts, $since, '%wp-image-' . $id . '"%', $stem, $wpdb->postmeta, (string) $id, $stem
-			) );
-			foreach ( $users as $u ) {
-				if ( ! isset( $involved[ (int) $u ] ) ) {
-					$out[] = $key;
-					break;
-				}
+			if ( self::media_used_elsewhere( $id, $since, $involved ) ) {
+				$out[] = $key;
 			}
 		}
 		return array_values( array_unique( $out ) );
 	}
+
+	/**
+	 * Whether pushed media is now used somewhere the push didn't put it: by ID (featured image,
+	 * product gallery, category image, site logo or icon, image blocks) or by its exact file
+	 * path in pages and builder data changed since.
+	 *
+	 * @param array $involved post IDs that are part of the push itself
+	 */
+	private static function media_used_elsewhere( $id, $since, array $involved ) {
+		global $wpdb;
+		$id    = (int) $id;
+		$other = function ( array $ids ) use ( $involved ) {
+			foreach ( $ids as $u ) {
+				if ( ! isset( $involved[ (int) $u ] ) ) {
+					return true;
+				}
+			}
+			return false;
+		};
+		// By ID, wherever it was set and however long ago.
+		if ( $other( $wpdb->get_col( $wpdb->prepare( "SELECT post_id FROM %i WHERE meta_key = '_thumbnail_id' AND meta_value = %s", $wpdb->postmeta, (string) $id ) ) )
+			|| $other( $wpdb->get_col( $wpdb->prepare( "SELECT post_id FROM %i WHERE meta_key = '_product_image_gallery' AND CONCAT( ',', meta_value, ',' ) LIKE %s", $wpdb->postmeta, '%,' . $id . ',%' ) ) ) ) {
+			return true;
+		}
+		if ( (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE meta_key = 'thumbnail_id' AND meta_value = %s", $wpdb->termmeta, (string) $id ) ) ) {
+			return true;
+		}
+		if ( (int) get_option( 'site_icon' ) === $id || (int) get_option( 'site_logo' ) === $id || (int) get_theme_mod( 'custom_logo' ) === $id ) {
+			return true;
+		}
+		// By its file, in what changed since the push: the exact path, any size of it.
+		$file = (string) get_post_meta( $id, '_wp_attached_file', true );
+		$like = array( '%wp-image-' . $id . '"%', '%wp-image-' . $id . ' %', '%"id":' . $id . '}%', '%"id":' . $id . ',%' );
+		if ( '' !== $file ) {
+			$dot    = strrpos( $file, '.' );
+			$base   = false === $dot ? $file : substr( $file, 0, $dot );
+			$like[] = '%' . $wpdb->esc_like( $file ) . '%';
+			$like[] = '%' . $wpdb->esc_like( $base ) . '-%x%.%'; // Resized copies: name-300x200.jpg
+		}
+		$where = implode( ' OR ', array_fill( 0, count( $like ), 'p.post_content LIKE %s' ) );
+		$mwher = implode( ' OR ', array_fill( 0, count( $like ), 'm.meta_value LIKE %s' ) );
+		$users = $wpdb->get_col( $wpdb->prepare( "SELECT p.ID FROM %i p WHERE p.post_modified_gmt >= %s AND p.post_type NOT IN ('revision','attachment') AND ( {$where} )", array_merge( array( $wpdb->posts, $since ), $like ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders only.
+		if ( $other( $users ) ) {
+			return true;
+		}
+		// Builder data in meta, only for posts changed since (keeps this quick on big sites).
+		$users = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT m.post_id FROM %i m JOIN %i p ON p.ID = m.post_id WHERE p.post_modified_gmt >= %s AND p.post_type NOT IN ('revision','attachment') AND m.meta_key NOT LIKE %s AND ( {$mwher} )", array_merge( array( $wpdb->postmeta, $wpdb->posts, $since, '\\_wp\\_%' ), $like ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders only.
+		return $other( $users );
+	}
+
 
 	/**
 	 * Undo a finished push: everything it changed back exactly as it was, everything it added
@@ -1643,11 +1814,35 @@ final class LivePull_Push {
 			if ( ! $t || is_wp_error( $t ) || ! LivePull_Config::taxonomy_ok( $t->taxonomy, false ) ) {
 				return 'Live doesn\'t take that term from a push.';
 			}
+			if ( self::taxonomy_structural( $t->taxonomy ) ) {
+				return sprintf( 'A push doesn\'t change "%1$s" in %2$s: that\'s part of how live is set up.', $t->name, $t->taxonomy );
+			}
 			if ( '' !== (string) $incoming && $t->taxonomy !== $incoming ) {
 				return sprintf( 'A term is in "%1$s" here but in "%2$s" on live.', $incoming, $t->taxonomy );
 			}
 		}
 		return '';
+	}
+
+	/**
+	 * Taxonomies that hold a site's structure rather than content: WooCommerce product types
+	 * and visibility, Polylang's languages, and anything else that isn't public. A push uses
+	 * the terms live already has and never creates, changes or deletes them.
+	 */
+	public static function taxonomy_structural( $tax ) {
+		$tax = (string) $tax;
+		$ok  = 'nav_menu' === $tax || in_array( $tax, array( 'post_translations', 'term_translations' ), true )
+			|| ( function_exists( 'taxonomy_is_product_attribute' ) && taxonomy_is_product_attribute( $tax ) );
+		foreach ( LivePull_Config::optional_groups() as $def ) {
+			if ( ! empty( $def['taxonomies'] ) && in_array( $tax, $def['taxonomies'], true ) ) {
+				$ok = true;
+			}
+		}
+		if ( ! $ok ) {
+			$obj = get_taxonomy( $tax );
+			$ok  = $obj && is_taxonomy_viewable( $obj );
+		}
+		return ! apply_filters( 'livepull_push_taxonomy', $ok, $tax );
 	}
 
 	/** Same kinds of file WordPress lets this administrator upload. */

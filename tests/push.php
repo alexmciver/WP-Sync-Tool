@@ -975,6 +975,165 @@ switch ( $phase ) {
 		wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Client page using the image', 'post_content' => '<!-- wp:image {"id":' . $id . '} --><figure class="wp-block-image"><img src="' . wp_get_attachment_url( $id ) . '" class="wp-image-' . $id . '"/></figure><!-- /wp:image -->' ) );
 		break;
 
+	/* ------------------------------------- N. from the second review round */
+	case 'n1_live': // live: a page with a visitor comment
+		$pg = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'N1 commented page' ) );
+		$c  = wp_insert_comment( array( 'comment_post_ID' => $pg, 'comment_content' => 'Spam to delete later', 'comment_approved' => 1, 'comment_author' => 'Spammer' ) );
+		t_save( 'push_n1', array( 'pg' => $pg, 'c' => $c, 'sid' => LivePull_Ids::for_post( $pg ) ) );
+		break;
+	case 'n1_push': // staging
+		$n = t_load( 'push_n1' );
+		wp_update_post( array( 'ID' => p_id( $n['sid'] ), 'post_content' => 'N1 pushed text' ) );
+		$r = p_push( array( 'post:' . $n['sid'] ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'N1: pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		break;
+	case 'n1_delete': // live: the client deletes the spam for good
+		$n = t_load( 'push_n1' );
+		wp_delete_comment( $n['c'], true );
+		break;
+	case 'n1_verify': // live, after undo
+		$n = t_load( 'push_n1' );
+		t_ok( ! get_comment( $n['c'] ), 'undo doesn\'t bring back a comment the client deleted after the push' );
+		t_eq( (int) get_comments_number( $n['pg'] ), 0, 'and the comment count is 0' );
+		break;
+
+	case 'n2_live': // live: a category with a post of the client's in it
+		$c = wp_insert_term( 'N2 category', 'category' );
+		$q = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'N2 client post', 'post_category' => array( $c['term_id'] ) ) );
+		t_save( 'push_n2', array( 'c' => $c['term_id'], 'csid' => LivePull_Ids::for_term( $c['term_id'] ), 'q' => $q ) );
+		update_option( 'livepull_test_edit_during', $q, false ); // The client edits it mid-push.
+		break;
+	case 'n2_push': // staging: delete the category, push the deletion
+		$n = t_load( 'push_n2' );
+		wp_delete_term( (int) LivePull_Ids::map( 'term' )[ $n['csid'] ], 'category' );
+		$r = p_push( array( 'term:' . $n['csid'] ), array(), true );
+		t_ok( is_wp_error( $r ) && false !== strpos( $r->get_error_message(), 'while the push was running' ), 'an edit to a post in a category being deleted stops the push' . ( is_wp_error( $r ) ? '' : ' (it went through)' ) );
+		break;
+	case 'n2_verify': // live
+		$n = t_load( 'push_n2' );
+		delete_option( 'livepull_test_edit_during' );
+		t_eq( get_the_title( $n['q'] ), 'Client edit mid-push', 'that edit is kept' );
+		t_ok( (bool) get_term( $n['c'], 'category' ) && has_term( $n['c'], 'category', $n['q'] ), 'and the category is still there with the post in it' );
+		break;
+
+	case 'n3_push': // staging: two new images
+		$a = t_image( 'Icon image' );
+		$b = t_image( 'Plain image' );
+		$r = p_push( array( 'post:' . LivePull_Ids::for_post( $a ), 'post:' . LivePull_Ids::for_post( $b ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'N3: images pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		t_save( 'push_n3', array( 'a' => LivePull_Ids::for_post( $a ), 'b' => LivePull_Ids::for_post( $b ) ) );
+		break;
+	case 'n3_mention': // live: a page that only mentions similar words
+		wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'N3 words', 'post_content' => 'An icon image and a plain image, in words only.' ) );
+		break;
+	case 'n3_icon': // live: the client makes one of them the site icon
+		update_option( 'site_icon', p_id( t_load( 'push_n3' )['a'] ) );
+		break;
+	case 'n3_clear': // live
+		delete_option( 'site_icon' );
+		break;
+
+	case 'n6_stray': // staging, direct: a second file beside a dummy image
+		$sid  = str_repeat( '6', 32 );
+		$o    = p_raw_post( 'push/begin', array( 'keys' => array( 'post:' . $sid ), 'cursor' => (int) get_option( 'livepull_cursor' ), 'site_key' => LivePull_Config::site_key(), 'staging' => array( 'home' => home_url(), 'siteurl' => site_url(), 'upload_baseurl' => wp_get_upload_dir()['baseurl'] ), 'files' => array( array( 'path' => '2026/02/dummy.jpg', 'size' => 5, 'sha1' => sha1( 'dummy' ) ), array( 'path' => '2026/02/beside.txt', 'size' => 6, 'sha1' => sha1( 'beside' ) ) ) ) );
+		$tok  = isset( $o['data']['token'] ) ? $o['data']['token'] : '';
+		p_raw_post( 'push/file', array( 'token' => $tok, 'path' => '2026/02/dummy.jpg', 'offset' => 0, 'data' => base64_encode( 'dummy' ), 'last' => true ) );
+		p_raw_post( 'push/file', array( 'token' => $tok, 'path' => '2026/02/beside.txt', 'offset' => 0, 'data' => base64_encode( 'beside' ), 'last' => true ) );
+		$item = array( 'type' => 'post', 'sync_id' => $sid, 'post' => array( 'post_type' => 'attachment', 'post_title' => 'Dummy', 'post_status' => 'inherit', 'post_mime_type' => 'image/jpeg' ), 'meta' => array( '_wp_attached_file' => array( '2026/02/dummy.jpg' ) ), 'files' => array( array( 'path' => '2026/02/dummy.jpg' ), array( 'path' => '2026/02/beside.txt' ) ) );
+		p_code( p_raw_post( 'push/items', array( 'token' => $tok, 'items' => array( $item ) ) ), 200, 'N6: items accepted' );
+		p_code( p_raw_post( 'push/apply', array( 'token' => $tok ) ), 400, 'a file next to pushed media that isn\'t one of its sizes is refused' );
+		t_eq( (int) wp_remote_retrieve_response_code( wp_remote_head( 'http://' . T_LIVE . '/wp-content/uploads/2026/02/beside.txt' ) ), 404, 'and removed' );
+		break;
+
+	case 'n7_live': // live: a category whose address staging will also use, and a structural term
+		$c = wp_insert_term( 'Live shared', 'category', array( 'slug' => 'n7-shared', 'description' => 'Live description' ) );
+		$v = taxonomy_exists( 'product_visibility' ) ? get_term_by( 'slug', 'featured', 'product_visibility' ) : null;
+		if ( $v ) {
+			update_term_meta( $v->term_id, LivePull_Config::META_KEY, str_repeat( '7', 32 ) );
+		}
+		t_save( 'push_n7', array( 'c' => $c['term_id'], 'v' => $v ? $v->term_id : 0 ) );
+		break;
+	case 'n7_staging': // staging: its own category with that address, a post in it; then a direct attempt on the structural term
+		$c = wp_insert_term( 'Staging shared', 'category', array( 'slug' => 'n7-shared', 'description' => 'Staging description' ) );
+		$p = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'N7 post', 'post_category' => array( $c['term_id'] ) ) );
+		$r = p_push( array( 'post:' . LivePull_Ids::for_post( $p ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'N7: a post in a category whose address live already uses pushes' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		t_save( 'push_n7s', array( 'p' => LivePull_Ids::for_post( $p ) ) );
+		if ( taxonomy_exists( 'product_visibility' ) ) {
+			$o   = p_raw_post( 'push/begin', array( 'keys' => array( 'term:' . str_repeat( '7', 32 ) ), 'cursor' => (int) get_option( 'livepull_cursor' ), 'site_key' => LivePull_Config::site_key(), 'staging' => array( 'home' => home_url(), 'siteurl' => site_url(), 'upload_baseurl' => wp_get_upload_dir()['baseurl'] ), 'files' => array() ) );
+			$tok = isset( $o['data']['token'] ) ? $o['data']['token'] : '';
+			$it  = array( 'type' => 'term', 'sync_id' => str_repeat( '7', 32 ), 'term' => array( 'taxonomy' => 'product_visibility', 'name' => 'hijacked', 'slug' => 'featured', 'description' => '', 'parent' => 0 ), 'meta' => array() );
+			p_code( p_raw_post( 'push/items', array( 'token' => $tok, 'items' => array( $it ) ) ), 400, 'a push can\'t change WooCommerce\'s product visibility terms' );
+		}
+		break;
+	case 'n7_verify': // live
+		$n = t_load( 'push_n7' );
+		$t = get_term( $n['c'], 'category' );
+		t_eq( array( $t->name, $t->description ), array( 'Live shared', 'Live description' ), 'live\'s category with that address is left exactly as it was' );
+		t_ok( has_term( $n['c'], 'category', p_id( t_load( 'push_n7s' )['p'] ) ), 'and the pushed post is filed under it' );
+		if ( $n['v'] ) {
+			t_eq( get_term( $n['v'] )->name, 'featured', 'the product visibility term is unchanged' );
+		}
+		break;
+
+	case 'n8_page': // staging: a page that already exists on live
+		$p = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'N8 page', 'post_content' => 'before' ) );
+		$r = p_push( array( 'post:' . LivePull_Ids::for_post( $p ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'N8: page pushed' );
+		t_save( 'push_n8', array( 'p' => LivePull_Ids::for_post( $p ) ) );
+		break;
+	case 'n8_arm': // live: the client edits it while a later part of the next push runs
+		update_option( 'livepull_test_edit_during_late', p_id( t_load( 'push_n8' )['p'] ), false );
+		break;
+	case 'n8_push': // staging: the page now uses a new image; plenty of other items so it takes several steps
+		$n   = t_load( 'push_n8' );
+		$img = t_image( 'N8 image' );
+		$pid = p_id( $n['p'] );
+		wp_update_post( array( 'ID' => $pid, 'post_content' => '<!-- wp:image {"id":' . $img . '} --><figure class="wp-block-image"><img src="' . wp_get_attachment_url( $img ) . '" class="wp-image-' . $img . '"/></figure><!-- /wp:image -->' ) );
+		$keys = array( 'post:' . $n['p'], 'post:' . LivePull_Ids::for_post( $img ) );
+		for ( $i = 1; $i <= 30; $i++ ) {
+			$keys[] = 'post:' . LivePull_Ids::for_post( wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'N8 filler ' . $i ) ) );
+		}
+		$r = p_push( $keys );
+		t_ok( is_wp_error( $r ), 'N8: the client\'s edit part-way through stops the push' );
+		break;
+	case 'n8_verify': // live: whatever version of the page is there, everything it shows exists
+		delete_option( 'livepull_test_edit_during_late' );
+		$n       = t_load( 'push_n8' );
+		$content = (string) get_post_field( 'post_content', p_id( $n['p'] ) );
+		preg_match_all( '/wp-image-(\d+)/', $content, $m );
+		$broken = array();
+		foreach ( $m[1] as $id ) {
+			if ( 'attachment' !== get_post_type( (int) $id ) ) {
+				$broken[] = $id;
+			}
+		}
+		t_eq( $broken, array(), 'after the rollback, the page the client kept doesn\'t point at removed media' );
+		t_eq( get_the_title( p_id( $n['p'] ) ), 'Client edit mid-push', 'and the client\'s edit is kept' );
+		t_eq( get_posts( array( 'post_type' => 'post', 'title' => 'N8 filler 30', 'fields' => 'ids', 'post_status' => 'any' ) ), array(), 'while the rest of the push is gone' );
+		break;
+
+	case 'n9_live': // live: a category with a client post in it
+		$c = wp_insert_term( 'N9 category', 'category' );
+		$q = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'N9 client post', 'post_category' => array( $c['term_id'] ) ) );
+		t_save( 'push_n9', array( 'c' => $c['term_id'], 'csid' => LivePull_Ids::for_term( $c['term_id'] ), 'q' => $q ) );
+		break;
+	case 'n9_push': // staging: edit the category's description
+		$n = t_load( 'push_n9' );
+		wp_update_term( (int) LivePull_Ids::map( 'term' )[ $n['csid'] ], 'category', array( 'description' => 'N9 pushed description' ) );
+		$r = p_push( array( 'term:' . $n['csid'] ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'N9: category edit pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		break;
+	case 'n9_remove': // live: the client takes their post out of it
+		$n = t_load( 'push_n9' );
+		wp_remove_object_terms( $n['q'], (int) $n['c'], 'category' );
+		break;
+	case 'n9_verify': // live, after undo
+		$n = t_load( 'push_n9' );
+		t_ok( ! has_term( (int) $n['c'], 'category', $n['q'] ), 'undo doesn\'t put back a post the client took out of the category' );
+		t_eq( get_term( (int) $n['c'] )->description, '', 'while the category\'s pushed description is undone' );
+		break;
+
 	/* -------------------------------------------- H. randomised rounds */
 	case 'h_staging': // staging: random edits
 		mt_srand( 1000 + (int) $arg );

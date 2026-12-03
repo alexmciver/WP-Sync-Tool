@@ -782,7 +782,7 @@ class LivePull_CLI {
 		}
 		$state = LivePull_Pusher::step( $state, 0 );
 		if ( is_wp_error( $state ) ) {
-			WP_CLI::error( $state->get_error_message() . ' Live was put back as it was.' );
+			WP_CLI::error( $state->get_error_message() );
 		}
 		$r = $state['report'];
 		foreach ( array( 'created' => 'New on live', 'updated' => 'Updated on live', 'deleted' => 'Removed on live', 'skipped' => 'Notes' ) as $k => $title ) {

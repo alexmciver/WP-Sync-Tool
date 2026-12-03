@@ -620,7 +620,7 @@ final class LivePull_Admin {
 		}
 		if ( is_wp_error( $state ) ) {
 			$data = $state->get_error_data();
-			wp_send_json_error( array( 'message' => $state->get_error_message() . ( 'start' === $step ? '' : ' ' . __( 'Live was put back as it was.', 'livepull' ) ), 'code' => $state->get_error_code(), 'conflicts' => isset( $data['conflicts'] ) ? $data['conflicts'] : array() ) );
+			wp_send_json_error( array( 'message' => $state->get_error_message(), 'code' => $state->get_error_code(), 'conflicts' => isset( $data['conflicts'] ) ? $data['conflicts'] : array() ) );
 		}
 		wp_send_json_success( array(
 			'done'     => ! empty( $state['done'] ),
