@@ -170,6 +170,10 @@ function p_describe( $type, $id ) {
 			continue;
 		}
 		foreach ( (array) wp_get_object_terms( $id, $tax, array( 'fields' => 'ids' ) ) as $tid ) {
+			$tt = get_term( $tid, $tax );
+			if ( $tt && ! is_wp_error( $tt ) && LivePull_Push::live_owned_term( $tax, $tt->slug ) ) {
+				continue; // Out of stock / rating: each shop keeps its own (by design).
+			}
 			$sid = LivePull_Ids::for_term( $tid, false );
 			// Known limitation: a category's Polylang language isn't carried across, so Polylang
 			// may file a post under its own same-named copy of a category for the post's

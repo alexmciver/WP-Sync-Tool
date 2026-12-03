@@ -227,6 +227,13 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	PULL; S q_make; P q_other; S q_check; PULL; S q_pulled
 	say "   R. Conflicts from the last pull"
 	PULL; S r_make; S r_staging; P r_client; wp --path="$LOCAL" --user=1 livepull pull --skip-backup >/dev/null 2>&1; S r_check; P r_verify
+	say "   H. Randomised rounds"
+	for r in $(seq 1 ${LIVEPULL_PUSH_ROUNDS:-12}); do
+		S h_staging "$r"; P h_live "$r"
+		if [ $((r % 3)) -eq 0 ]; then P fp_save "h$r"; fi
+		P h_before "$r"; S h_push "$r"; P h_verify "$r"
+		if [ $((r % 3)) -eq 0 ]; then P undo_latest; P fp_check "h$r"; fi
+	done
 	say "   S. WooCommerce stock and visibility"
 	S s1_push; P s1_verify
 	P s2_live; PULL; S s2_push; P s2_restock; P undo_latest force; P s2_verify
@@ -235,13 +242,6 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	P s5_live; PULL; S s5_push; P s5_verify
 	S s6_delete; P s6_verify
 	P s7_live; PULL; S s7_push; P undo_latest; P s7_verify
-	say "   H. Randomised rounds"
-	for r in $(seq 1 ${LIVEPULL_PUSH_ROUNDS:-12}); do
-		S h_staging "$r"; P h_live "$r"
-		if [ $((r % 3)) -eq 0 ]; then P fp_save "h$r"; fi
-		P h_before "$r"; S h_push "$r"; P h_verify "$r"
-		if [ $((r % 3)) -eq 0 ]; then P undo_latest; P fp_check "h$r"; fi
-	done
 	say "   I. The terminal commands"
 	wp --path="$LOCAL" --user=1 post create --post_title="Pushed from the terminal" --post_status=publish >/dev/null
 	out=$(wp --path="$LOCAL" --user=1 livepull push --all --yes 2>&1)

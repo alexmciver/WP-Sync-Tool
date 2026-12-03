@@ -674,7 +674,8 @@ final class LivePull_Push {
 					$parents[] = (int) wp_get_post_parent_id( $vid );
 				}
 			}
-			$errors = self::apply_deletes( $deletes, $report );
+			$errors  = self::apply_deletes( $deletes, $report );
+			$parents = array_filter( $parents );
 			if ( ! $errors && $parents && function_exists( 'wc_delete_product_transients' ) ) {
 				self::products_after( $parents );
 			}
@@ -1333,9 +1334,14 @@ final class LivePull_Push {
 		// their parents, and the parents of variations the push added (read before those go).
 		$products = array();
 		$pmap0    = LivePull_Ids::map( 'post' );
+		$written = array_flip( array_merge( array_keys( $objects ), $made, (array) $side['made'] ) );
 		foreach ( array_merge( $rec['keys'], $rec['deps'] ) as $k ) {
 			if ( 0 === strpos( $k, 'post:' ) && isset( $pmap0[ substr( $k, 5 ) ] ) ) {
-				$products[] = (int) $pmap0[ substr( $k, 5 ) ];
+				$pid = (int) $pmap0[ substr( $k, 5 ) ];
+				// A push stopped part-way: only what it backed up or created was touched.
+				if ( 'done' === $rec['status'] || isset( $written[ 'post:' . $pid ] ) ) {
+					$products[] = $pid;
+				}
 			}
 		}
 		foreach ( array_merge( $made, (array) $side['made'] ) as $o ) {
@@ -1510,7 +1516,7 @@ final class LivePull_Push {
 			return 'post:' . (int) $id;
 		}, array_filter( $products ) );
 		if ( self::has_products( $pkeys ) || self::has_products( array_keys( $objects ) ) ) {
-			$after['updated'] = array_keys( $objects ); // Only then is WooCommerce's lookup table rebuilt.
+			$after['updated'] = array_values( array_unique( array_merge( array_keys( $objects ), $pkeys ) ) ); // Only then is WooCommerce's lookup table rebuilt.
 			self::products_after( array_filter( $products ) );
 		}
 		LivePull_Puller::after_pull( $after );
@@ -2061,7 +2067,11 @@ final class LivePull_Push {
 		$status   = in_array( 'instock', $statuses, true ) ? 'instock' : ( in_array( 'onbackorder', $statuses, true ) ? 'onbackorder' : 'outofstock' );
 		// Its price rows, as WooCommerce keeps them: one per distinct variation price (for sorting
 		// and price filters).
-		$prices = $kids ? array_unique( array_filter( $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM %i WHERE meta_key = '_price' AND post_id IN (" . implode( ',', $kids ) . ')', $wpdb->postmeta ) ), 'strlen' ) ) : array(); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integers only.
+		// Prices come from the variations customers can see: published, and in stock when the
+		// shop hides out-of-stock items (WooCommerce's "visible children").
+		$hide    = 'yes' === get_option( 'woocommerce_hide_out_of_stock_items' );
+		$visible = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT p.ID FROM %i p LEFT JOIN %i s ON s.post_id = p.ID AND s.meta_key = '_stock_status' WHERE p.post_parent = %d AND p.post_type = 'product_variation' AND p.post_status = 'publish' AND ( %d = 0 OR s.meta_value IS NULL OR s.meta_value <> 'outofstock' )", $wpdb->posts, $wpdb->postmeta, (int) $pid, $hide ? 1 : 0 ) ) );
+		$prices  = $visible ? array_unique( array_filter( $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM %i WHERE meta_key = '_price' AND post_id IN (" . implode( ',', $visible ) . ')', $wpdb->postmeta ) ), 'strlen' ) ) : array(); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integers only.
 		sort( $prices );
 		$now = get_post_meta( $pid, '_price' );
 		sort( $now );
