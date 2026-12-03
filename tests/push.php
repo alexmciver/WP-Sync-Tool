@@ -1370,6 +1370,119 @@ switch ( $phase ) {
 		t_eq( get_post_field( 'post_content', p_id( t_load( 'push_r' )['sid'] ) ), 'R client edit', 'the client\'s edit is still on live' );
 		break;
 
+	/* ------------------------------------- S. WooCommerce, from the fifth review */
+	case 's1_push': // staging: a new product that's out of stock
+		if ( ! class_exists( 'WC_Product_Simple' ) ) {
+			t_save( 'push_s1', array() );
+			break;
+		}
+		$pr = new WC_Product_Simple();
+		$pr->set_name( 'S1 sold out' );
+		$pr->set_regular_price( '9' );
+		$pr->set_stock_status( 'outofstock' );
+		$pr->save();
+		$r = p_push( array( 'post:' . LivePull_Ids::for_post( $pr->get_id() ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'S1: new out-of-stock product pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		t_save( 'push_s1', array( 'sid' => LivePull_Ids::for_post( $pr->get_id() ) ) );
+		break;
+	case 's1_verify': // live
+		$s1 = t_load( 'push_s1' );
+		if ( $s1 ) {
+			$id = p_id( $s1['sid'] );
+			t_ok( 'outofstock' === get_post_meta( $id, '_stock_status', true ) && has_term( 'outofstock', 'product_visibility', $id ), 'a new out-of-stock product arrives out of stock, and hidden where the shop hides those' );
+		}
+		break;
+
+	case 's2_live': // live: a product that's out of stock
+		if ( ! class_exists( 'WC_Product_Simple' ) ) {
+			t_save( 'push_s2', array() );
+			break;
+		}
+		$pr = new WC_Product_Simple();
+		$pr->set_name( 'S2 product' );
+		$pr->set_regular_price( '9' );
+		$pr->set_stock_status( 'outofstock' );
+		$pr->save();
+		t_save( 'push_s2', array( 'id' => $pr->get_id(), 'sid' => LivePull_Ids::for_post( $pr->get_id() ) ) );
+		break;
+	case 's2_push': // staging: rename it
+		$s2 = t_load( 'push_s2' );
+		if ( $s2 ) {
+			wp_update_post( array( 'ID' => p_id( $s2['sid'] ), 'post_title' => 'S2 product renamed' ) );
+			$r = p_push( array( 'post:' . $s2['sid'] ), array( 'post:' . $s2['sid'] ) );
+			t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'S2: renamed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		}
+		break;
+	case 's2_restock': // live: back in stock
+		$s2 = t_load( 'push_s2' );
+		if ( $s2 ) {
+			$pr = wc_get_product( $s2['id'] );
+			$pr->set_stock_status( 'instock' );
+			$pr->save();
+		}
+		break;
+	case 's2_verify': // live, after a forced undo
+		$s2 = t_load( 'push_s2' );
+		if ( $s2 ) {
+			wp_cache_flush();
+			t_ok( 'instock' === get_post_meta( $s2['id'], '_stock_status', true ) && ! has_term( 'outofstock', 'product_visibility', $s2['id'] ), 'after undo, a product restocked since is in stock and not hidden' );
+			t_eq( get_the_title( $s2['id'] ), 'S2 product', 'while the rename is undone' );
+		}
+		break;
+
+	case 's3_live': // live: a variable product whose only size has sold out
+		if ( ! class_exists( 'WC_Product_Variable' ) ) {
+			t_save( 'push_s3', array() );
+			break;
+		}
+		$pr = new WC_Product_Variable();
+		$pr->set_name( 'S3 T-shirt' );
+		$at = new WC_Product_Attribute();
+		$at->set_name( 'Size' );
+		$at->set_options( array( 'M', 'XL' ) );
+		$at->set_variation( true );
+		$at->set_visible( true );
+		$pr->set_attributes( array( $at ) );
+		$pr->save();
+		$v = new WC_Product_Variation();
+		$v->set_parent_id( $pr->get_id() );
+		$v->set_attributes( array( 'size' => 'M' ) );
+		$v->set_regular_price( '20' );
+		$v->set_stock_status( 'outofstock' );
+		$v->save();
+		WC_Product_Variable::sync( $pr->get_id() );
+		t_save( 'push_s3', array( 'id' => $pr->get_id(), 'sid' => LivePull_Ids::for_post( $pr->get_id() ) ) );
+		break;
+	case 's3_push': // staging: add an XL that's in stock
+		$s3 = t_load( 'push_s3' );
+		if ( $s3 ) {
+			$v = new WC_Product_Variation();
+			$v->set_parent_id( p_id( $s3['sid'] ) );
+			$v->set_attributes( array( 'size' => 'XL' ) );
+			$v->set_regular_price( '22' );
+			$v->set_stock_status( 'instock' );
+			$v->save();
+			$r = p_push( array( 'post:' . LivePull_Ids::for_post( $v->get_id() ) ) );
+			t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'S3: new size pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		}
+		break;
+	case 's3_verify': // live
+		$s3 = t_load( 'push_s3' );
+		if ( $s3 ) {
+			wp_cache_flush();
+			t_eq( get_post_meta( $s3['id'], '_stock_status', true ), 'instock', 'a variable product whose new size is in stock is in stock on live' );
+			t_ok( ! has_term( 'outofstock', 'product_visibility', $s3['id'] ), 'and not hidden as out of stock' );
+		}
+		break;
+
+	case 's4_held': // staging: a held-back item pushed with "Replace live's version" is no longer held
+		$p   = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'S4 page' ) );
+		$key = 'post:' . LivePull_Ids::for_post( $p );
+		update_option( 'livepull_held', array_merge( LivePull_Puller::held(), array( $key => array( 'label' => 'S4 page', 'time' => time() ) ) ), false );
+		$r = p_push( array( $key ), array( $key ) );
+		t_ok( ! is_wp_error( $r ) && ! isset( LivePull_Puller::held()[ $key ] ), 'an item held back at the last pull and then pushed is no longer held' );
+		break;
+
 	/* -------------------------------------------- H. randomised rounds */
 	case 'h_staging': // staging: random edits
 		mt_srand( 1000 + (int) $arg );

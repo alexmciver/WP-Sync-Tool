@@ -227,6 +227,11 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	PULL; S q_make; P q_other; S q_check; PULL; S q_pulled
 	say "   R. Conflicts from the last pull"
 	PULL; S r_make; S r_staging; P r_client; wp --path="$LOCAL" --user=1 livepull pull --skip-backup >/dev/null 2>&1; S r_check; P r_verify
+	say "   S. WooCommerce stock and visibility"
+	S s1_push; P s1_verify
+	P s2_live; PULL; S s2_push; P s2_restock; P undo_latest force; P s2_verify
+	P s3_live; PULL; S s3_push; P s3_verify
+	S s4_held
 	say "   H. Randomised rounds"
 	for r in $(seq 1 ${LIVEPULL_PUSH_ROUNDS:-12}); do
 		S h_staging "$r"; P h_live "$r"

@@ -641,6 +641,16 @@ final class LivePull_Push {
 		if ( $start < count( $upserts ) ) {
 			$chunk = array_slice( $upserts, $start, self::CHUNK );
 			$r     = $importer->run( $chunk );
+			if ( empty( $r['errors'] ) && function_exists( 'wc_delete_product_transients' ) ) {
+				$pmap = LivePull_Ids::map( 'post' );
+				$ids  = array();
+				foreach ( $chunk as $c ) {
+					if ( 'post' === $c['type'] && isset( $pmap[ $c['sync_id'] ] ) && in_array( $c['post']['post_type'], array( 'product', 'product_variation' ), true ) ) {
+						$ids[] = (int) $pmap[ $c['sync_id'] ];
+					}
+				}
+				self::products_after( $ids );
+			}
 			foreach ( isset( $r['downloads'] ) ? (array) $r['downloads'] : array() as $d ) {
 				$dest = LivePull_Importer::safe_dest( $d['path'] );
 				if ( $dest && ! file_exists( $dest ) ) {
@@ -741,7 +751,15 @@ final class LivePull_Push {
 		LivePull_Puller::lock_release( $rec['lock'] );
 		$rec['lock'] = '';
 		self::save_record( $rec );
-		LivePull_Puller::after_pull( $rec['report'] );
+		// Caches cleared; WooCommerce's product lookup table rebuilt only if products were pushed.
+		$pmap     = LivePull_Ids::map( 'post' );
+		$products = array();
+		foreach ( $items as $i ) {
+			if ( 'post' === $i['type'] && empty( $i['deleted'] ) && isset( $pmap[ $i['sync_id'] ] ) ) {
+				$products[] = 'post:' . (int) $pmap[ $i['sync_id'] ];
+			}
+		}
+		LivePull_Puller::after_pull( self::has_products( $products ) ? $rec['report'] : LivePull_Puller::empty_report() );
 		LivePull_History::add( 'push-in', $rec['report'], array( 'source' => 'push', 'note' => 'From ' . $rec['from'] . ' (push ' . $rec['id'] . ')' ) );
 		$client = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE ( source = 'local' OR ( source LIKE 'p:%%' AND source <> %s ) ) AND id > %d", LivePull_Config::table(), LivePull_Config::push_tag( $rec['site_key'] ), (int) $rec['cursor'] ) );
 		return array( 'id' => $rec['id'], 'report' => self::report_out( $rec['report'] ), 'cursor' => $client ? 0 : (int) $rec['log_after'] );
@@ -1356,13 +1374,7 @@ final class LivePull_Push {
 			if ( 0 === strpos( $o, 'post:' ) ) {
 				$pid          = (int) substr( $o, 5 );
 				$hold[ $pid ] = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE post_id = %d AND meta_key IN (' . implode( ',', array_fill( 0, count( $owned ), '%s' ) ) . ')', $wpdb->postmeta, $pid, ...$owned ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
-				if ( taxonomy_exists( 'product_visibility' ) ) {
-					foreach ( (array) wp_get_object_terms( $pid, 'product_visibility' ) as $t ) {
-						if ( ! is_wp_error( $t ) && self::live_owned_term( 'product_visibility', $t->slug ) ) {
-							$hold_t[ $pid ][] = (int) $t->term_taxonomy_id;
-						}
-					}
-				}
+				$hold_t[ $pid ] = self::owned_links( $pid );
 			}
 		}
 		foreach ( $objects as $o => $tables ) {
@@ -1403,13 +1415,11 @@ final class LivePull_Push {
 				}
 			}
 			list( $kind, $id ) = explode( ':', $o );
-			if ( 'post' === $kind && taxonomy_exists( 'product_visibility' ) ) {
+			if ( 'post' === $kind ) {
 				// Out-of-stock and rating links: as they are now, not as backed up.
-				foreach ( (array) wp_get_object_terms( (int) $id, 'product_visibility' ) as $t ) {
-					if ( ! is_wp_error( $t ) && self::live_owned_term( 'product_visibility', $t->slug ) ) {
-						$wpdb->delete( $wpdb->term_relationships, array( 'object_id' => (int) $id, 'term_taxonomy_id' => (int) $t->term_taxonomy_id ) );
-						$tt_touched[ (int) $t->term_taxonomy_id ] = true;
-					}
+				foreach ( self::owned_links( (int) $id ) as $tt ) {
+					$wpdb->delete( $wpdb->term_relationships, array( 'object_id' => (int) $id, 'term_taxonomy_id' => $tt ) );
+					$tt_touched[ $tt ] = true;
 				}
 				foreach ( isset( $hold_t[ (int) $id ] ) ? $hold_t[ (int) $id ] : array() as $tt ) {
 					$wpdb->replace( $wpdb->term_relationships, array( 'object_id' => (int) $id, 'term_taxonomy_id' => $tt, 'term_order' => 0 ) );
@@ -1467,8 +1477,17 @@ final class LivePull_Push {
 		LivePull_Logger::resume();
 		wp_cache_flush();
 		// Caches, page-builder files, and WooCommerce's product lookup table rebuilt in the background.
-		$after            = LivePull_Puller::empty_report();
-		$after['updated'] = array_keys( $objects );
+		$after = LivePull_Puller::empty_report();
+		if ( self::has_products( array_keys( $objects ) ) ) {
+			$after['updated'] = array_keys( $objects ); // Only then is WooCommerce's lookup table rebuilt.
+			$ids = array();
+			foreach ( array_keys( $objects ) as $o ) {
+				if ( 0 === strpos( $o, 'post:' ) ) {
+					$ids[] = (int) substr( $o, 5 );
+				}
+			}
+			self::products_after( $ids );
+		}
 		LivePull_Puller::after_pull( $after );
 		$labels = array();
 		foreach ( array_keys( $in_use ) as $o ) {
@@ -1960,6 +1979,64 @@ final class LivePull_Push {
 	 */
 	public static function live_owned_term( $tax, $slug ) {
 		return 'product_visibility' === $tax && ( 'outofstock' === $slug || 0 === strpos( (string) $slug, 'rated-' ) );
+	}
+
+	/** term_taxonomy_ids of a post's live-owned visibility links, read straight from the tables. */
+	private static function owned_links( $post_id ) {
+		global $wpdb;
+		$out = array();
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT tt.term_taxonomy_id, t.slug FROM %i tr JOIN %i tt ON tt.term_taxonomy_id = tr.term_taxonomy_id JOIN %i t ON t.term_id = tt.term_id WHERE tr.object_id = %d AND tt.taxonomy = 'product_visibility'", $wpdb->term_relationships, $wpdb->term_taxonomy, $wpdb->terms, (int) $post_id ) ) as $r ) {
+			if ( self::live_owned_term( 'product_visibility', $r->slug ) ) {
+				$out[] = (int) $r->term_taxonomy_id;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * After a push or undo: a variable product's own stock status follows its variations
+	 * (WooCommerce's rule), and WooCommerce's cached product data is cleared.
+	 */
+	private static function products_after( array $post_ids ) {
+		if ( ! function_exists( 'wc_delete_product_transients' ) ) {
+			return;
+		}
+		$parents = array();
+		foreach ( array_unique( array_map( 'intval', $post_ids ) ) as $id ) {
+			$type = get_post_type( $id );
+			if ( 'product_variation' === $type ) {
+				$parents[ (int) wp_get_post_parent_id( $id ) ] = true;
+			} elseif ( 'product' === $type ) {
+				$parents[ $id ] = true;
+			}
+			if ( $type ) {
+				wc_delete_product_transients( $id );
+			}
+		}
+		LivePull_Logger::suspend();
+		foreach ( array_keys( $parents ) as $pid ) {
+			// Its cached list of variations first, so the new ones count.
+			wc_delete_product_transients( $pid );
+			clean_post_cache( $pid );
+			if ( $pid && class_exists( 'WC_Product_Variable' ) && 'variable' === WC_Product_Factory::get_product_type( $pid ) ) {
+				WC_Product_Variable::sync_stock_status( $pid );
+				if ( function_exists( 'wc_do_deferred_product_sync' ) ) {
+					wc_do_deferred_product_sync();
+				}
+			}
+			wc_delete_product_transients( $pid );
+		}
+		LivePull_Logger::resume();
+	}
+
+	/** Whether any of these objects ("post:ID" keys) is a product or variation. */
+	private static function has_products( array $objects ) {
+		foreach ( $objects as $o ) {
+			if ( 0 === strpos( (string) $o, 'post:' ) && in_array( get_post_type( (int) substr( $o, 5 ) ), array( 'product', 'product_variation' ), true ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**

@@ -33,6 +33,7 @@ final class LivePull_Importer {
 	private $url_to        = array();
 	private $authors       = array();
 	private $linked_only   = array(); // Pushes: terms already on this site, used as they are.
+	private $created       = array(); // Posts this run created (not ones that were already here).
 
 	public $report = array(
 		'created'   => array(),
@@ -1001,8 +1002,9 @@ final class LivePull_Importer {
 						$this->report['errors'][] = sprintf( 'A category or term this item is filed under is missing (%s).', $tsid );
 					}
 				}
-				if ( $this->opts['live_rules'] ) {
-					// Pushes: links a live shop sets by itself (out of stock, star rating) stay as live has them.
+				if ( $this->opts['live_rules'] && ! isset( $this->created[ (int) $id ] ) ) {
+					// Pushes: on products live already has, links the shop sets by itself (out of
+					// stock, star rating) stay as live has them. New products bring their own.
 					$ids = array_values( array_filter( $ids, function ( $tid ) use ( $tax ) {
 						$t = get_term( $tid, $tax );
 						return ! ( $t && ! is_wp_error( $t ) && LivePull_Push::live_owned_term( $tax, $t->slug ) );
@@ -1169,6 +1171,9 @@ final class LivePull_Importer {
 		}
 
 		$id = wp_insert_post( wp_slash( $data ), true );
+		if ( ! $local && ! is_wp_error( $id ) && $id ) {
+			$this->created[ (int) $id ] = true;
+		}
 		if ( is_wp_error( $id ) || ! $id ) {
 			$this->report['errors'][] = $this->label( $item ) . ': ' . ( is_wp_error( $id ) ? $id->get_error_message() : 'insert failed' );
 			return 0;

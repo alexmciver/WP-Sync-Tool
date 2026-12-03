@@ -598,6 +598,8 @@ final class LivePull_Pusher {
 			LivePull_Logger::insert( $type, $sid, $id, $id ? 'synced' : 'delete', 'sync' );
 			LivePull_Puller::forget_conflict( $key );
 		}
+		// Pushed with "Replace live's version": no longer held back for a later pull.
+		LivePull_Puller::forget_held( array_merge( $state['keys'], $state['deps'] ) );
 		wp_delete_file( $state['file'] );
 		LivePull_Puller::lock_release( $state['lock'] );
 		delete_option( self::STATE );
@@ -630,6 +632,7 @@ final class LivePull_Pusher {
 				$note = 'Push stopped; live could not confirm it was put back';
 				$msg .= ' Live couldn\'t confirm it was put back (' . $r->get_error_message() . '). It puts an unfinished push back by itself within about 15 minutes; check Recent pushes on live.';
 			} elseif ( ! empty( $r['kept'] ) ) {
+				$note = 'Push stopped; live was put back except for what the client edited meanwhile';
 				$msg .= ' Live was put back, except: ' . $r['kept'];
 			} elseif ( false === strpos( $why, 'put back' ) ) {
 				$msg .= ' Live was put back as it was.';
