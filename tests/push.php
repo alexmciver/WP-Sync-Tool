@@ -1345,6 +1345,31 @@ switch ( $phase ) {
 		t_eq( get_the_title( p_id( $q['sid'] ) ), 'Q page from the other staging site', 'and a pull brings it here' );
 		break;
 
+	/* ------------------------- R. conflicts from the last pull carry into the push list */
+	case 'r_make': // staging: a page, pushed
+		$p = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'R page' ) );
+		p_push( array( 'post:' . LivePull_Ids::for_post( $p ) ) );
+		t_save( 'push_r', array( 'sid' => LivePull_Ids::for_post( $p ) ) );
+		break;
+	case 'r_staging': // staging: edit it
+		wp_update_post( array( 'ID' => p_id( t_load( 'push_r' )['sid'] ), 'post_content' => 'R staging edit' ) );
+		break;
+	case 'r_client': // live: the client edits it too
+		wp_update_post( array( 'ID' => p_id( t_load( 'push_r' )['sid'] ), 'post_content' => 'R client edit' ) );
+		break;
+	case 'r_check': // staging, after a pull that kept this site's version as a conflict
+		$key = 'post:' . t_load( 'push_r' )['sid'];
+		t_ok( isset( LivePull_Puller::conflicts()[ $key ] ), 'R: the pull flagged it as a conflict' );
+		$row = p_plan_row( $key );
+		t_ok( $row && $row['conflict'], 'a conflict from the last pull shows as a conflict in the push list' );
+		$r = LivePull_Pusher::start( array( $key ), array(), 'test' );
+		t_ok( is_wp_error( $r ) && 'livepull_push_conflict' === $r->get_error_code(), 'and isn\'t pushed without "Replace live\'s version"' );
+		t_ok( ! LivePull_Puller::lock_info(), 'staging\'s lock is released after that refusal' );
+		break;
+	case 'r_verify': // live
+		t_eq( get_post_field( 'post_content', p_id( t_load( 'push_r' )['sid'] ) ), 'R client edit', 'the client\'s edit is still on live' );
+		break;
+
 	/* -------------------------------------------- H. randomised rounds */
 	case 'h_staging': // staging: random edits
 		mt_srand( 1000 + (int) $arg );

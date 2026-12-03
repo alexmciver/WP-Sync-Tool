@@ -225,6 +225,8 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	S o11_push; P undo_latest; P o11_verify
 	say "   Q. Two staging sites"
 	PULL; S q_make; P q_other; S q_check; PULL; S q_pulled
+	say "   R. Conflicts from the last pull"
+	PULL; S r_make; S r_staging; P r_client; wp --path="$LOCAL" --user=1 livepull pull --skip-backup >/dev/null 2>&1; S r_check; P r_verify
 	say "   H. Randomised rounds"
 	for r in $(seq 1 ${LIVEPULL_PUSH_ROUNDS:-12}); do
 		S h_staging "$r"; P h_live "$r"

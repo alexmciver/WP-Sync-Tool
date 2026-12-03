@@ -126,9 +126,10 @@ final class LivePull_Pusher {
 			update_option( 'livepull_push_undone_since', (int) $res['now'], false );
 		}
 
-		$changed = self::pushable();
-		$maps    = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
-		$rows    = array();
+		$changed   = self::pushable();
+		$maps      = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
+		$rows      = array();
+		$undecided = self::pull_undecided();
 		foreach ( $changed as $key => $action ) {
 			list( $type, $sid ) = explode( ':', $key, 2 );
 			$live  = isset( $res['items'][ $key ] ) ? (array) $res['items'][ $key ] : array();
@@ -162,7 +163,7 @@ final class LivePull_Pusher {
 				'key'      => $key,
 				'label'    => '' !== $label ? $label : __( '(an item deleted here)', 'livepull' ),
 				'action'   => $gone ? 'delete' : ( empty( $live['on_live'] ) ? 'new' : 'edit' ),
-				'conflict' => ! empty( $live['conflict'] ),
+				'conflict' => ! empty( $live['conflict'] ) || isset( $undecided[ $key ] ),
 				'menu'     => $menu,
 				'kind'     => $kind,
 				'blocked'  => $gone && isset( $live['label'] ) && 0 === strpos( (string) $live['label'], 'Media ' )
@@ -249,6 +250,17 @@ final class LivePull_Pusher {
 		$force   = array_values( array_intersect( array_map( 'strval', $force ), $keys ) );
 		if ( ! $keys ) {
 			return new WP_Error( 'livepull_push_empty', 'Nothing to push: tick at least one item that changed here.' );
+		}
+		// A conflict or held-back item from the last pull goes only with "Replace live's version".
+		$open = array_diff( array_keys( array_intersect_key( self::pull_undecided(), array_flip( $keys ) ) ), $force );
+		if ( $open ) {
+			$labels = array();
+			$m      = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
+			foreach ( $open as $k ) {
+				list( $t, $sid ) = explode( ':', $k, 2 );
+				$labels[] = LivePull_Importer::display_label( $k, isset( $m[ $t ][ $sid ] ) ? $m[ $t ][ $sid ] : 0, $k );
+			}
+			return new WP_Error( 'livepull_push_conflict', sprintf( 'Your last pull left these for you to decide, because live has a version you haven\'t taken in: %s. Settle them under Conflicts, or tick "Replace live\'s version" to push over live\'s.', implode( ', ', $labels ) ), array( 'conflicts' => array_values( $open ) ) );
 		}
 		$lock = LivePull_Puller::lock_acquire( 'push' );
 		if ( '' === $lock ) {
@@ -365,7 +377,7 @@ final class LivePull_Pusher {
 					$labels[] = LivePull_Importer::display_label( $k, isset( $maps[ $t ][ $sid ] ) ? $maps[ $t ][ $sid ] : 0, $k );
 				}
 				/* translators: %s: list of items */
-				return new WP_Error( 'livepull_push_deleted_dep', sprintf( __( 'Some of what you\'re pushing uses things the client has deleted on live: %s. Pushing would bring them back, so nothing was sent. Pull first to see the deletions, then change what you push, or put them back on live yourself.', 'livepull' ), implode( ', ', $labels ) ) );
+				return new WP_Error( 'livepull_push_deleted_dep', sprintf( __( 'Some of what you\'re pushing uses things that were deleted on live (by the client, or from another staging site): %s. Pushing would bring them back, so nothing was sent. Pull first to see the deletions, then change what you push, or put them back on live yourself.', 'livepull' ), implode( ', ', $labels ) ) );
 			}
 			return $begin;
 		}
@@ -397,6 +409,25 @@ final class LivePull_Pusher {
 	}
 
 	/** The object is really there (an ID can outlive its object in a stray meta row). */
+	/**
+	 * Items the last pull left for you to decide (conflicts not yet settled with "Keep mine")
+	 * or held back: live has a version you haven't taken in, so pushing over it needs a choice.
+	 *
+	 * @return array<string,true>
+	 */
+	private static function pull_undecided() {
+		$out = array();
+		foreach ( array_keys( LivePull_Puller::conflicts() ) as $k ) {
+			if ( ! LivePull_Puller::is_kept( (string) $k ) ) {
+				$out[ (string) $k ] = true;
+			}
+		}
+		foreach ( array_keys( LivePull_Puller::held() ) as $k ) {
+			$out[ (string) $k ] = true;
+		}
+		return $out;
+	}
+
 	private static function exists( $type, $id ) {
 		if ( 'post' === $type ) {
 			// In this site's Bin counts as deleted: offered as a deletion (unticked), never as an edit.
@@ -444,6 +475,8 @@ final class LivePull_Pusher {
 				// Live is still finishing the last step (a slow request): wait, then carry on.
 				++$busy;
 				sleep( 2 );
+				$state['touched'] = time();
+				update_option( self::STATE, $state, false );
 				continue;
 			}
 			if ( is_wp_error( $r ) ) {
@@ -596,6 +629,8 @@ final class LivePull_Pusher {
 			} elseif ( is_wp_error( $r ) ) {
 				$note = 'Push stopped; live could not confirm it was put back';
 				$msg .= ' Live couldn\'t confirm it was put back (' . $r->get_error_message() . '). It puts an unfinished push back by itself within about 15 minutes; check Recent pushes on live.';
+			} elseif ( ! empty( $r['kept'] ) ) {
+				$msg .= ' Live was put back, except: ' . $r['kept'];
 			} elseif ( false === strpos( $why, 'put back' ) ) {
 				$msg .= ' Live was put back as it was.';
 			}

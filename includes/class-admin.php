@@ -493,9 +493,9 @@ final class LivePull_Admin {
 			</div>
 		<?php else : ?>
 			<?php $left = LivePull_Pusher::current(); ?>
-			<?php if ( $left && time() - (int) ( isset( $left['touched'] ) ? $left['touched'] : 0 ) > 120 ) : ?>
+			<?php if ( $left && time() - (int) ( isset( $left['touched'] ) ? $left['touched'] : 0 ) > LivePull_Puller::LOCK_STALE ) : ?>
 				<div class="notice notice-warning inline"><p>
-					<?php esc_html_e( 'A push from this site was left unfinished (the page was probably closed part-way). Live puts it back by itself within about 15 minutes, or you can stop it now.', 'livepull' ); ?>
+					<?php esc_html_e( 'A push from this site was left unfinished (the page was probably closed part-way). Live puts it back by itself, or you can stop it now.', 'livepull' ); ?>
 				</p>
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>"><p>
 					<?php wp_nonce_field( 'livepull_save' ); ?>

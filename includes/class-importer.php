@@ -1001,6 +1001,18 @@ final class LivePull_Importer {
 						$this->report['errors'][] = sprintf( 'A category or term this item is filed under is missing (%s).', $tsid );
 					}
 				}
+				if ( $this->opts['live_rules'] ) {
+					// Pushes: links a live shop sets by itself (out of stock, star rating) stay as live has them.
+					$ids = array_values( array_filter( $ids, function ( $tid ) use ( $tax ) {
+						$t = get_term( $tid, $tax );
+						return ! ( $t && ! is_wp_error( $t ) && LivePull_Push::live_owned_term( $tax, $t->slug ) );
+					} ) );
+					foreach ( (array) wp_get_object_terms( $id, $tax ) as $t ) {
+						if ( ! is_wp_error( $t ) && LivePull_Push::live_owned_term( $tax, $t->slug ) ) {
+							$ids[] = (int) $t->term_id;
+						}
+					}
+				}
 				wp_set_object_terms( $id, $ids, $tax, false );
 			}
 		}

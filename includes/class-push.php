@@ -343,7 +343,7 @@ final class LivePull_Push {
 		// quietly bring it back (an image taken down, a page removed), so it's refused.
 		$gone = array_values( array_intersect( $deps, array_keys( $changed ) ) );
 		if ( $gone ) {
-			return self::error( 'livepull_push_deleted_dep', 'Some items this push needs were deleted on live by the client.', 409, array( 'deps' => $gone ) );
+			return self::error( 'livepull_push_deleted_dep', 'Some items this push needs were deleted on live.', 409, array( 'deps' => $gone ) );
 		}
 		// Dependencies are only ever things live doesn't have yet.
 		$maps = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
@@ -641,16 +641,6 @@ final class LivePull_Push {
 		if ( $start < count( $upserts ) ) {
 			$chunk = array_slice( $upserts, $start, self::CHUNK );
 			$r     = $importer->run( $chunk );
-			if ( empty( $r['errors'] ) ) {
-				$pmap = LivePull_Ids::map( 'post' );
-				$ids  = array();
-				foreach ( $chunk as $c ) {
-					if ( 'post' === $c['type'] && isset( $pmap[ $c['sync_id'] ] ) ) {
-						$ids[] = (int) $pmap[ $c['sync_id'] ];
-					}
-				}
-				self::refresh_products( $ids );
-			}
 			foreach ( isset( $r['downloads'] ) ? (array) $r['downloads'] : array() as $d ) {
 				$dest = LivePull_Importer::safe_dest( $d['path'] );
 				if ( $dest && ! file_exists( $dest ) ) {
@@ -763,9 +753,10 @@ final class LivePull_Push {
 		if ( is_wp_error( $rec ) ) {
 			return $rec;
 		}
-		$why = isset( $body['reason'] ) && is_string( $body['reason'] ) ? sanitize_text_field( $body['reason'] ) : 'Stopped by the site pushing.';
-		self::rollback( $rec, $why );
-		return array( 'rolled_back' => true );
+		$why  = isset( $body['reason'] ) && is_string( $body['reason'] ) ? sanitize_text_field( $body['reason'] ) : 'Stopped by the site pushing.';
+		$said = self::rollback( $rec, $why );
+		// Anything kept (the client's edits made during the push, and what they use) is said.
+		return array( 'rolled_back' => true, 'kept' => trim( substr( $said, strlen( $why ) ) ) );
 	}
 
 	private static function report_out( array $r ) {
@@ -1356,13 +1347,22 @@ final class LivePull_Push {
 			return strcmp( $b, $a ); // "term:" before "post:".
 		} );
 		$skip_cm = array();
-		// Stock, sales and ratings as live has them now, not as they were before the push.
+		// Stock, sales and ratings as live has them now, not as they were before the push, and
+		// the out-of-stock and rating links that go with them.
 		$owned  = self::live_owned_meta();
 		$hold   = array();
+		$hold_t = array();
 		foreach ( array_keys( $objects ) as $o ) {
 			if ( 0 === strpos( $o, 'post:' ) ) {
 				$pid          = (int) substr( $o, 5 );
 				$hold[ $pid ] = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE post_id = %d AND meta_key IN (' . implode( ',', array_fill( 0, count( $owned ), '%s' ) ) . ')', $wpdb->postmeta, $pid, ...$owned ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
+				if ( taxonomy_exists( 'product_visibility' ) ) {
+					foreach ( (array) wp_get_object_terms( $pid, 'product_visibility' ) as $t ) {
+						if ( ! is_wp_error( $t ) && self::live_owned_term( 'product_visibility', $t->slug ) ) {
+							$hold_t[ $pid ][] = (int) $t->term_taxonomy_id;
+						}
+					}
+				}
 			}
 		}
 		foreach ( $objects as $o => $tables ) {
@@ -1403,6 +1403,20 @@ final class LivePull_Push {
 				}
 			}
 			list( $kind, $id ) = explode( ':', $o );
+			if ( 'post' === $kind && taxonomy_exists( 'product_visibility' ) ) {
+				// Out-of-stock and rating links: as they are now, not as backed up.
+				foreach ( (array) wp_get_object_terms( (int) $id, 'product_visibility' ) as $t ) {
+					if ( ! is_wp_error( $t ) && self::live_owned_term( 'product_visibility', $t->slug ) ) {
+						$wpdb->delete( $wpdb->term_relationships, array( 'object_id' => (int) $id, 'term_taxonomy_id' => (int) $t->term_taxonomy_id ) );
+						$tt_touched[ (int) $t->term_taxonomy_id ] = true;
+					}
+				}
+				foreach ( isset( $hold_t[ (int) $id ] ) ? $hold_t[ (int) $id ] : array() as $tt ) {
+					$wpdb->replace( $wpdb->term_relationships, array( 'object_id' => (int) $id, 'term_taxonomy_id' => $tt, 'term_order' => 0 ) );
+					$tt_touched[ $tt ] = true;
+				}
+				wp_cache_delete( (int) $id, 'product_visibility_relationships' );
+			}
 			if ( 'post' === $kind && ! empty( $hold[ (int) $id ] ) ) {
 				foreach ( $owned as $k ) {
 					$wpdb->delete( $wpdb->postmeta, array( 'post_id' => (int) $id, 'meta_key' => $k ) ); // phpcs:ignore WordPress.DB.SlowDBQuery -- one object's own rows.
@@ -1452,14 +1466,10 @@ final class LivePull_Push {
 		}
 		LivePull_Logger::resume();
 		wp_cache_flush();
-		$restored = array();
-		foreach ( array_keys( $objects ) as $o ) {
-			if ( 0 === strpos( $o, 'post:' ) ) {
-				$restored[] = (int) substr( $o, 5 );
-			}
-		}
-		self::refresh_products( $restored );
-		LivePull_Puller::after_pull( LivePull_Puller::empty_report() );
+		// Caches, page-builder files, and WooCommerce's product lookup table rebuilt in the background.
+		$after            = LivePull_Puller::empty_report();
+		$after['updated'] = array_keys( $objects );
+		LivePull_Puller::after_pull( $after );
 		$labels = array();
 		foreach ( array_keys( $in_use ) as $o ) {
 			list( $kind, $id ) = explode( ':', $o );
@@ -1911,8 +1921,22 @@ final class LivePull_Push {
 		if ( '' === $lock ) {
 			return new WP_Error( 'livepull_push_busy', 'A pull, copy or push is running. Try again when it has finished.' );
 		}
+		$touched = self::backed_up_keys( $rec ); // Read before restoring: undo puts these back too.
 		self::restore( $rec, self::made( $rec ) );
 		self::log_tagged( $rec, null );
+		// Related items undo put back (posts in a restored category, menu links, child pages)
+		// changed on live in a way no site has seen: noted like the client's edits.
+		$own = array_flip( array_merge( $rec['keys'], $rec['deps'] ) );
+		$m   = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
+		foreach ( array_unique( $touched ) as $k ) {
+			if ( isset( $own[ $k ] ) ) {
+				continue;
+			}
+			list( $t, $sid ) = explode( ':', $k, 2 );
+			if ( isset( $m[ $t ][ $sid ] ) ) {
+				LivePull_Logger::insert( $t, $sid, (int) $m[ $t ][ $sid ], 'upsert', 'local' );
+			}
+		}
 		$rec['status']    = 'undone';
 		$rec['undone_at'] = time();
 		$rec['undone_by'] = wp_get_current_user()->user_login;
@@ -1930,22 +1954,12 @@ final class LivePull_Push {
 		return apply_filters( 'livepull_push_live_owned_meta', array( '_stock', '_stock_status', 'total_sales', '_wc_review_count', '_wc_rating_count', '_wc_average_rating', '_backorders_notified' ) );
 	}
 
-	/** Let WooCommerce bring its own derived data (lookup tables, visibility terms) up to date. */
-	private static function refresh_products( array $ids ) {
-		if ( ! function_exists( 'wc_get_product' ) ) {
-			return;
-		}
-		LivePull_Logger::suspend();
-		foreach ( array_unique( array_map( 'intval', $ids ) ) as $id ) {
-			if ( in_array( get_post_type( $id ), array( 'product', 'product_variation' ), true ) ) {
-				clean_post_cache( $id );
-				$product = wc_get_product( $id );
-				if ( $product ) {
-					$product->save();
-				}
-			}
-		}
-		LivePull_Logger::resume();
+	/**
+	 * Product visibility links a live shop sets by itself: out of stock, and its star rating.
+	 * A push keeps them as live has them; undo leaves them as they are now.
+	 */
+	public static function live_owned_term( $tax, $slug ) {
+		return 'product_visibility' === $tax && ( 'outofstock' === $slug || 0 === strpos( (string) $slug, 'rated-' ) );
 	}
 
 	/**
