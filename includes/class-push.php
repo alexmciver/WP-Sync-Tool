@@ -2015,18 +2015,37 @@ final class LivePull_Push {
 		}
 		LivePull_Logger::suspend();
 		foreach ( array_keys( $parents ) as $pid ) {
-			// Its cached list of variations first, so the new ones count.
 			wc_delete_product_transients( $pid );
-			clean_post_cache( $pid );
-			if ( $pid && class_exists( 'WC_Product_Variable' ) && 'variable' === WC_Product_Factory::get_product_type( $pid ) ) {
-				WC_Product_Variable::sync_stock_status( $pid );
-				if ( function_exists( 'wc_do_deferred_product_sync' ) ) {
-					wc_do_deferred_product_sync();
-				}
+			if ( $pid && 'variable' === WC_Product_Factory::get_product_type( $pid ) && 'yes' !== get_post_meta( $pid, '_manage_stock', true ) ) {
+				self::sync_variable_stock( $pid );
 			}
-			wc_delete_product_transients( $pid );
 		}
 		LivePull_Logger::resume();
+	}
+
+	/**
+	 * WooCommerce's rule for a variable product that doesn't manage stock itself, read straight
+	 * from the database (no cached product data): in stock if any published variation is, on
+	 * backorder if any is, otherwise out of stock. Its out-of-stock link follows.
+	 */
+	private static function sync_variable_stock( $pid ) {
+		global $wpdb;
+		$statuses = $wpdb->get_col( $wpdb->prepare( "SELECT pm.meta_value FROM %i p JOIN %i pm ON pm.post_id = p.ID AND pm.meta_key = '_stock_status' WHERE p.post_parent = %d AND p.post_type = 'product_variation' AND p.post_status = 'publish'", $wpdb->posts, $wpdb->postmeta, (int) $pid ) );
+		if ( ! $statuses ) {
+			return; // No variations to go by: left as it is.
+		}
+		$status = in_array( 'instock', $statuses, true ) ? 'instock' : ( in_array( 'onbackorder', $statuses, true ) ? 'onbackorder' : 'outofstock' );
+		if ( get_post_meta( $pid, '_stock_status', true ) !== $status ) {
+			update_post_meta( $pid, '_stock_status', $status );
+		}
+		if ( taxonomy_exists( 'product_visibility' ) ) {
+			if ( 'outofstock' === $status ) {
+				wp_add_object_terms( $pid, 'outofstock', 'product_visibility' );
+			} else {
+				wp_remove_object_terms( $pid, 'outofstock', 'product_visibility' );
+			}
+		}
+		wc_delete_product_transients( $pid );
 	}
 
 	/** Whether any of these objects ("post:ID" keys) is a product or variation. */
