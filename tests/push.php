@@ -1475,6 +1475,107 @@ switch ( $phase ) {
 		}
 		break;
 
+	case 's5_live': // live: a variable product with a published sold-out size and a disabled in-stock one
+		if ( ! class_exists( 'WC_Product_Variable' ) ) {
+			t_save( 'push_s5', array() );
+			break;
+		}
+		$pr = new WC_Product_Variable();
+		$pr->set_name( 'S5 hoodie' );
+		$at = new WC_Product_Attribute();
+		$at->set_name( 'Size' );
+		$at->set_options( array( 'M', 'L' ) );
+		$at->set_variation( true );
+		$pr->set_attributes( array( $at ) );
+		$pr->save();
+		foreach ( array( array( 'M', 'outofstock', 'publish' ), array( 'L', 'instock', 'private' ) ) as $vv ) {
+			$v = new WC_Product_Variation();
+			$v->set_parent_id( $pr->get_id() );
+			$v->set_attributes( array( 'size' => $vv[0] ) );
+			$v->set_regular_price( '30' );
+			$v->set_stock_status( $vv[1] );
+			$v->set_status( $vv[2] );
+			$v->save();
+		}
+		WC_Product_Variable::sync( $pr->get_id() );
+		t_save( 'push_s5', array( 'id' => $pr->get_id(), 'sid' => LivePull_Ids::for_post( $pr->get_id() ), 'wc' => get_post_meta( $pr->get_id(), '_stock_status', true ) ) );
+		break;
+	case 's5_push': // staging: rename the hoodie
+		$s5 = t_load( 'push_s5' );
+		if ( $s5 ) {
+			wp_update_post( array( 'ID' => p_id( $s5['sid'] ), 'post_title' => 'S5 hoodie renamed' ) );
+			$r = p_push( array( 'post:' . $s5['sid'] ), array( 'post:' . $s5['sid'] ) );
+			t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'S5: renamed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		}
+		break;
+	case 's5_verify': // live: same answer as WooCommerce gave
+		$s5 = t_load( 'push_s5' );
+		if ( $s5 ) {
+			wp_cache_flush();
+			t_eq( get_post_meta( $s5['id'], '_stock_status', true ), $s5['wc'], 'a variable product\'s stock status after a push matches WooCommerce\'s own rule (disabled sizes count)' );
+		}
+		break;
+
+	case 's6_delete': // staging: delete the in-stock size of the S3 T-shirt
+		$s3 = t_load( 'push_s3' );
+		if ( $s3 ) {
+			$keys = array();
+			foreach ( get_posts( array( 'post_type' => 'product_variation', 'post_parent' => p_id( $s3['sid'] ), 'fields' => 'ids', 'post_status' => 'any', 'numberposts' => -1 ) ) as $vid ) {
+				if ( 'instock' === get_post_meta( $vid, '_stock_status', true ) ) {
+					$keys[] = 'post:' . LivePull_Ids::for_post( $vid );
+					wp_delete_post( $vid, true );
+				}
+			}
+			$r = p_push( $keys, $keys, true );
+			t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'S6: deleting the in-stock size pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		}
+		break;
+	case 's6_verify': // live
+		$s3 = t_load( 'push_s3' );
+		if ( $s3 ) {
+			wp_cache_flush();
+			t_ok( 'outofstock' === get_post_meta( $s3['id'], '_stock_status', true ) && has_term( 'outofstock', 'product_visibility', $s3['id'] ), 'after its only in-stock size is deleted, a variable product is out of stock and hidden as such' );
+		}
+		break;
+
+	case 's7_live': // live: a variable product with no sizes yet (so out of stock)
+		if ( ! class_exists( 'WC_Product_Variable' ) ) {
+			t_save( 'push_s7', array() );
+			break;
+		}
+		$pr = new WC_Product_Variable();
+		$pr->set_name( 'S7 cap' );
+		$at = new WC_Product_Attribute();
+		$at->set_name( 'Colour' );
+		$at->set_options( array( 'Red' ) );
+		$at->set_variation( true );
+		$pr->set_attributes( array( $at ) );
+		$pr->save();
+		WC_Product_Variable::sync( $pr->get_id() );
+		t_save( 'push_s7', array( 'id' => $pr->get_id(), 'sid' => LivePull_Ids::for_post( $pr->get_id() ) ) );
+		break;
+	case 's7_push': // staging: add its first size, in stock
+		$s7 = t_load( 'push_s7' );
+		if ( $s7 ) {
+			$v = new WC_Product_Variation();
+			$v->set_parent_id( p_id( $s7['sid'] ) );
+			$v->set_attributes( array( 'colour' => 'Red' ) );
+			$v->set_regular_price( '12' );
+			$v->set_stock_status( 'instock' );
+			$v->save();
+			$r = p_push( array( 'post:' . LivePull_Ids::for_post( $v->get_id() ) ) );
+			t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'S7: first size pushed' );
+		}
+		break;
+	case 's7_verify': // live, after undo
+		$s7 = t_load( 'push_s7' );
+		if ( $s7 ) {
+			wp_cache_flush();
+			$st = get_post_meta( $s7['id'], '_stock_status', true );
+			t_ok( 'outofstock' === $st && has_term( 'outofstock', 'product_visibility', $s7['id'] ), 'after undo, a variable product with no sizes again is consistently out of stock (status ' . $st . ')' );
+		}
+		break;
+
 	case 's4_held': // staging: a held-back item pushed with "Replace live's version" is no longer held
 		$p   = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'S4 page' ) );
 		$key = 'post:' . LivePull_Ids::for_post( $p );

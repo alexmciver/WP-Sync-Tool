@@ -5,12 +5,12 @@ All notable changes to LivePull. Versions follow [semantic versioning](https://s
 ## 1.4.0
 - **Push to live.** When the work on staging is ready, send it to live: *Tools → LivePull → Push to live* lists everything changed on staging since the last pull (new, edited and deleted pages, posts, media, menus, categories and tags), with a tick box for each.
   - Off until live allows it: *Allow pushes* on live gives a push code (a separate key, stored only as a hash) that expires after 1 hour, 1 day, 7 days, 30 days or when switched off.
-  - The client's edits on live are never overwritten: anything also changed on live since the last pull is flagged and left out unless you tick *Replace live's version*.
+  - The client's edits on live are never overwritten: anything also changed on live since the last pull, or left as a conflict or held back by it, is flagged and left out unless you tick *Replace live's version*.
   - Images, categories, parent pages and menu targets the pushed items use are sent along when live doesn't have them, and every link and ID is pointed at live's copies.
   - New items are always new on live; nothing there is taken over because it looks the same. New media whose file name is already used on live is flagged.
   - Deletions are opt-in (including pages moved to staging's Bin); pages and posts go to live's Bin, and media is never deleted by a push. Deleting a page with child pages on live is flagged. Settings and comments aren't pushed.
   - Something the client deleted on live is never brought back by a push: the push stops and names it.
-  - WooCommerce: a push never overwrites stock, stock status, sales or review counts on products live already has, and undo never winds them back. Products are saved through WooCommerce afterwards so its own data stays right. Undo asks before removing a pushed product that has been ordered.
+  - WooCommerce: a push never overwrites stock, stock status, sales or review counts (or the out-of-stock and rating flags) on products live already has, and undo never winds them back. A variable product's stock status follows its variations, WooCommerce's cached product data is cleared and its lookup table rebuilt. Undo asks before removing a pushed product that has been ordered.
   - A category whose address live already uses is used as it is on live, never changed. Structural terms (product types and visibility, languages) are never created, changed or deleted by a push.
   - Two staging sites pushing to the same live site see each other's pushes as live changes: pulled across, and conflicts before anything is overwritten.
   - One push carries up to 24 MB of content (media files don't count), so live never runs short of memory.

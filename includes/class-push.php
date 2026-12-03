@@ -665,7 +665,19 @@ final class LivePull_Push {
 			}
 			$rec['applied'] = $start + count( $chunk );
 		} elseif ( $start < $total ) {
+			// Parents of variations being deleted: their stock status is worked out again after.
+			$parents = array();
+			$pmap    = LivePull_Ids::map( 'post' );
+			foreach ( $deletes as $d ) {
+				$vid = 'post' === $d['type'] && isset( $pmap[ $d['sync_id'] ] ) ? (int) $pmap[ $d['sync_id'] ] : 0;
+				if ( $vid && 'product_variation' === get_post_type( $vid ) ) {
+					$parents[] = (int) wp_get_post_parent_id( $vid );
+				}
+			}
 			$errors = self::apply_deletes( $deletes, $report );
+			if ( ! $errors && $parents && function_exists( 'wc_delete_product_transients' ) ) {
+				self::products_after( $parents );
+			}
 			if ( $errors ) {
 				self::rollback( $rec, implode( ' ', $errors ) );
 				return self::error( 'livepull_push_failed', 'The push stopped: ' . implode( ' ', $errors ) . ' Live has been put back as it was.', 500 );
@@ -1292,6 +1304,46 @@ final class LivePull_Push {
 		$side = self::side_load( $rec );
 		$side = $side ? $side : array( 'objects' => array(), 'made' => array(), 'added' => array(), 'removed' => array() );
 
+		// What it changed comes back, row for row. Terms first so relationships land after.
+		// Existing posts other plugins changed during the push come back the same way.
+		$objects = array_diff_key( (array) $snap['objects'], $keep );
+		foreach ( (array) $side['objects'] as $o => $tables ) {
+			if ( 0 === strpos( $o, 'post:' ) && ! isset( $objects[ $o ] ) && ! isset( $keep[ $o ] ) ) {
+				$objects[ $o ] = $tables;
+			}
+		}
+		uksort( $objects, function ( $a, $b ) {
+			return strcmp( $b, $a ); // "term:" before "post:".
+		} );
+		$skip_cm = array();
+		// Read before anything is undone: stock, sales and ratings as live has them now, not as they were before the push, and
+		// the out-of-stock and rating links that go with them.
+		$owned  = self::live_owned_meta();
+		$hold   = array();
+		$hold_t = array();
+		foreach ( array_keys( $objects ) as $o ) {
+			if ( 0 === strpos( $o, 'post:' ) ) {
+				$pid          = (int) substr( $o, 5 );
+				$hold[ $pid ] = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE post_id = %d AND meta_key IN (' . implode( ',', array_fill( 0, count( $owned ), '%s' ) ) . ')', $wpdb->postmeta, $pid, ...$owned ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
+				$hold_t[ $pid ] = self::owned_links( $pid );
+			}
+		}
+
+		// Products whose own stock status is worked out again at the end: the pushed ones and
+		// their parents, and the parents of variations the push added (read before those go).
+		$products = array();
+		$pmap0    = LivePull_Ids::map( 'post' );
+		foreach ( array_merge( $rec['keys'], $rec['deps'] ) as $k ) {
+			if ( 0 === strpos( $k, 'post:' ) && isset( $pmap0[ substr( $k, 5 ) ] ) ) {
+				$products[] = (int) $pmap0[ substr( $k, 5 ) ];
+			}
+		}
+		foreach ( array_merge( $made, (array) $side['made'] ) as $o ) {
+			if ( 0 === strpos( $o, 'post:' ) && 'product_variation' === get_post_type( (int) substr( $o, 5 ) ) ) {
+				$products[] = (int) wp_get_post_parent_id( (int) substr( $o, 5 ) );
+			}
+		}
+
 		// Links other plugins added or removed during the push, undone exactly; counts follow.
 		$delta = array();
 		foreach ( array_reverse( (array) $side['added'] ) as $r ) {
@@ -1353,30 +1405,6 @@ final class LivePull_Push {
 			clean_term_cache( $id );
 		}
 
-		// What it changed comes back, row for row. Terms first so relationships land after.
-		// Existing posts other plugins changed during the push come back the same way.
-		$objects = array_diff_key( (array) $snap['objects'], $keep );
-		foreach ( (array) $side['objects'] as $o => $tables ) {
-			if ( 0 === strpos( $o, 'post:' ) && ! isset( $objects[ $o ] ) && ! isset( $keep[ $o ] ) ) {
-				$objects[ $o ] = $tables;
-			}
-		}
-		uksort( $objects, function ( $a, $b ) {
-			return strcmp( $b, $a ); // "term:" before "post:".
-		} );
-		$skip_cm = array();
-		// Stock, sales and ratings as live has them now, not as they were before the push, and
-		// the out-of-stock and rating links that go with them.
-		$owned  = self::live_owned_meta();
-		$hold   = array();
-		$hold_t = array();
-		foreach ( array_keys( $objects ) as $o ) {
-			if ( 0 === strpos( $o, 'post:' ) ) {
-				$pid          = (int) substr( $o, 5 );
-				$hold[ $pid ] = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE post_id = %d AND meta_key IN (' . implode( ',', array_fill( 0, count( $owned ), '%s' ) ) . ')', $wpdb->postmeta, $pid, ...$owned ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
-				$hold_t[ $pid ] = self::owned_links( $pid );
-			}
-		}
 		foreach ( $objects as $o => $tables ) {
 			list( $kind, $id ) = explode( ':', $o );
 			$clear( $kind, (int) $id, false );
@@ -1478,15 +1506,12 @@ final class LivePull_Push {
 		wp_cache_flush();
 		// Caches, page-builder files, and WooCommerce's product lookup table rebuilt in the background.
 		$after = LivePull_Puller::empty_report();
-		if ( self::has_products( array_keys( $objects ) ) ) {
+		$pkeys = array_map( function ( $id ) {
+			return 'post:' . (int) $id;
+		}, array_filter( $products ) );
+		if ( self::has_products( $pkeys ) || self::has_products( array_keys( $objects ) ) ) {
 			$after['updated'] = array_keys( $objects ); // Only then is WooCommerce's lookup table rebuilt.
-			$ids = array();
-			foreach ( array_keys( $objects ) as $o ) {
-				if ( 0 === strpos( $o, 'post:' ) ) {
-					$ids[] = (int) substr( $o, 5 );
-				}
-			}
-			self::products_after( $ids );
+			self::products_after( array_filter( $products ) );
 		}
 		LivePull_Puller::after_pull( $after );
 		$labels = array();
@@ -2030,11 +2055,22 @@ final class LivePull_Push {
 	 */
 	private static function sync_variable_stock( $pid ) {
 		global $wpdb;
-		$statuses = $wpdb->get_col( $wpdb->prepare( "SELECT pm.meta_value FROM %i p JOIN %i pm ON pm.post_id = p.ID AND pm.meta_key = '_stock_status' WHERE p.post_parent = %d AND p.post_type = 'product_variation' AND p.post_status = 'publish'", $wpdb->posts, $wpdb->postmeta, (int) $pid ) );
-		if ( ! $statuses ) {
-			return; // No variations to go by: left as it is.
+		// Its variations as WooCommerce counts them: published and disabled (private) ones.
+		$kids     = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM %i WHERE post_parent = %d AND post_type = 'product_variation' AND post_status IN ('publish','private')", $wpdb->posts, (int) $pid ) ) );
+		$statuses = $kids ? $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM %i WHERE meta_key = '_stock_status' AND post_id IN (" . implode( ',', $kids ) . ')', $wpdb->postmeta ) ) : array(); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integers only.
+		$status   = in_array( 'instock', $statuses, true ) ? 'instock' : ( in_array( 'onbackorder', $statuses, true ) ? 'onbackorder' : 'outofstock' );
+		// Its price rows, as WooCommerce keeps them: one per distinct variation price (for sorting
+		// and price filters).
+		$prices = $kids ? array_unique( array_filter( $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM %i WHERE meta_key = '_price' AND post_id IN (" . implode( ',', $kids ) . ')', $wpdb->postmeta ) ), 'strlen' ) ) : array(); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integers only.
+		sort( $prices );
+		$now = get_post_meta( $pid, '_price' );
+		sort( $now );
+		if ( array_values( $prices ) !== array_values( array_map( 'strval', $now ) ) ) {
+			delete_post_meta( $pid, '_price' );
+			foreach ( $prices as $price ) {
+				add_post_meta( $pid, '_price', $price );
+			}
 		}
-		$status = in_array( 'instock', $statuses, true ) ? 'instock' : ( in_array( 'onbackorder', $statuses, true ) ? 'onbackorder' : 'outofstock' );
 		if ( get_post_meta( $pid, '_stock_status', true ) !== $status ) {
 			update_post_meta( $pid, '_stock_status', $status );
 		}
