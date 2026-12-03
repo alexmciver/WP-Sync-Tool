@@ -32,6 +32,8 @@ final class LivePull_Importer {
 	private $url_from      = array();
 	private $url_to        = array();
 	private $authors       = array();
+	private $linked_only   = array(); // Pushes: terms already on this site, used as they are.
+	private $created       = array(); // Posts this run created (not ones that were already here).
 
 	public $report = array(
 		'created'   => array(),
@@ -46,12 +48,18 @@ final class LivePull_Importer {
 	);
 
 	/**
-	 * @param array $remote  Response of the live /status endpoint.
-	 * @param array $opts    dry_run, theirs, redownload, url_replace, force (array of "type:sync_id").
+	 * @param object $client  Where missing referenced items and files come from: a
+	 *                        LivePull_Client for pulls, a push's own upload on live
+	 *                        (LivePull_Push_Store). Needs get( 'object', … ) and download().
+	 * @param array  $remote  The other site's addresses (live /status, or staging's for a push).
+	 * @param array  $opts    dry_run, theirs, redownload, url_replace, force (array of "type:sync_id"),
+	 *                        strict_refs (a reference that can't be resolved is an error, never
+	 *                        left pointing at the other site's ID: used by pushes), match
+	 *                        (link new items to same-slug/same-file ones already here; off for pushes).
 	 */
-	public function __construct( LivePull_Client $client, array $remote, array $opts ) {
+	public function __construct( $client, array $remote, array $opts ) {
 		$this->client = $client;
-		$this->opts   = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'redownload' => false, 'url_replace' => true, 'force' => array(), 'defer_files' => false ) );
+		$this->opts   = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'redownload' => false, 'url_replace' => true, 'force' => array(), 'defer_files' => false, 'strict_refs' => false, 'match' => true, 'live_rules' => false ) );
 
 		if ( $this->opts['url_replace'] ) {
 			$this->build_url_map( $remote );
@@ -185,6 +193,9 @@ final class LivePull_Importer {
 			// The queue can grow while we go (fetched dependencies), so no foreach.
 			for ( $i = 0; $i < count( $this->ref_queue ); $i++ ) {
 				list( $item, $id ) = $this->ref_queue[ $i ];
+				if ( 'term' === $item['type'] && isset( $this->linked_only[ (int) $id ] ) ) {
+					continue; // Live's own term: nothing about it is rewritten.
+				}
 				self::$stripped = false;
 				$this->apply_refs( $item, $id );
 				$this->note_stripped( $item );
@@ -370,7 +381,7 @@ final class LivePull_Importer {
 	 * send content, never settings or kinds of content outside what LivePull pulls: this
 	 * stops a compromised or spoofed live site from changing anything else on this site.
 	 */
-	public static function refused( array $item ) {
+	public static function refused( array $item, $local = true ) {
 		$type = isset( $item['type'] ) ? $item['type'] : '';
 		if ( ! in_array( $type, array( 'post', 'term', 'option', 'comment' ), true ) || empty( $item['sync_id'] ) || ! is_string( $item['sync_id'] ) ) {
 			return 'Ignored an item of an unknown kind sent by live.';
@@ -383,10 +394,16 @@ final class LivePull_Importer {
 		}
 		if ( 'post' === $type ) {
 			$pt = isset( $item['post']['post_type'] ) ? (string) $item['post']['post_type'] : '';
+			if ( ! $local ) { // A push arriving on live: the kinds live records.
+				return LivePull_Config::post_type_ok( $pt, false ) ? '' : sprintf( 'Live doesn\'t take content of type "%s".', $pt );
+			}
 			return LivePull_Config::post_type_ok( $pt ) ? '' : sprintf( 'Ignored content of type "%s": that type isn\'t pulled.', $pt );
 		}
 		if ( 'term' === $type ) {
 			$tax = isset( $item['term']['taxonomy'] ) ? (string) $item['term']['taxonomy'] : '';
+			if ( ! $local ) {
+				return LivePull_Config::taxonomy_ok( $tax, false ) ? '' : sprintf( 'Live doesn\'t take terms in "%s".', $tax );
+			}
 			return LivePull_Config::taxonomy_ok( $tax ) ? '' : sprintf( 'Ignored a term in "%s": that taxonomy isn\'t pulled.', $tax );
 		}
 		$name = isset( $item['option']['name'] ) ? (string) $item['option']['name'] : '';
@@ -569,7 +586,7 @@ final class LivePull_Importer {
 	}
 
 	private function apply_option( array $item, $cb ) {
-		if ( self::refused( $item ) ) {
+		if ( self::refused( $item, ! $this->opts['live_rules'] ) ) {
 			return;
 		}
 		$o     = self::option_as_allowed( $item['option'] );
@@ -612,7 +629,7 @@ final class LivePull_Importer {
 			return $this->handled[ $key ];
 		}
 		// Only accept what normal pulls are meant to bring over, whatever live sends.
-		$refused = self::refused( $item );
+		$refused = self::refused( $item, ! $this->opts['live_rules'] );
 		if ( $refused ) {
 			$this->handled[ $key ]       = 0;
 			$this->report['skipped'][] = $refused;
@@ -702,6 +719,9 @@ final class LivePull_Importer {
 	 */
 	private function find_match( array $item ) {
 		global $wpdb;
+		if ( ! $this->opts['match'] ) {
+			return 0; // Pushes: a new item is always new on live; nothing there is ever taken over.
+		}
 		// Local IDs already claimed in this run, for this object type only (post #2 and term #2 are unrelated).
 		$taken = array();
 		foreach ( $this->handled as $k => $id ) {
@@ -817,10 +837,38 @@ final class LivePull_Importer {
 		$remote_id = (int) $remote_id;
 		$sid       = isset( $idmap[ $kind ][ $remote_id ] ) ? $idmap[ $kind ][ $remote_id ] : ( isset( $idmap[ $kind ][ (string) $remote_id ] ) ? $idmap[ $kind ][ (string) $remote_id ] : null );
 		if ( ! $sid ) {
+			if ( $this->opts['strict_refs'] && $remote_id > 0 ) {
+				// Pushes: an ID the other site couldn't name (something that no longer exists
+				// there) would point at an unrelated item here, so it's cleared instead.
+				$note = 'A reference to something that no longer exists on the site pushing was cleared.';
+				if ( ! in_array( $note, $this->report['skipped'], true ) ) {
+					$this->report['skipped'][] = $note;
+				}
+				return 0;
+			}
 			return $remote_id; // Not a live object we know about: leave untouched.
 		}
 		$local = $this->resolve_sid( $kind, $sid );
+		if ( ! $local && $this->opts['strict_refs'] ) {
+			// Never leave the other site's ID in place: here it would point at something else.
+			$this->report['errors'][] = sprintf( 'A %s this item refers to is missing (%s).', 'post' === $kind ? 'page, post or media item' : 'category or term', $sid );
+			return 0;
+		}
 		return $local ? $local : $remote_id;
+	}
+
+	/**
+	 * The object already on this site that a not-yet-linked incoming item would be linked to
+	 * (same file, or same slug), or 0. Lets a push back up that object before it changes.
+	 */
+	public function would_match( array $item ) {
+		if ( empty( $item['type'] ) || empty( $item['sync_id'] ) || ! empty( $item['deleted'] ) || ! in_array( $item['type'], array( 'post', 'term' ), true ) ) {
+			return 0;
+		}
+		if ( isset( $this->maps[ $item['type'] ][ $item['sync_id'] ] ) ) {
+			return 0;
+		}
+		return (int) $this->find_match( $item );
 	}
 
 	private function resolve_sid( $kind, $sid ) {
@@ -900,7 +948,9 @@ final class LivePull_Importer {
 			} else {
 				$desc = self::html( LivePull_Refs::walk_content( $this->urls( $t['description'] ), $cb, 'term_description' ) );
 			}
-			$wpdb->update( $wpdb->term_taxonomy, array( 'parent' => $parent, 'description' => $desc ), array( 'term_id' => $id, 'taxonomy' => $t['taxonomy'] ) );
+			if ( false === $wpdb->update( $wpdb->term_taxonomy, array( 'parent' => $parent, 'description' => $desc ), array( 'term_id' => $id, 'taxonomy' => $t['taxonomy'] ) ) ) {
+				$this->report['errors'][] = $this->label( $item ) . ': couldn\'t save its description' . ( $wpdb->last_error ? ' (' . $wpdb->last_error . ')' : '' ) . '.';
+			}
 			clean_term_cache( $id, $t['taxonomy'] );
 			return;
 		}
@@ -923,7 +973,7 @@ final class LivePull_Importer {
 
 		// Parent, content and excerpt, written once their IDs are mapped. The final HTML goes
 		// through wp_kses_post() (see self::html()).
-		$wpdb->update(
+		$saved = $wpdb->update(
 			$wpdb->posts,
 			array(
 				'post_parent'  => $p['post_parent'] ? (int) $cb( 'post', $p['post_parent'] ) : 0,
@@ -932,6 +982,9 @@ final class LivePull_Importer {
 			),
 			array( 'ID' => $id )
 		);
+		if ( false === $saved ) {
+			$this->report['errors'][] = $this->label( $item ) . ': couldn\'t save its content' . ( $wpdb->last_error ? ' (' . $wpdb->last_error . ')' : '' ) . '.';
+		}
 		clean_post_cache( $id );
 
 		// Terms.
@@ -945,6 +998,21 @@ final class LivePull_Importer {
 					$tid = $this->resolve_sid( 'term', $tsid );
 					if ( $tid ) {
 						$ids[] = (int) $tid;
+					} elseif ( $this->opts['strict_refs'] ) {
+						$this->report['errors'][] = sprintf( 'A category or term this item is filed under is missing (%s).', $tsid );
+					}
+				}
+				if ( $this->opts['live_rules'] && ! isset( $this->created[ (int) $id ] ) ) {
+					// Pushes: on products live already has, links the shop sets by itself (out of
+					// stock, star rating) stay as live has them. New products bring their own.
+					$ids = array_values( array_filter( $ids, function ( $tid ) use ( $tax ) {
+						$t = get_term( $tid, $tax );
+						return ! ( $t && ! is_wp_error( $t ) && LivePull_Push::live_owned_term( $tax, $t->slug ) );
+					} ) );
+					foreach ( (array) wp_get_object_terms( $id, $tax ) as $t ) {
+						if ( ! is_wp_error( $t ) && LivePull_Push::live_owned_term( $tax, $t->slug ) ) {
+							$ids[] = (int) $t->term_id;
+						}
 					}
 				}
 				wp_set_object_terms( $id, $ids, $tax, false );
@@ -1103,6 +1171,9 @@ final class LivePull_Importer {
 		}
 
 		$id = wp_insert_post( wp_slash( $data ), true );
+		if ( ! $local && ! is_wp_error( $id ) && $id ) {
+			$this->created[ (int) $id ] = true;
+		}
 		if ( is_wp_error( $id ) || ! $id ) {
 			$this->report['errors'][] = $this->label( $item ) . ': ' . ( is_wp_error( $id ) ? $id->get_error_message() : 'insert failed' );
 			return 0;
@@ -1144,8 +1215,22 @@ final class LivePull_Importer {
 		if ( ! $local ) {
 			// Same slug in the same taxonomy is the same term; adopt it rather than create "-2".
 			$existing = get_term_by( 'slug', $t['slug'], $t['taxonomy'] );
+			if ( $existing && $this->opts['live_rules'] ) {
+				// Pushes: live's term is used as it is (posts are filed under it) and never
+				// changed; it only gets this item's ID if it has none yet.
+				$id = (int) $existing->term_id;
+				if ( ! get_term_meta( $id, LivePull_Config::META_KEY, true ) ) {
+					update_term_meta( $id, LivePull_Config::META_KEY, $item['sync_id'] );
+				}
+				$this->linked_only[ $id ] = true;
+				return $id;
+			}
 			if ( $existing ) {
 				$local = (int) $existing->term_id;
+			}
+			if ( ! $existing && $this->opts['live_rules'] && LivePull_Push::taxonomy_structural( $t['taxonomy'] ) ) {
+				$this->report['errors'][] = sprintf( 'Live has no "%1$s" in %2$s, and a push doesn\'t create those.', $t['name'], $t['taxonomy'] );
+				return 0;
 			}
 		}
 		$args = wp_slash( array( 'name' => self::html( $t['name'] ), 'slug' => $t['slug'], 'description' => self::html( $this->urls( $t['description'] ) ) ) );
@@ -1178,6 +1263,14 @@ final class LivePull_Importer {
 		foreach ( (array) $wpdb->get_results( $wpdb->prepare( 'SELECT meta_key, meta_value FROM %i WHERE %i = %d ORDER BY meta_id', $table, $col, $id ) ) as $r ) {
 			$local[ $r->meta_key ][] = $r->meta_value;
 		}
+		// Pushes: what a live shop changes by itself (stock, sales, ratings) stays as live has it.
+		if ( $this->opts['live_rules'] ) {
+			foreach ( LivePull_Push::live_owned_meta() as $owned ) {
+				if ( isset( $local[ $owned ] ) ) {
+					$skip[] = $owned;
+				}
+			}
+		}
 		foreach ( array_keys( $local ) as $key ) {
 			if ( ! isset( $remote[ $key ] ) && ! LivePull_Config::is_ignored_meta( $key ) && ! in_array( $key, $skip, true ) ) {
 				$wpdb->delete( $table, array( $col => $id, 'meta_key' => $key ) ); // phpcs:ignore WordPress.DB.SlowDBQuery -- writes one object's own meta rows (indexed by object ID).
@@ -1206,7 +1299,11 @@ final class LivePull_Importer {
 		$wpdb->delete( $table, array( $col => $id, 'meta_key' => $key ) ); // phpcs:ignore WordPress.DB.SlowDBQuery -- writes one object's own meta rows (indexed by object ID).
 		foreach ( $raws as $raw ) {
 			$raw = self::clean_raw( (string) $raw ); // Builder data and custom fields: no code either.
-			$wpdb->insert( $table, array( $col => $id, 'meta_key' => $key, 'meta_value' => $raw ) ); // phpcs:ignore WordPress.DB.SlowDBQuery -- writes one object's own meta rows (indexed by object ID).
+			if ( false === $wpdb->insert( $table, array( $col => $id, 'meta_key' => $key, 'meta_value' => $raw ) ) ) { // phpcs:ignore WordPress.DB.SlowDBQuery -- writes one object's own meta rows (indexed by object ID).
+				// Never report success for data that wasn't saved (an emoji in a table that
+				// can't hold it, a full disk): the error stops a push and puts it back.
+				$this->report['errors'][] = sprintf( 'Couldn\'t save "%1$s" for %2$s #%3$d%4$s.', $key, $kind, $id, $wpdb->last_error ? ' (' . $wpdb->last_error . ')' : '' );
+			}
 		}
 		'post' === $kind ? wp_cache_delete( $id, 'post_meta' ) : wp_cache_delete( $id, 'term_meta' );
 	}

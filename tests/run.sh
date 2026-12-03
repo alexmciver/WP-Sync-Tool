@@ -75,7 +75,7 @@ PHP
 stop_servers() { pkill -f "php -S localhost:$LIVE_PORT" 2>/dev/null; pkill -f "php -S localhost:$LOCAL_PORT" 2>/dev/null; true; }
 
 scenarios=()
-if [ $# -gt 0 ]; then for s in "$@"; do scenarios+=("$ROOT/tests/scenarios/$s.php"); done
+if [ $# -gt 0 ]; then for s in "$@"; do [ "$s" = "push" ] || scenarios+=("$ROOT/tests/scenarios/$s.php"); done
 else for s in "$ROOT"/tests/scenarios/*.php; do scenarios+=("$s"); done; fi
 
 mkdir -p "$WORK"; rm -rf "$STATE"; mkdir -p "$STATE"
@@ -132,6 +132,128 @@ say "3. Copy everything from live (full copy) and render check"
 run_phase "$LIVE" before_copy | grep -v PASS || true
 wp --path="$LOCAL" livepull clone --yes 2>&1 | tail -2
 run_phase "$LOCAL" verify_full | tee "$WORK/out-full.txt"; count "$WORK/out-full.txt"
+
+if [ $# -eq 0 ] || [[ " $* " == *" push "* ]]; then
+say "4. Push from local to live"
+# Failure injection for the rollback tests (only when the test option is set).
+cat > "$LIVE/wp-content/mu-plugins/test-push-fail.php" <<'PHP'
+<?php add_action( 'livepull_push_before_chunk', function ( $start ) {
+	if ( get_option( 'livepull_test_fail_chunk' ) && $start > 0 ) {
+		throw new RuntimeException( 'test failure after the first chunk' );
+	}
+	// The client edits a pushed post while a later part of the push is running.
+	$late = (int) get_option( 'livepull_test_edit_during_late' );
+	if ( $late && $start > 0 && 'Client edit mid-push' !== get_the_title( $late ) ) {
+		wp_update_post( array( 'ID' => $late, 'post_title' => 'Client edit mid-push' ) );
+	}
+	// The client edits a pushed post while the push is running.
+	$edit = (int) get_option( 'livepull_test_edit_during' );
+	if ( $edit && 'Client edit mid-push' !== get_the_title( $edit ) ) {
+		wp_update_post( array( 'ID' => $edit, 'post_title' => 'Client edit mid-push' ) );
+	}
+} );
+PHP
+PUSH_CODE=$(wp --path="$LIVE" --user=1 livepull push-allow --expires=1d 2>&1 | grep -o 'livepullpush1:[A-Za-z0-9+/=]*')
+PT="$ROOT/tests/push.php"
+S() { wp --path="$LOCAL" --user=1 eval-file "$PT" "$@" 2>&1 | sed 's#^#  [push] #'; }
+P() { wp --path="$LIVE" --user=1 eval-file "$PT" "$@" 2>&1 | sed 's#^#  [push] #'; }
+PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/null 2>&1; }
+{
+	S connect "$PUSH_CODE"
+	say "   A. Pushing new and changed content"
+	S a_make; S a_push_some; P a_verify_some
+	P fp_save before_a
+	S a_push_all; P a_verify; P a_match; S a_after
+	say "   B. Undo puts live back exactly"
+	P undo_latest; P fp_check before_a; S b_staging_again
+	S a_push_all; P a_verify; P a_match
+	say "   C. Conflicts with the client's edits"
+	S c_staging_edit; P c_client_edit; S c_push; P c_verify_kept
+	S c_race; P c_race_client; S c_race_push
+	P fp_save before_c; S c_force; P c_verify_forced
+	P undo_latest; P fp_check before_c; P c_verify_unforced
+	S c_force; P undo_refuses_changed
+	say "   D. Failures part-way are put back"
+	S d_make; P d_arm; P fp_save before_d
+	S d_push_fails; P fp_check before_d; P d_verify_failed; P d_disarm
+	S d_abandon; P d_stale; P fp_check before_d
+	S d_push_ok
+	say "   E. Deletions"
+	S e_make; P e_client_comment; S e_delete
+	P fp_save before_e; S e_push_deletions; P e_verify
+	P undo_latest; P fp_check before_e
+	say "   F. Security"
+	S f_security; P f_live_states
+	P f_expire; S f_expect livepull_push_expired
+	P f_demote; S f_expect livepull_push_user
+	P f_off; S f_expect livepull_push_off
+	P f_restore
+	P f_busy; S f_expect_busy; P f_unbusy
+	say "   G. Page builders and scripts"
+	S g_make; P g_verify
+	say "   J. Look-alikes on live are never taken over"
+	P j_live; S j_staging; P j_verify
+	P fp_save before_j; S j_clash; P fp_check before_j; P j_clash_verify
+	say "   K. Kinds of content staging doesn't sync aren't offered"
+	S k_staging; P k_verify
+	say "   L. Polylang translations (when Polylang is on)"
+	P fp_save before_l; S l_staging; P l_verify; P l_undo; P fp_check before_l
+	say "   M. Checks from the independent review"
+	P m_live; S m_types; P m_types_verify
+	P m_mid_arm; PULL; S m_mid_staging; P m_mid_verify
+	PULL; S m_comment_push; P m_comment_add; P undo_latest; P m_comment_verify
+	PULL; S m_cat_make; P m_cat_client; PULL; S m_cat_delete; P m_cat_edit
+	P m_undo_refused "Client post edited after the push"; P undo_latest force; P m_cat_verify
+	PULL; S m_media_push; P m_media_use; P m_undo_refused "Review image"; P undo_latest force
+	say "   N. Checks from the second review"
+	P n1_live; PULL; S n1_push; P n1_delete; P undo_latest; P n1_verify
+	P n2_live; PULL; S n2_push; P n2_verify
+	S n3_push; P n3_mention; P undo_latest
+	S n3_push; P n3_icon; P m_undo_refused "Icon image"; P n3_clear; P undo_latest
+	S n6_stray
+	P n7_live; S n7_staging; P n7_verify
+	PULL; S n8_page; P n8_arm; PULL; S n8_push; P n8_verify
+	P n9_live; PULL; S n9_push; P n9_remove; P undo_latest; P n9_verify
+	say "   O. Checks from the third review"
+	P o1_live; PULL; P o1_sell 10; S o1_push; P o1_verify; P o1_sell 5; P m_undo_refused "O1 product"; P undo_latest force; P o1_verify undone
+	S o2_push; P o2_order; P o2_undo
+	S o3_trash
+	S o4_push; P o4_delete; S o4_again; P o4_verify; PULL
+	S o5_one; S o5_two; P o5_undo_first
+	P o6_narrow; S o6_push; P o6_widen
+	P o7_live; PULL; S o7_staging
+	S o11_push; P undo_latest; P o11_verify
+	say "   Q. Two staging sites"
+	PULL; S q_make; P q_other; S q_check; PULL; S q_pulled
+	say "   R. Conflicts from the last pull"
+	PULL; S r_make; S r_staging; P r_client; wp --path="$LOCAL" --user=1 livepull pull --skip-backup >/dev/null 2>&1; S r_check; P r_verify
+	say "   H. Randomised rounds"
+	for r in $(seq 1 ${LIVEPULL_PUSH_ROUNDS:-12}); do
+		S h_staging "$r"; P h_live "$r"
+		if [ $((r % 3)) -eq 0 ]; then P fp_save "h$r"; fi
+		P h_before "$r"; S h_push "$r"; P h_verify "$r"
+		if [ $((r % 3)) -eq 0 ]; then P undo_latest; P fp_check "h$r"; fi
+	done
+	say "   S. WooCommerce stock and visibility"
+	S s1_push; P s1_verify
+	P s2_live; PULL; S s2_push; P s2_restock; P undo_latest force; P s2_verify
+	P s3_live; PULL; S s3_push; P s3_verify
+	S s4_held
+	P s5_live; PULL; S s5_push; P s5_verify
+	S s6_delete; P s6_verify
+	P s7_live; PULL; S s7_push; P undo_latest; P s7_verify
+	say "   I. The terminal commands"
+	wp --path="$LOCAL" --user=1 post create --post_title="Pushed from the terminal" --post_status=publish >/dev/null
+	out=$(wp --path="$LOCAL" --user=1 livepull push --all --yes 2>&1)
+	echo "$out" | grep -q "^Success: Pushed" && echo "  [push] PASS: wp livepull push --all works" || echo "  [push] FAIL: wp livepull push --all: $out"
+	id=$(wp --path="$LIVE" --user=1 livepull pushes --format=csv 2>/dev/null | sed -n 2p | cut -d, -f1)
+	[ -n "$(wp --path="$LIVE" post list --title='Pushed from the terminal' --format=ids)" ] && echo "  [push] PASS: the terminal push reached live" || echo "  [push] FAIL: the terminal push didn't reach live"
+	out=$(wp --path="$LIVE" --user=1 livepull push-undo "$id" 2>&1)
+	echo "$out" | grep -q "^Success" && echo "  [push] PASS: wp livepull push-undo works" || echo "  [push] FAIL: wp livepull push-undo: $out"
+	[ -z "$(wp --path="$LIVE" post list --title='Pushed from the terminal' --format=ids)" ] && echo "  [push] PASS: the terminal undo removed it" || echo "  [push] FAIL: the terminal undo left it"
+} | tee "$WORK/out-push.txt"
+count "$WORK/out-push.txt"
+fi
 
 say "Result: $pass passed, $fail failed"
 [ "${LIVEPULL_TEST_KEEP:-}" = "1" ] || stop_servers

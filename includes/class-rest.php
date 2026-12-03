@@ -46,7 +46,13 @@ final class LivePull_Rest {
 		}
 		$secret = LivePull_Config::secret();
 		$given  = isset( $_SERVER['HTTP_X_LIVEPULL_KEY'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_LIVEPULL_KEY'] ) ) : '';
-		return ( strlen( $secret ) >= 32 && '' !== $given && hash_equals( $secret, $given ) ) ? true : $result;
+		if ( strlen( $secret ) >= 32 && '' !== $given && hash_equals( $secret, $given ) ) {
+			return true;
+		}
+		// The push key (checked again, in full, by LivePull_Push::authorise()).
+		$push = isset( $_SERVER['HTTP_X_LIVEPULL_PUSH_KEY'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_LIVEPULL_PUSH_KEY'] ) ) : '';
+		$s    = LivePull_Push::settings();
+		return ( '' !== $push && ! empty( $s['hash'] ) && hash_equals( (string) $s['hash'], hash( 'sha256', $push ) ) ) ? true : $result;
 	}
 
 	public static function no_cache( $response, $server, $request ) {
@@ -154,13 +160,16 @@ final class LivePull_Rest {
 		$limit = self::limit( $r );
 		// Comments (with commenters' names and emails) only go to sites that pull them.
 		$skip  = empty( $r['comments'] ) ? 'comment' : '';
+		// The client's edits, plus what other staging sites pushed (never this site's own pushes).
+		$own   = LivePull_Config::push_tag( (string) $r->get_header( 'X-LivePull-Site' ) );
 		$rows  = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT id, object_type, sync_id, object_id, action FROM %i
-				 WHERE id > %d AND source = 'local' AND action IN ('upsert','delete') AND object_type <> %s
+				 WHERE id > %d AND ( source = 'local' OR ( source LIKE 'p:%%' AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s
 				 ORDER BY id ASC LIMIT %d",
 				LivePull_Config::table(),
 				$after,
+				$own,
 				$skip,
 				$limit + 1
 			)

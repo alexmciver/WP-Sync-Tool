@@ -3,7 +3,7 @@
  * Plugin Name:       LivePull
  * Plugin URI:        https://github.com/alexmciver/WP-Sync-Tool
  * Description:       Pull the content your client adds or edits on the live site into your local copy, without overwriting your own work. Install on both sites, then go to Tools → LivePull (or run `wp livepull` in the terminal).
- * Version:           1.3.7
+ * Version:           1.4.0
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * Author:            Alex McIver
@@ -38,7 +38,7 @@ if ( LivePull_Migrate::old_plugin_active() ) {
 }
 LivePull_Migrate::maybe_run();
 
-foreach ( array( 'config', 'schema', 'ids', 'logger', 'refs', 'exporter', 'rest', 'client', 'importer', 'backup', 'history', 'puller', 'full', 'health', 'schedule' ) as $livepull_file ) {
+foreach ( array( 'config', 'schema', 'ids', 'logger', 'refs', 'exporter', 'rest', 'client', 'importer', 'backup', 'history', 'puller', 'full', 'health', 'schedule', 'push', 'pusher' ) as $livepull_file ) {
 	require_once $livepull_dir . 'class-' . $livepull_file . '.php';
 }
 // Self-updates from GitHub: only in the GitHub download (the WordPress.org version is updated by WordPress.org).
@@ -49,6 +49,7 @@ if ( file_exists( $livepull_dir . 'class-updater.php' ) ) {
 
 LivePull_Logger::init();
 LivePull_Rest::init();
+LivePull_Push::init();
 add_action( 'init', array( 'LivePull_Config', 'maybe_install' ), 1 );
 add_action( 'init', array( 'LivePull_Config', 'schedule' ), 20 );
 add_action( 'livepull_daily', array( 'LivePull_Config', 'daily' ) );
@@ -61,7 +62,9 @@ add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), function ( $li
 
 if ( is_admin() ) {
 	require_once $livepull_dir . 'class-admin.php';
+	require_once $livepull_dir . 'class-changelog.php';
 	LivePull_Admin::init();
+	LivePull_Changelog::init();
 }
 
 if ( defined( 'WP_CLI' ) && WP_CLI ) {

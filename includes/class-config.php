@@ -19,7 +19,7 @@ defined( 'ABSPATH' ) || exit;
  */
 final class LivePull_Config {
 
-	const VERSION  = '1.3.7';
+	const VERSION  = '1.4.0';
 	const META_KEY = '_livepull_id';
 
 	/** Constants in wp-config.php win; otherwise the values saved on Tools → LivePull. */
@@ -467,12 +467,14 @@ final class LivePull_Config {
 		return $fs;
 	}
 
-	public static function post_type_ok( $type ) {
-		return $type && ! in_array( $type, self::excluded_post_types(), true );
+	/** @param bool $local true: what this site pulls; false: what it records as a live site. */
+	public static function post_type_ok( $type, $local = true ) {
+		return $type && ! in_array( $type, self::excluded_post_types( $local ), true );
 	}
 
-	public static function taxonomy_ok( $tax ) {
-		return $tax && ! in_array( $tax, self::excluded_taxonomies(), true );
+	/** @param bool $local As post_type_ok(). */
+	public static function taxonomy_ok( $tax, $local = true ) {
+		return $tax && ! in_array( $tax, self::excluded_taxonomies( $local ), true );
 	}
 
 	/** Live sites: tidy the change log daily (local sites keep theirs for conflict checks). */
@@ -502,6 +504,15 @@ final class LivePull_Config {
 	}
 
 	/** Random per-site key. Two sites sharing a key = one is a database copy of the other. */
+	/**
+	 * How live's change log marks changes a push (or its undo) made: "p:" and the start of the
+	 * pushing site's key. Other sites treat them like the client's own edits; that site doesn't.
+	 */
+	public static function push_tag( $site_key = null ) {
+		$key = null === $site_key ? self::site_key() : (string) $site_key;
+		return 'p:' . substr( preg_replace( '/[^a-f0-9]/', '', strtolower( $key ) ), 0, 8 );
+	}
+
 	public static function site_key() {
 		$key = get_option( 'livepull_site_key' );
 		if ( ! $key ) {
