@@ -4,6 +4,9 @@
 	var __ = ( window.wp && window.wp.i18n ) ? window.wp.i18n.__ : function ( text ) { return text; };
 	var cfg = window.LIVEPULL || {};
 	window.LIVEPULL_LOADED = true;
+	if ( document.querySelector( '.livepull-changes' ) ) {
+		return; // The "What's new" screen has nothing to wire up.
+	}
 	var $ = function ( sel, root ) { return ( root || document ).querySelector( sel ); };
 	var $$ = function ( sel, root ) { return Array.prototype.slice.call( ( root || document ).querySelectorAll( sel ) ); };
 

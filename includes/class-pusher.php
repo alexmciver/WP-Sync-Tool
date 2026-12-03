@@ -154,6 +154,10 @@ final class LivePull_Pusher {
 					$menu = $sid;
 				}
 			}
+			if ( $gone && ! empty( $live['children'] ) ) {
+				/* translators: %d: number of pages */
+				$label .= ' ' . sprintf( _n( '(on live, %d page sits under it: its address will change)', '(on live, %d pages sit under it: their addresses will change)', (int) $live['children'], 'livepull' ), (int) $live['children'] );
+			}
 			$rows[] = array(
 				'key'      => $key,
 				'label'    => '' !== $label ? $label : __( '(an item deleted here)', 'livepull' ),
@@ -217,6 +221,7 @@ final class LivePull_Pusher {
 			'types'        => $types,
 			'keys'         => array_keys( self::pushable() ),
 			'cursor'       => (int) get_option( 'livepull_cursor', 0 ),
+			'pulled'       => (bool) get_option( 'livepull_last_pull' ), // Has pulled, even if live's change list was empty then.
 			'site_key'     => LivePull_Config::site_key(),
 			'undone_since' => (int) get_option( 'livepull_push_undone_since', 0 ),
 		) );
@@ -328,6 +333,11 @@ final class LivePull_Pusher {
 		$all  = array_values( array_merge( $items, $deps ) );
 		$file = LivePull_Config::work_dir( 'lists' ) . '/push-' . wp_generate_password( 16, false ) . '.json';
 		$json = wp_json_encode( $all );
+		if ( false !== $json && strlen( $json ) > LivePull_Push::MAX_ITEMS_SIZE ) {
+			LivePull_Puller::lock_release( $lock );
+			/* translators: 1: size in MB, 2: limit in MB */
+			return new WP_Error( 'livepull_push_big', sprintf( __( 'That\'s too much for one push (%1$s MB of content; the limit is %2$s MB, so live never runs short of memory). Untick some items and push in two or more parts. Media files don\'t count towards this.', 'livepull' ), number_format_i18n( strlen( $json ) / 1048576, 1 ), number_format_i18n( LivePull_Push::MAX_ITEMS_SIZE / 1048576 ) ) );
+		}
 		if ( false === $json || strlen( $json ) !== (int) file_put_contents( $file, $json ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 			LivePull_Puller::lock_release( $lock );
 			return new WP_Error( 'livepull_push_disk', 'Couldn\'t prepare the push (is this site\'s disk full?).' );
@@ -338,6 +348,7 @@ final class LivePull_Pusher {
 			'force'    => $force,
 			'deps'     => array_keys( $deps ),
 			'cursor'   => (int) get_option( 'livepull_cursor', 0 ),
+			'pulled'   => (bool) get_option( 'livepull_last_pull' ), // Has pulled, even if live's change list was empty then.
 			'site_key' => LivePull_Config::site_key(),
 			'staging'  => array( 'home' => home_url(), 'siteurl' => site_url(), 'upload_baseurl' => $uploads['baseurl'] ),
 			'files'    => array_values( $files ),
@@ -345,6 +356,17 @@ final class LivePull_Pusher {
 		if ( is_wp_error( $begin ) ) {
 			wp_delete_file( $file );
 			LivePull_Puller::lock_release( $lock );
+			if ( 'livepull_push_deleted_dep' === $begin->get_error_code() ) {
+				$data   = $begin->get_error_data();
+				$labels = array();
+				$maps   = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
+				foreach ( isset( $data['data']['deps'] ) ? (array) $data['data']['deps'] : array() as $k ) {
+					list( $t, $sid ) = explode( ':', (string) $k, 2 ) + array( '', '' );
+					$labels[] = LivePull_Importer::display_label( $k, isset( $maps[ $t ][ $sid ] ) ? $maps[ $t ][ $sid ] : 0, $k );
+				}
+				/* translators: %s: list of items */
+				return new WP_Error( 'livepull_push_deleted_dep', sprintf( __( 'Some of what you\'re pushing uses things the client has deleted on live: %s. Pushing would bring them back, so nothing was sent. Pull first to see the deletions, then change what you push, or put them back on live yourself.', 'livepull' ), implode( ', ', $labels ) ) );
+			}
 			return $begin;
 		}
 		$queue = array();
@@ -367,6 +389,7 @@ final class LivePull_Pusher {
 			'log_mark' => $log_mark,
 			'source'   => $source,
 			'done'     => false,
+			'touched'  => time(),
 			'progress' => array( 'files' => count( $queue ), 'files_done' => 0, 'items' => count( $all ), 'applied' => 0 ),
 		);
 		update_option( self::STATE, $state, false );
@@ -376,7 +399,8 @@ final class LivePull_Pusher {
 	/** The object is really there (an ID can outlive its object in a stray meta row). */
 	private static function exists( $type, $id ) {
 		if ( 'post' === $type ) {
-			return (bool) get_post( $id );
+			// In this site's Bin counts as deleted: offered as a deletion (unticked), never as an edit.
+			return get_post( $id ) && 'trash' !== get_post_status( $id );
 		}
 		$t = get_term( $id );
 		return $t && ! is_wp_error( $t );
@@ -427,7 +451,8 @@ final class LivePull_Pusher {
 				return new WP_Error( $r->get_error_code(), $outcome, $r->get_error_data() );
 			}
 			$busy = 0;
-			$state = $r;
+			$state            = $r;
+			$state['touched'] = time();
 			update_option( self::STATE, $state, false );
 			LivePull_Puller::lock_renew( $state['lock'] );
 		} while ( ! $state['done'] && ( 0 == $budget || microtime( true ) - $t0 < $budget ) ); // phpcs:ignore Universal.Operators.StrictComparisons -- 0 or 0.0.
@@ -506,6 +531,11 @@ final class LivePull_Pusher {
 			return $res;
 		}
 		$state['report'] = (array) $res['report'];
+		// Live's place after its own record of this push, given only when the client changed
+		// nothing there since this site's last pull: nothing new to pull from that push.
+		if ( ! empty( $res['cursor'] ) && (int) $res['cursor'] > (int) get_option( 'livepull_cursor', 0 ) ) {
+			update_option( 'livepull_cursor', (int) $res['cursor'], false );
+		}
 		self::finished( $state );
 		$state['done'] = true;
 		return $state;

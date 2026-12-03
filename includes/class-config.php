@@ -504,6 +504,15 @@ final class LivePull_Config {
 	}
 
 	/** Random per-site key. Two sites sharing a key = one is a database copy of the other. */
+	/**
+	 * How live's change log marks changes a push (or its undo) made: "p:" and the start of the
+	 * pushing site's key. Other sites treat them like the client's own edits; that site doesn't.
+	 */
+	public static function push_tag( $site_key = null ) {
+		$key = null === $site_key ? self::site_key() : (string) $site_key;
+		return 'p:' . substr( preg_replace( '/[^a-f0-9]/', '', strtolower( $key ) ), 0, 8 );
+	}
+
 	public static function site_key() {
 		$key = get_option( 'livepull_site_key' );
 		if ( ! $key ) {

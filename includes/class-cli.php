@@ -661,6 +661,10 @@ class LivePull_CLI {
 			WP_CLI::log( 'No pushes yet.' );
 			return;
 		}
+		if ( isset( $assoc['format'] ) && 'ids' === $assoc['format'] ) {
+			WP_CLI::log( implode( ' ', wp_list_pluck( $rows, 'id' ) ) );
+			return;
+		}
 		\WP_CLI\Utils\format_items( isset( $assoc['format'] ) ? $assoc['format'] : 'table', $rows, array( 'id', 'when', 'from', 'status', 'summary' ) );
 	}
 

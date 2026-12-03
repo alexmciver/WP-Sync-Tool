@@ -27,6 +27,7 @@ final class LivePull_Client {
 		$h = '' !== $this->push_key ? array( 'X-LivePull-Push-Key' => $this->push_key ) : array( 'X-LivePull-Key' => $this->secret );
 		$h += array(
 			'Accept'        => 'application/json',
+			'X-LivePull-Site' => substr( LivePull_Config::site_key(), 0, 8 ), // So live leaves out changes this site pushed itself.
 			'Cache-Control' => 'no-cache, no-store',
 			'Pragma'        => 'no-cache',
 		);

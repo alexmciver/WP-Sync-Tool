@@ -136,6 +136,9 @@ function p_describe( $type, $id ) {
 	$norm = function ( $s, $field = 'post_content' ) use ( $host ) {
 		$s = LivePull_Refs::walk_content( (string) $s, function ( $kind, $id ) {
 			$sid = 'post' === $kind ? LivePull_Ids::for_post( (int) $id, false ) : LivePull_Ids::for_term( (int) $id, false );
+			if ( ! $sid && (int) $id > 0 && ! ( 'post' === $kind ? get_post( (int) $id ) : get_term( (int) $id ) ) ) {
+				return 0; // A reference to nothing: a push clears it, so 0 on both sites.
+			}
 			return $sid ? crc32( $sid ) : $id; // A number both sites agree on (IDs are cast to int).
 		}, $field );
 		return str_replace( array( 'http://' . $host, 'https://' . $host, str_replace( '/', '\/', 'http://' . $host ) ), 'SITE', (string) $s );
@@ -1132,6 +1135,213 @@ switch ( $phase ) {
 		$n = t_load( 'push_n9' );
 		t_ok( ! has_term( (int) $n['c'], 'category', $n['q'] ), 'undo doesn\'t put back a post the client took out of the category' );
 		t_eq( get_term( (int) $n['c'] )->description, '', 'while the category\'s pushed description is undone' );
+		break;
+
+	/* --------------------------------------- O. from the third review round */
+	case 'o1_live': // live: a product the shop sells, stock managed
+		if ( ! class_exists( 'WC_Product_Simple' ) ) {
+			t_save( 'push_o1', array() );
+			break;
+		}
+		$pr = new WC_Product_Simple();
+		$pr->set_name( 'O1 product' );
+		$pr->set_regular_price( '10' );
+		$pr->set_manage_stock( true );
+		$pr->set_stock_quantity( 50 );
+		$pr->save();
+		t_save( 'push_o1', array( 'id' => $pr->get_id(), 'sid' => LivePull_Ids::for_post( $pr->get_id() ) ) );
+		break;
+	case 'o1_sell': // live: orders take stock down (WooCommerce writes this directly, unlogged)
+		$o = t_load( 'push_o1' );
+		if ( $o ) {
+			wc_update_product_stock( $o['id'], (int) $arg, 'decrease' );
+		}
+		break;
+	case 'o1_push': // staging: fix the product's name (staging still thinks there are 50)
+		$o = t_load( 'push_o1' );
+		if ( ! $o ) {
+			break;
+		}
+		$id = p_id( $o['sid'] );
+		wp_update_post( array( 'ID' => $id, 'post_title' => 'O1 product (renamed)' ) );
+		$row = p_plan_row( 'post:' . $o['sid'] );
+		t_ok( $row && $row['conflict'], 'O1: a product that has sold on live counts as changed there' );
+		$r = p_push( array( 'post:' . $o['sid'] ), array( 'post:' . $o['sid'] ) ); // "Replace live's version"
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'O1: product rename pushed with "Replace live\'s version"' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		break;
+	case 'o1_verify': // live
+		$o = t_load( 'push_o1' );
+		if ( ! $o ) {
+			break;
+		}
+		wp_cache_flush();
+		$pr = wc_get_product( $o['id'] );
+		t_eq( array( $pr->get_name(), (int) $pr->get_stock_quantity() ), array( $arg ? 'O1 product' : 'O1 product (renamed)', $arg ? 35 : 40 ), $arg ? 'after undo, the name is back and the stock is what sales left (35), not what it was before' : 'a push changes the product but never the stock live has (40 after orders, not staging\'s 50)' );
+		break;
+
+	case 'o2_push': // staging: a new product, pushed
+		if ( ! class_exists( 'WC_Product_Simple' ) ) {
+			t_save( 'push_o2', array() );
+			break;
+		}
+		$pr = new WC_Product_Simple();
+		$pr->set_name( 'O2 new product' );
+		$pr->set_regular_price( '5' );
+		$pr->save();
+		$r = p_push( array( 'post:' . LivePull_Ids::for_post( $pr->get_id() ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'O2: new product pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		t_save( 'push_o2', array( 'sid' => LivePull_Ids::for_post( $pr->get_id() ) ) );
+		break;
+	case 'o2_order': // live: someone orders it
+		$o = t_load( 'push_o2' );
+		if ( $o ) {
+			$order = wc_create_order();
+			$order->add_product( wc_get_product( p_id( $o['sid'] ) ), 1 );
+			$order->calculate_totals();
+			$order->save();
+		}
+		break;
+	case 'o2_undo': // live: undo must refuse to remove a product that has been ordered
+		if ( t_load( 'push_o2' ) ) {
+			$rec = p_latest_push();
+			$r   = LivePull_Push::undo( $rec['id'] );
+			t_ok( is_wp_error( $r ) && false !== strpos( $r->get_error_message(), 'O2 new product' ), 'undo asks before removing a pushed product that has been ordered' . ( is_wp_error( $r ) ? '' : ' (it went ahead)' ) );
+		}
+		break;
+
+	case 'o3_trash': // staging: bin a page that's on live
+		$p = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'O3 page to bin' ) );
+		$r = p_push( array( 'post:' . LivePull_Ids::for_post( $p ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'O3: page pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		wp_trash_post( $p );
+		$row = p_plan_row( 'post:' . LivePull_Ids::for_post( $p ) );
+		t_eq( $row ? $row['action'] : '', 'delete', 'a page binned on staging is offered as a deletion (unticked), not an edit' );
+		break;
+
+	case 'o4_push': // staging: a page using an image, both pushed
+		$img = t_image( 'O4 image' );
+		$p   = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'O4 page', 'post_content' => '<img src="' . wp_get_attachment_url( $img ) . '" class="wp-image-' . $img . '"/>' ) );
+		$r   = p_push( array( 'post:' . LivePull_Ids::for_post( $p ), 'post:' . LivePull_Ids::for_post( $img ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'O4: page and image pushed' );
+		t_save( 'push_o4', array( 'p' => LivePull_Ids::for_post( $p ), 'img' => LivePull_Ids::for_post( $img ) ) );
+		break;
+	case 'o4_delete': // live: the client deletes the image (say, a copyright problem)
+		wp_delete_attachment( p_id( t_load( 'push_o4' )['img'] ), true );
+		break;
+	case 'o4_again': // staging: edit the page, push again (no pull in between)
+		$o = t_load( 'push_o4' );
+		wp_update_post( array( 'ID' => p_id( $o['p'] ), 'post_title' => 'O4 page edited' ) );
+		$r = p_push( array( 'post:' . $o['p'] ) );
+		t_ok( is_wp_error( $r ) && 'livepull_push_deleted_dep' === $r->get_error_code() && false !== strpos( $r->get_error_message(), 'O4 image' ), 'a push that would bring back media the client deleted is refused, naming it' . ( is_wp_error( $r ) ? '' : ' (it went through)' ) );
+		break;
+	case 'o4_verify': // live
+		t_eq( get_posts( array( 'post_type' => 'attachment', 'title' => 'O4 image', 'post_status' => 'any', 'fields' => 'ids' ) ), array(), 'and the deleted image is still deleted on live' );
+		break;
+
+	case 'o5_one': // staging: a new category, pushed on its own
+		$c = wp_insert_term( 'O5 category', 'category' );
+		p_push( array( 'term:' . LivePull_Ids::for_term( $c['term_id'] ) ) );
+		t_save( 'push_o5', array( 'c' => LivePull_Ids::for_term( $c['term_id'] ) ) );
+		break;
+	case 'o5_two': // staging: later, a post filed under it
+		$o = t_load( 'push_o5' );
+		$p = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'O5 later post', 'post_category' => array( (int) LivePull_Ids::map( 'term' )[ $o['c'] ] ) ) );
+		$r = p_push( array( 'post:' . LivePull_Ids::for_post( $p ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'O5: later push of a post in it' );
+		break;
+	case 'o5_undo_first': // live: undoing the first push would leave the later post without its category
+		$o   = t_load( 'push_o5' );
+		$rec = null;
+		foreach ( LivePull_Push::records() as $x ) {
+			if ( 'done' === $x['status'] && in_array( 'term:' . $o['c'], $x['keys'], true ) ) {
+				$rec = $x;
+				break;
+			}
+		}
+		$r = $rec ? LivePull_Push::undo( $rec['id'] ) : new WP_Error( 'x', 'no such push' );
+		t_ok( is_wp_error( $r ) && false !== strpos( $r->get_error_message(), 'O5 category' ), 'undoing an earlier push asks first when a later push uses what it added' . ( is_wp_error( $r ) ? ' (' . $r->get_error_message() . ')' : ' (it went ahead)' ) );
+		break;
+
+	case 'o6_narrow': // live: an older table that can't hold emoji
+		global $wpdb;
+		$wpdb->query( "ALTER TABLE {$wpdb->postmeta} MODIFY meta_value LONGTEXT CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci" );
+		break;
+	case 'o6_push': // staging: a page whose custom field has an emoji
+		$p = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'O6 page' ) );
+		update_post_meta( $p, 'o6_field', 'Thumbs up 👍' );
+		$r = p_push( array( 'post:' . LivePull_Ids::for_post( $p ) ) );
+		t_ok( is_wp_error( $r ), 'a push whose data live\'s database can\'t store fails instead of reporting success' . ( is_wp_error( $r ) ? ' (' . substr( $r->get_error_message(), 0, 120 ) . ')' : '' ) );
+		break;
+	case 'o6_widen': // live
+		global $wpdb;
+		$wpdb->query( "ALTER TABLE {$wpdb->postmeta} MODIFY meta_value LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci" );
+		t_eq( get_posts( array( 'post_type' => 'page', 'title' => 'O6 page', 'post_status' => 'any', 'fields' => 'ids' ) ), array(), 'and nothing of it is left on live' );
+		break;
+
+	case 'o7_live': // live: a parent page with a child
+		$par = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'O7 parent' ) );
+		wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'O7 child', 'post_parent' => $par ) );
+		t_save( 'push_o7', array( 'sid' => LivePull_Ids::for_post( $par ) ) );
+		break;
+	case 'o7_staging': // staging: bin the parent; the list warns about the child on live
+		$sid = t_load( 'push_o7' )['sid'];
+		wp_trash_post( p_id( $sid ) );
+		$row = p_plan_row( 'post:' . $sid );
+		t_ok( $row && false !== strpos( $row['label'], 'sits under it' ), 'deleting a page with a child page on live warns that its address will change' . ( $row ? ' (' . $row['label'] . ')' : '' ) );
+		break;
+
+	case 'o11_push': // staging: a product with a new attribute
+		if ( ! function_exists( 'wc_create_attribute' ) ) {
+			t_save( 'push_o11', array() );
+			break;
+		}
+		wc_create_attribute( array( 'name' => 'O11 Size', 'slug' => 'o11size' ) );
+		register_taxonomy( 'pa_o11size', array( 'product' ) );
+		$t  = wp_insert_term( 'Large', 'pa_o11size' );
+		$pr = new WC_Product_Simple();
+		$pr->set_name( 'O11 product' );
+		$pr->set_regular_price( '7' );
+		$at = new WC_Product_Attribute();
+		$at->set_id( wc_attribute_taxonomy_id_by_name( 'pa_o11size' ) );
+		$at->set_name( 'pa_o11size' );
+		$at->set_options( array( $t['term_id'] ) );
+		$at->set_visible( true );
+		$pr->set_attributes( array( $at ) );
+		$pr->save();
+		$r = p_push( array( 'post:' . LivePull_Ids::for_post( $pr->get_id() ) ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'O11: product with a new attribute pushed' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		t_save( 'push_o11', array( 'ok' => 1 ) );
+		break;
+	case 'o11_verify': // live, after undo
+		if ( t_load( 'push_o11' ) ) {
+			t_eq( (int) wc_attribute_taxonomy_id_by_name( 'pa_o11size' ), 0, 'undo removes a product attribute the push added' );
+		}
+		break;
+
+	/* ------------------------------- Q. another staging site pushing to the same live */
+	case 'q_make': // staging: a page, pushed
+		$p = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Q page' ) );
+		p_push( array( 'post:' . LivePull_Ids::for_post( $p ) ) );
+		t_save( 'push_q', array( 'sid' => LivePull_Ids::for_post( $p ) ) );
+		$st = LivePull_Puller::client()->get( 'status' );
+		t_eq( (int) get_option( 'livepull_cursor' ), is_wp_error( $st ) ? -1 : (int) $st['last_id'], 'after a push with nothing else changed on live, staging has nothing waiting to pull' );
+		break;
+	case 'q_other': // live: a second staging site pushes a change to that page
+		$q = t_load( 'push_q' );
+		LivePull_Logger::suspend();
+		wp_update_post( array( 'ID' => p_id( $q['sid'] ), 'post_title' => 'Q page from the other staging site' ) );
+		LivePull_Logger::resume();
+		LivePull_Logger::insert( 'post', $q['sid'], p_id( $q['sid'] ), 'upsert', LivePull_Config::push_tag( str_repeat( 'd', 32 ) ) );
+		break;
+	case 'q_check': // staging: edit it here too; the other site's push counts as a change on live
+		$q = t_load( 'push_q' );
+		wp_update_post( array( 'ID' => p_id( $q['sid'] ), 'post_content' => 'Q edit here' ) );
+		$row = p_plan_row( 'post:' . $q['sid'] );
+		t_ok( $row && $row['conflict'], 'a change pushed by another staging site counts as a change on live (no silent overwrite)' );
+		break;
+	case 'q_pulled': // staging, after a pull
+		$q = t_load( 'push_q' );
+		t_eq( get_the_title( p_id( $q['sid'] ) ), 'Q page from the other staging site', 'and a pull brings it here' );
 		break;
 
 	/* -------------------------------------------- H. randomised rounds */

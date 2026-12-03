@@ -158,6 +158,14 @@ final class LivePull_Admin {
 			}
 			wp_safe_redirect( self::url( array_filter( array( 'tab' => 'push', 'msg' => $msg ) ) ) );
 			exit;
+		} elseif ( 'push_stop' === $do ) {
+			$state = LivePull_Pusher::current();
+			if ( $state ) {
+				$outcome = LivePull_Pusher::abort( $state, __( 'Stopped on this site after the push was left unfinished.', 'livepull' ) );
+				set_transient( 'livepull_push_msg_' . get_current_user_id(), array( 'error' => $outcome ), 300 );
+			}
+			wp_safe_redirect( self::url( array( 'tab' => 'push' ) ) );
+			exit;
 		} elseif ( 'push_forget' === $do ) {
 			LivePull_Pusher::disconnect();
 			wp_safe_redirect( self::url( array( 'tab' => 'push' ) ) );
@@ -484,6 +492,17 @@ final class LivePull_Admin {
 				</form>
 			</div>
 		<?php else : ?>
+			<?php $left = LivePull_Pusher::current(); ?>
+			<?php if ( $left && time() - (int) ( isset( $left['touched'] ) ? $left['touched'] : 0 ) > 120 ) : ?>
+				<div class="notice notice-warning inline"><p>
+					<?php esc_html_e( 'A push from this site was left unfinished (the page was probably closed part-way). Live puts it back by itself within about 15 minutes, or you can stop it now.', 'livepull' ); ?>
+				</p>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>"><p>
+					<?php wp_nonce_field( 'livepull_save' ); ?>
+					<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="push_stop">
+					<button class="button"><?php esc_html_e( 'Stop and put live back', 'livepull' ); ?></button>
+				</p></form></div>
+			<?php endif; ?>
 			<div class="livepull-card">
 				<h2><?php esc_html_e( 'Push your changes up to live', 'livepull' ); ?></h2>
 				<p><?php esc_html_e( 'See what you\'ve changed here since your last pull, tick what should go up, then push. Anything the client also changed on live is left unticked so their work is never overwritten by accident.', 'livepull' ); ?></p>
@@ -528,6 +547,15 @@ final class LivePull_Admin {
 				$other[] = $r;
 			}
 		}
+		// A menu deleted here: the menu and its links are one deletion, unticked like the rest.
+		$gone_menu = array();
+		foreach ( $other as $i => $r ) {
+			if ( 'delete' === $r['action'] && 0 === strpos( $r['key'], 'term:' ) && isset( $menus[ substr( $r['key'], 5 ) ] ) ) {
+				$menus[ substr( $r['key'], 5 ) ][] = $r;
+				$gone_menu[ substr( $r['key'], 5 ) ] = $r['label'];
+				unset( $other[ $i ] );
+			}
+		}
 		$groups = array(
 			'new'    => __( 'New here', 'livepull' ),
 			'edit'   => __( 'Changed here', 'livepull' ),
@@ -556,6 +584,11 @@ final class LivePull_Admin {
 					if ( 0 === strpos( $r['key'], 'post:' ) ) {
 						$links[] = preg_replace( '/ in the ".*" menu$/', '', $r['label'] ) . ( 'delete' === $r['action'] ? ' ' . __( '(removed)', 'livepull' ) : '' );
 					}
+				}
+				if ( isset( $gone_menu[ $sid ] ) ) {
+					/* translators: %s: menu name */
+					self::push_row( $keys, sprintf( __( '%s (deleted here, with all its links)', 'livepull' ), $gone_menu[ $sid ] ), 'delete', $conflict, '', array() );
+					continue;
 				}
 				/* translators: %s: menu name */
 				$label = sprintf( __( 'Menu "%s"', 'livepull' ), isset( $plan['menus'][ $sid ] ) ? $plan['menus'][ $sid ] : '' );

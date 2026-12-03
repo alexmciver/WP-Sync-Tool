@@ -214,6 +214,17 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	P n7_live; S n7_staging; P n7_verify
 	PULL; S n8_page; P n8_arm; PULL; S n8_push; P n8_verify
 	P n9_live; PULL; S n9_push; P n9_remove; P undo_latest; P n9_verify
+	say "   O. Checks from the third review"
+	P o1_live; PULL; P o1_sell 10; S o1_push; P o1_verify; P o1_sell 5; P m_undo_refused "O1 product"; P undo_latest force; P o1_verify undone
+	S o2_push; P o2_order; P o2_undo
+	S o3_trash
+	S o4_push; P o4_delete; S o4_again; P o4_verify; PULL
+	S o5_one; S o5_two; P o5_undo_first
+	P o6_narrow; S o6_push; P o6_widen
+	P o7_live; PULL; S o7_staging
+	S o11_push; P undo_latest; P o11_verify
+	say "   Q. Two staging sites"
+	PULL; S q_make; P q_other; S q_check; PULL; S q_pulled
 	say "   H. Randomised rounds"
 	for r in $(seq 1 ${LIVEPULL_PUSH_ROUNDS:-12}); do
 		S h_staging "$r"; P h_live "$r"

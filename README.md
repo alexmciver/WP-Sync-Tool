@@ -125,8 +125,12 @@ When the work on staging is ready, push it to live instead of redoing it by hand
 - **The client's edits on live are never overwritten.** If something you changed was also changed on live since your last pull, it's flagged as a conflict and left out. Pull it and decide first, or tick *Replace live's version* for that item if you really mean to replace live's version.
 - **What it needs comes too.** Images, categories, parent pages and menu targets the pushed items use are sent along if live doesn't have them, and every link and ID is pointed at live's copies.
 - **New stays new.** A new item from staging is always created as new on live, even if live has one with the same title or address. Nothing on live is ever taken over. New media whose file name is already used on live is flagged so you can rename it.
-- **Deletions are opt-in.** Things you deleted on staging are listed but unticked. Pages and posts go to live's Bin; media is never deleted by a push.
+- **Deletions are opt-in.** Things you deleted on staging (or moved to its Bin) are listed but unticked. Pages and posts go to live's Bin; media is never deleted by a push. If a page you're deleting has child pages on live, the list says so, because their addresses will change.
+- **The client's deletions stick.** If something you're pushing uses an image or page the client has deleted on live, the push stops and names it, instead of quietly bringing it back.
+- **Shops keep their numbers.** On products live already has, a push never touches stock, stock status, sales or review counts, and undo never winds them back. A product that has sold on live since your last pull is flagged as changed there; *Replace live's version* updates it while keeping live's stock. Undo asks first before removing a pushed product that has been ordered.
 - **Settings and comments stay separate** on each site and aren't pushed.
+- **Two staging sites?** Each one's pushes count as live changes for the other: they're pulled across, and flagged as conflicts before anything could overwrite them.
+- **Size.** One push carries up to 24 MB of content (media files don't count), so live never runs short of memory. Push bigger jobs in parts.
 
 **Live is always put back if anything goes wrong.** Before changing anything, live saves an exact backup of every item the push will touch. It then applies the push in small steps; if any step fails, or the connection drops part-way, live is put back as it was. If the client edits one of the pushed items while the push is running, the push stops and their edit is kept. An unfinished push is put back automatically after 15 minutes. Changes made by the push run as the administrator who allowed pushes.
 

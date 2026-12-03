@@ -947,7 +947,9 @@ final class LivePull_Importer {
 			} else {
 				$desc = self::html( LivePull_Refs::walk_content( $this->urls( $t['description'] ), $cb, 'term_description' ) );
 			}
-			$wpdb->update( $wpdb->term_taxonomy, array( 'parent' => $parent, 'description' => $desc ), array( 'term_id' => $id, 'taxonomy' => $t['taxonomy'] ) );
+			if ( false === $wpdb->update( $wpdb->term_taxonomy, array( 'parent' => $parent, 'description' => $desc ), array( 'term_id' => $id, 'taxonomy' => $t['taxonomy'] ) ) ) {
+				$this->report['errors'][] = $this->label( $item ) . ': couldn\'t save its description' . ( $wpdb->last_error ? ' (' . $wpdb->last_error . ')' : '' ) . '.';
+			}
 			clean_term_cache( $id, $t['taxonomy'] );
 			return;
 		}
@@ -970,7 +972,7 @@ final class LivePull_Importer {
 
 		// Parent, content and excerpt, written once their IDs are mapped. The final HTML goes
 		// through wp_kses_post() (see self::html()).
-		$wpdb->update(
+		$saved = $wpdb->update(
 			$wpdb->posts,
 			array(
 				'post_parent'  => $p['post_parent'] ? (int) $cb( 'post', $p['post_parent'] ) : 0,
@@ -979,6 +981,9 @@ final class LivePull_Importer {
 			),
 			array( 'ID' => $id )
 		);
+		if ( false === $saved ) {
+			$this->report['errors'][] = $this->label( $item ) . ': couldn\'t save its content' . ( $wpdb->last_error ? ' (' . $wpdb->last_error . ')' : '' ) . '.';
+		}
 		clean_post_cache( $id );
 
 		// Terms.
@@ -1241,6 +1246,14 @@ final class LivePull_Importer {
 		foreach ( (array) $wpdb->get_results( $wpdb->prepare( 'SELECT meta_key, meta_value FROM %i WHERE %i = %d ORDER BY meta_id', $table, $col, $id ) ) as $r ) {
 			$local[ $r->meta_key ][] = $r->meta_value;
 		}
+		// Pushes: what a live shop changes by itself (stock, sales, ratings) stays as live has it.
+		if ( $this->opts['live_rules'] ) {
+			foreach ( LivePull_Push::live_owned_meta() as $owned ) {
+				if ( isset( $local[ $owned ] ) ) {
+					$skip[] = $owned;
+				}
+			}
+		}
 		foreach ( array_keys( $local ) as $key ) {
 			if ( ! isset( $remote[ $key ] ) && ! LivePull_Config::is_ignored_meta( $key ) && ! in_array( $key, $skip, true ) ) {
 				$wpdb->delete( $table, array( $col => $id, 'meta_key' => $key ) ); // phpcs:ignore WordPress.DB.SlowDBQuery -- writes one object's own meta rows (indexed by object ID).
@@ -1269,7 +1282,11 @@ final class LivePull_Importer {
 		$wpdb->delete( $table, array( $col => $id, 'meta_key' => $key ) ); // phpcs:ignore WordPress.DB.SlowDBQuery -- writes one object's own meta rows (indexed by object ID).
 		foreach ( $raws as $raw ) {
 			$raw = self::clean_raw( (string) $raw ); // Builder data and custom fields: no code either.
-			$wpdb->insert( $table, array( $col => $id, 'meta_key' => $key, 'meta_value' => $raw ) ); // phpcs:ignore WordPress.DB.SlowDBQuery -- writes one object's own meta rows (indexed by object ID).
+			if ( false === $wpdb->insert( $table, array( $col => $id, 'meta_key' => $key, 'meta_value' => $raw ) ) ) { // phpcs:ignore WordPress.DB.SlowDBQuery -- writes one object's own meta rows (indexed by object ID).
+				// Never report success for data that wasn't saved (an emoji in a table that
+				// can't hold it, a full disk): the error stops a push and puts it back.
+				$this->report['errors'][] = sprintf( 'Couldn\'t save "%1$s" for %2$s #%3$d%4$s.', $key, $kind, $id, $wpdb->last_error ? ' (' . $wpdb->last_error . ')' : '' );
+			}
 		}
 		'post' === $kind ? wp_cache_delete( $id, 'post_meta' ) : wp_cache_delete( $id, 'term_meta' );
 	}

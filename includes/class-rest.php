@@ -160,13 +160,16 @@ final class LivePull_Rest {
 		$limit = self::limit( $r );
 		// Comments (with commenters' names and emails) only go to sites that pull them.
 		$skip  = empty( $r['comments'] ) ? 'comment' : '';
+		// The client's edits, plus what other staging sites pushed (never this site's own pushes).
+		$own   = LivePull_Config::push_tag( (string) $r->get_header( 'X-LivePull-Site' ) );
 		$rows  = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT id, object_type, sync_id, object_id, action FROM %i
-				 WHERE id > %d AND source = 'local' AND action IN ('upsert','delete') AND object_type <> %s
+				 WHERE id > %d AND ( source = 'local' OR ( source LIKE 'p:%%' AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s
 				 ORDER BY id ASC LIMIT %d",
 				LivePull_Config::table(),
 				$after,
+				$own,
 				$skip,
 				$limit + 1
 			)

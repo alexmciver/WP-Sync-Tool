@@ -8,7 +8,13 @@ All notable changes to LivePull. Versions follow [semantic versioning](https://s
   - The client's edits on live are never overwritten: anything also changed on live since the last pull is flagged and left out unless you tick *Replace live's version*.
   - Images, categories, parent pages and menu targets the pushed items use are sent along when live doesn't have them, and every link and ID is pointed at live's copies.
   - New items are always new on live; nothing there is taken over because it looks the same. New media whose file name is already used on live is flagged.
-  - Deletions are opt-in; pages and posts go to live's Bin, and media is never deleted by a push. Settings and comments aren't pushed.
+  - Deletions are opt-in (including pages moved to staging's Bin); pages and posts go to live's Bin, and media is never deleted by a push. Deleting a page with child pages on live is flagged. Settings and comments aren't pushed.
+  - Something the client deleted on live is never brought back by a push: the push stops and names it.
+  - WooCommerce: a push never overwrites stock, stock status, sales or review counts on products live already has, and undo never winds them back. Products are saved through WooCommerce afterwards so its own data stays right. Undo asks before removing a pushed product that has been ordered.
+  - A category whose address live already uses is used as it is on live, never changed. Structural terms (product types and visibility, languages) are never created, changed or deleted by a push.
+  - Two staging sites pushing to the same live site see each other's pushes as live changes: pulled across, and conflicts before anything is overwritten.
+  - One push carries up to 24 MB of content (media files don't count), so live never runs short of memory.
+  - If a push is left unfinished (the page was closed), staging offers *Stop and put live back*.
   - Live saves an exact backup first and applies the push in small steps. If anything fails, or the connection drops part-way, live is put back as it was; an unfinished push is put back automatically after 15 minutes. If the client edits a pushed item while the push runs, the push stops and the client's edit is kept.
   - Pushes only carry public content types plus media, menus, reusable blocks and the template and form types LivePull syncs, never turn an existing item on live into another kind, and only upload files belonging to the media being pushed.
   - **Undo** on live puts back everything a push changed, including what other plugins did alongside it (Polylang translation groups, for example), and keeps comments made since. It asks first if the client has edited anything it would put back, commented on a page the push added, or used pushed media elsewhere. Undone items show on staging as changes to push again.

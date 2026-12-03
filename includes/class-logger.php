@@ -281,6 +281,10 @@ final class LivePull_Logger {
 	/** Also used by the importer to record "synced" markers. */
 	public static function insert( $type, $sid, $object_id, $action, $source ) {
 		global $wpdb;
+		if ( 'sync' === $source ) {
+			// After a sync marker, the next local change to this object must be recorded again.
+			unset( self::$seen[ $type . ':' . $sid . ':upsert' ] );
+		}
 		if ( get_option( 'livepull_version' ) !== LivePull_Config::VERSION ) {
 			LivePull_Config::install();
 		}
