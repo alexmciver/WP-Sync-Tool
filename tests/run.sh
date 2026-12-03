@@ -227,6 +227,8 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	PULL; S q_make; P q_other; S q_check; PULL; S q_pulled
 	say "   R. Conflicts from the last pull"
 	PULL; S r_make; S r_staging; P r_client; wp --path="$LOCAL" --user=1 livepull pull --skip-backup >/dev/null 2>&1; S r_check; P r_verify
+	say "   T. Found testing on the real sites"
+	PULL; S t_push; P t_client; P t_undo_all; S t_count; S t_bin; wp --path="$LOCAL" --user=1 livepull pull --skip-backup >/dev/null 2>&1; S t_pulled; wp --path="$LOCAL" --user=1 livepull pull --skip-backup >/dev/null 2>&1; S t_pulled2
 	say "   H. Randomised rounds"
 	for r in $(seq 1 ${LIVEPULL_PUSH_ROUNDS:-12}); do
 		S h_staging "$r"; P h_live "$r"
@@ -251,6 +253,8 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	out=$(wp --path="$LIVE" --user=1 livepull push-undo "$id" 2>&1)
 	echo "$out" | grep -q "^Success" && echo "  [push] PASS: wp livepull push-undo works" || echo "  [push] FAIL: wp livepull push-undo: $out"
 	[ -z "$(wp --path="$LIVE" post list --title='Pushed from the terminal' --format=ids)" ] && echo "  [push] PASS: the terminal undo removed it" || echo "  [push] FAIL: the terminal undo left it"
+	say "   U. Restoring and emptying the Bin"
+	S u_push; P u_undo; S u_bin; wp --path="$LOCAL" --user=1 livepull pull --skip-backup >/dev/null 2>&1; S u_back; S u_empty; S u_restore
 } | tee "$WORK/out-push.txt"
 count "$WORK/out-push.txt"
 fi

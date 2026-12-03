@@ -77,7 +77,7 @@ class LivePull_CLI {
 		WP_CLI::log( 'Live site:        ' . $remote['home'] . ' (LivePull ' . $remote['version'] . ')' );
 		WP_CLI::log( 'This site:        ' . home_url() );
 		WP_CLI::log( 'Last pull:        ' . ( $last ? $last . ' UTC' : 'never' ) );
-		WP_CLI::log( 'Changes waiting on live:           ' . max( 0, (int) $remote['last_id'] - $cursor ) );
+		WP_CLI::log( 'Changes waiting on live:           ' . ( isset( $remote['waiting'] ) && null !== $remote['waiting'] ? (int) $remote['waiting'] : max( 0, (int) $remote['last_id'] - $cursor ) ) );
 		WP_CLI::log( 'Changed here since last pulled:    ' . count( LivePull_Importer::locally_changed() ) );
 		WP_CLI::log( 'Unresolved conflicts:              ' . count( LivePull_Puller::conflicts() ) );
 	}

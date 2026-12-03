@@ -99,6 +99,8 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 * Push to live: send pages, posts, media, menus and categories changed on staging up to live. Opt-in on live with an expiring push code; the client's edits on live are never overwritten; exact backup first, automatic rollback on any failure, and undo.
 * What's new: the changelog is now shown inside WordPress (Tools → LivePull → What's new, and on the Plugins screen).
 * Fix: deleting media on live is now recorded, so local copies learn about it.
+* Fix: "Changes waiting on live" counts only what a pull would bring, not LivePull's own records of pushes and undos.
+* Fix: something deleted on live that's already in this site's Bin is no longer a conflict; it's left in the Bin.
 
 = 1.3.7 =
 * Clearer names everywhere: "Page "About"", "Menu link "Services" in the "Header" menu", "Category "News"", with no internal ID numbers.
