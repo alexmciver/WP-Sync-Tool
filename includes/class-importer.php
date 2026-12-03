@@ -661,13 +661,23 @@ final class LivePull_Importer {
 			if ( ! $local ) {
 				return 0;
 			}
+			// Deleted on live and already in the Bin here: both sites agree it's gone, so there's
+			// nothing to decide. It stays in the Bin (not deleted for good), so anything edited
+			// here before binning can still be restored.
+			$binned = 'post' === $type && 'trash' === get_post_status( $local );
+			if ( $binned ) {
+				$conflict = false;
+			}
 			if ( $conflict ) {
 				$this->conflict( $key, $item, $local, 'deleted on live, but you changed it locally' );
 				return $local;
 			}
-			$label = $this->label( $item, $local );
+			$label = $this->label( $item, $local ) . ( $binned ? ' ' . __( '(already in the Bin here, left there)', 'livepull' ) : '' );
 			if ( ! $this->opts['dry_run'] ) {
-				if ( 'post' === $type ) {
+				if ( $binned ) {
+					// Leave it where it is; WordPress empties the Bin as usual.
+					update_post_meta( $local, LivePull_Config::GONE_KEY, 1 );
+				} elseif ( 'post' === $type ) {
 					wp_delete_post( $local, true );
 				} else {
 					$term = get_term( $local );

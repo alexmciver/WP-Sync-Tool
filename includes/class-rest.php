@@ -134,17 +134,43 @@ final class LivePull_Rest {
 		return max( 1, min( 200, (int) $r['limit'] ) );
 	}
 
-	public static function status() {
+	public static function status( $r = null ) {
 		global $wpdb;
 		$uploads = wp_get_upload_dir();
 		LivePull_Ids::maybe_backfill();
+		// How many items a pull from the asking site would bring: the client's edits and other
+		// sites' pushes after its place in the list, never LivePull's own records of pushes and
+		// undos (those make the raw numbers run ahead).
+		$last_id = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) );
+		$waiting = null;
+		if ( $r instanceof WP_REST_Request && null !== $r['after'] ) {
+			$after = max( 0, (int) $r['after'] );
+			// A very long way behind (e.g. never pulled on a busy site): skip the count and let
+			// the site show the rough gap, rather than scan a huge log on every status check.
+			if ( $last_id - $after <= 20000 ) {
+				// Same filter as changes(), comments included only for sites that pull them.
+				// DISTINCT in a subquery, so it also works on SQLite-backed sites.
+				// A failure must not print a database error into the reply on debug sites.
+				$quiet = $wpdb->suppress_errors( true );
+				$n     = $wpdb->get_var( $wpdb->prepare(
+					"SELECT COUNT(*) FROM ( SELECT DISTINCT object_type, sync_id FROM %i WHERE id > %d AND ( source = 'local' OR ( source LIKE 'p:%%' AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s ) AS w",
+					LivePull_Config::table(),
+					$after,
+					LivePull_Config::push_tag( (string) $r->get_header( 'X-LivePull-Site' ) ),
+					empty( $r['comments'] ) ? 'comment' : ''
+				) );
+				$waiting = ( null === $n || $wpdb->last_error ) ? null : (int) $n;
+				$wpdb->suppress_errors( $quiet );
+			}
+		}
 		return array(
+			'waiting'        => $waiting,
 			'version'        => LivePull_Config::VERSION,
 			'site_key'       => LivePull_Config::site_key(),
 			'home'           => home_url(),
 			'siteurl'        => site_url(),
 			'upload_baseurl' => $uploads['baseurl'],
-			'last_id'        => (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) ),
+			'last_id'        => $last_id,
 			'min_id'         => (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MIN(id) FROM %i', LivePull_Config::table() ) ),
 			'recording_since' => (string) get_option( 'livepull_installed', '' ),
 			'full_copy'       => LivePull_Full::allowed(),

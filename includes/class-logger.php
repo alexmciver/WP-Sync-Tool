@@ -33,6 +33,10 @@ final class LivePull_Logger {
 		add_action( 'before_delete_post', array( __CLASS__, 'delete_post' ), 1 );
 		// Media is deleted through wp_delete_attachment(), which never fires before_delete_post.
 		add_action( 'delete_attachment', array( __CLASS__, 'delete_post' ), 1 );
+		// Restored from the Bin: it's this site's again, so a later deletion is a real change.
+		add_action( 'untrashed_post', array( __CLASS__, 'untrashed_post' ), 1 );
+		// Brought out of the Bin any other way (e.g. a later pull publishing it again): same.
+		add_action( 'transition_post_status', array( __CLASS__, 'left_bin' ), 1, 3 );
 
 		foreach ( array( 'added_post_meta', 'updated_post_meta', 'deleted_post_meta' ) as $hook ) {
 			add_action( $hook, array( __CLASS__, 'post_meta_changed' ), 999, 3 );
@@ -106,9 +110,25 @@ final class LivePull_Logger {
 		if ( ! self::post_loggable( $post ) ) {
 			return;
 		}
+		if ( 'trash' === $post->post_status && get_post_meta( $post->ID, LivePull_Config::GONE_KEY, true ) ) {
+			// Live deleted it and a pull left it in the Bin: emptying the Bin changes nothing,
+			// including the meta WordPress removes on the way out.
+			self::$deleting[ 'post:' . (int) $post->ID ] = true;
+			return;
+		}
 		$sid = LivePull_Ids::for_post( $post->ID, false ) ?: LivePull_Ids::post_formula( $post->ID, $post->post_type, $post->post_date );
 		self::$deleting[ 'post:' . (int) $post->ID ] = true;
 		self::write( 'post', $sid, $post->ID, 'delete' );
+	}
+
+	public static function untrashed_post( $post_id ) {
+		delete_post_meta( $post_id, LivePull_Config::GONE_KEY );
+	}
+
+	public static function left_bin( $new, $old, $post ) {
+		if ( 'trash' === $old && 'trash' !== $new && $post instanceof WP_Post ) {
+			delete_post_meta( $post->ID, LivePull_Config::GONE_KEY );
+		}
 	}
 
 	public static function post_meta_changed( $meta_id, $object_id, $meta_key ) {
@@ -182,6 +202,10 @@ final class LivePull_Logger {
 			return;
 		}
 		$sid = LivePull_Ids::for_comment( $comment_id, false );
+		$c   = get_comment( $comment_id );
+		if ( $c && isset( self::$deleting[ 'post:' . (int) $c->comment_post_ID ] ) && get_post_meta( (int) $c->comment_post_ID, LivePull_Config::GONE_KEY, true ) ) {
+			return; // Its post is being emptied from the Bin after live deleted it: live's comments went with it.
+		}
 		if ( $sid ) {
 			self::write( 'comment', $sid, (int) $comment_id, 'delete' );
 		}

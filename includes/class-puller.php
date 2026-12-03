@@ -74,7 +74,10 @@ final class LivePull_Puller {
 		if ( self::insecure_remote() ) {
 			$notices[] = 'The live site URL starts with http://, so the LivePull key and your content travel unencrypted. Use https:// if the live site supports it.';
 		}
-		$remote = self::client()->get( 'status' );
+		$remote = self::client()->get( 'status', array(
+			'after'    => (int) get_option( 'livepull_cursor', 0 ),
+			'comments' => LivePull_Config::group_on( 'comments' ) ? 1 : 0,
+		) );
 		if ( is_wp_error( $remote ) ) {
 			$hint = '';
 			if ( 'Invalid sync key.' === $remote->get_error_message() ) {

@@ -1254,7 +1254,8 @@ final class LivePull_Admin {
 			'host'       => preg_replace( '#^https?://#', '', LivePull_Config::remote() ),
 			'never'      => ! $last,
 			'held'       => count( LivePull_Puller::held() ),
-			'waiting'    => max( 0, (int) $remote['last_id'] - $cursor ),
+			// Live's own count when it gives one (1.4.0+); older live sites: the raw gap.
+			'waiting'    => isset( $remote['waiting'] ) && null !== $remote['waiting'] ? (int) $remote['waiting'] : max( 0, (int) $remote['last_id'] - $cursor ),
 			/* translators: %s: time span, e.g. "5 mins" */
 			'last_pull'  => $last ? sprintf( __( '%s ago', 'livepull' ), human_time_diff( strtotime( $last . ' UTC' ) ) ) : '',
 			'local'      => count( LivePull_Importer::locally_changed() ),

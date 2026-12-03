@@ -1588,6 +1588,109 @@ switch ( $phase ) {
 		t_ok( ! is_wp_error( $r ) && ! isset( LivePull_Puller::held()[ $key ] ), 'an item held back at the last pull and then pushed is no longer held' );
 		break;
 
+	/* ------------------------- T. found testing on the real sites (3 Dec 2026) */
+	case 't_push': // staging: a draft post, pushed, edited and pushed again
+		$p = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'draft', 'post_title' => 'T post' ) );
+		$k = 'post:' . LivePull_Ids::for_post( $p );
+		p_push( array( $k ) );
+		wp_update_post( array( 'ID' => $p, 'post_title' => 'T post v2' ) );
+		$r = p_push( array( $k ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'T: pushed twice' );
+		t_save( 'push_t', array( 'sid' => LivePull_Ids::for_post( $p ) ) );
+		break;
+	case 't_client': // live: the client edits it, and someone comments on another post
+		wp_update_post( array( 'ID' => p_id( t_load( 'push_t' )['sid'] ), 'post_content' => 'T client edit' ) );
+		$o = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'T other' ) );
+		wp_insert_comment( array( 'comment_post_ID' => $o, 'comment_content' => 'T comment', 'comment_approved' => 1, 'comment_author' => 'T' ) );
+		break;
+	case 't_undo_all': // live: undo both pushes, newest first, past the "changed since" question
+		$sid = t_load( 'push_t' )['sid'];
+		foreach ( LivePull_Push::records() as $x ) {
+			if ( 'done' === $x['status'] && in_array( 'post:' . $sid, $x['keys'], true ) ) {
+				$r = LivePull_Push::undo( $x['id'], true );
+				t_ok( true === $r, 'T: undo ' . $x['id'] . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+			}
+		}
+		break;
+	case 't_count': // staging: the waiting count matches what a pull would actually bring
+		$st = LivePull_Puller::client()->get( 'status', array( 'after' => (int) get_option( 'livepull_cursor', 0 ), 'comments' => LivePull_Config::group_on( 'comments' ) ? 1 : 0 ) );
+		$nc = LivePull_Puller::client()->get( 'status', array( 'after' => (int) get_option( 'livepull_cursor', 0 ), 'comments' => 0 ) );
+		$wc = LivePull_Puller::client()->get( 'status', array( 'after' => (int) get_option( 'livepull_cursor', 0 ), 'comments' => 1 ) );
+		t_eq( is_wp_error( $wc ) || is_wp_error( $nc ) ? -1 : (int) $wc['waiting'] - (int) $nc['waiting'], 1, 'a comment on live is counted only for sites that pull comments' );
+		$ch = LivePull_Puller::client()->get( 'changes', array( 'after' => (int) get_option( 'livepull_cursor', 0 ), 'limit' => 200 ) + ( LivePull_Config::group_on( 'comments' ) ? array( 'comments' => 1 ) : array() ) );
+		$n  = array();
+		foreach ( is_wp_error( $ch ) ? array() : (array) $ch['items'] as $i ) {
+			$n[ $i['type'] . ':' . $i['sync_id'] ] = true;
+		}
+		t_ok( ! is_wp_error( $st ) && isset( $st['waiting'] ), 'live reports how many changes are waiting' );
+		t_eq( is_wp_error( $st ) ? -1 : (int) $st['waiting'], count( $n ), 'after pushes and undos, "changes waiting" counts only what a pull would bring (' . count( $n ) . '), not LivePull\'s own records' );
+		break;
+	case 't_bin': // staging: bin it here (live no longer has it after the undo)
+		wp_trash_post( p_id( t_load( 'push_t' )['sid'] ) );
+		break;
+	case 'u_restore': // staging, at the very end: restoring it from the Bin makes it a new item to push
+		$k  = 'post:' . t_load( 'push_t' )['sid'];
+		$id = p_id( t_load( 'push_t' )['sid'] );
+		wp_untrash_post( $id );
+		t_ok( ! get_post_meta( $id, LivePull_Config::GONE_KEY, true ), 'restored from the Bin: no longer marked as gone on live' );
+		$plan = LivePull_Pusher::plan();
+		$row  = is_wp_error( $plan ) ? array() : (array) current( wp_list_filter( $plan['items'], array( 'key' => $k ) ) );
+		t_eq( isset( $row['action'] ) ? $row['action'] : '', 'new', 'and it is offered as a new item to push (live deleted it)' );
+		break;
+	case 'u_back': // staging: brought out of the Bin some other way than Restore (as a pull publishing it again does)
+		$id = p_id( t_load( 'push_u' )['sid'] );
+		wp_trash_post( wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'U other' ) ) );
+		$x = get_posts( array( 'post_type' => 'post', 'post_status' => 'trash', 'title' => 'U other', 'fields' => 'ids' ) );
+		update_post_meta( $x[0], LivePull_Config::GONE_KEY, 1 );
+		wp_update_post( array( 'ID' => $x[0], 'post_status' => 'publish' ) );
+		t_ok( ! get_post_meta( $x[0], LivePull_Config::GONE_KEY, true ), 'a post published again out of the Bin is no longer marked as gone on live' );
+		break;
+	case 'u_empty': // staging: a second post live deleted, left in the Bin, then the Bin is emptied
+		$id = p_id( t_load( 'push_u' )['sid'] );
+		t_eq( get_post_status( $id ), 'trash', 'U: left in the Bin by the pull' );
+		global $wpdb;
+		$cs   = $wpdb->get_col( $wpdb->prepare( "SELECT comment_ID FROM {$wpdb->comments} WHERE comment_post_ID = %d", $id ) ); // Binned posts' comments are 'post-trashed'.
+		$sids = array_filter( array_map( function ( $c ) { return LivePull_Ids::for_comment( $c, false ); }, $cs ) );
+		$max  = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) );
+		wp_delete_post( $id, true );
+		$del  = $sids ? (int) $wpdb->get_var( $wpdb->prepare(
+			"SELECT COUNT(*) FROM %i WHERE id > %d AND object_type = 'comment' AND action = 'delete' AND sync_id IN (" . implode( ',', array_fill( 0, count( $sids ), '%s' ) ) . ')',
+			array_merge( array( LivePull_Config::table(), $max ), array_values( $sids ) )
+		) ) : -1;
+		t_eq( $del, 0, 'and its comments aren\'t recorded as deleted here either' );
+		t_ok( ! isset( LivePull_Importer::locally_changed()[ 'post:' . t_load( 'push_u' )['sid'] ] ), 'emptying the Bin of something live deleted isn\'t a change here' );
+		break;
+	case 'u_push': // staging: a post pushed, to be undone on live and binned here
+		$p = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'U post' ) );
+		$k = 'post:' . LivePull_Ids::for_post( $p );
+		$r = p_push( array( $k ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['done'] ), 'U: pushed' );
+		t_save( 'push_u', array( 'sid' => LivePull_Ids::for_post( $p ) ) );
+		break;
+	case 'u_undo': // live: the client edits it, then the push is undone (as found on the real sites)
+		wp_update_post( array( 'ID' => p_id( t_load( 'push_u' )['sid'] ), 'post_content' => 'U client edit' ) );
+		foreach ( LivePull_Push::records() as $x ) {
+			if ( 'done' === $x['status'] && in_array( 'post:' . t_load( 'push_u' )['sid'], $x['keys'], true ) ) {
+				t_ok( true === LivePull_Push::undo( $x['id'], true ), 'U: undone' );
+			}
+		}
+		break;
+	case 'u_bin': // staging: a comment on it (with an ID, as pulled ones have), then binned
+		$cid = wp_insert_comment( array( 'comment_post_ID' => p_id( t_load( 'push_u' )['sid'] ), 'comment_content' => 'U comment', 'comment_approved' => 1, 'comment_author' => 'U' ) );
+		LivePull_Ids::for_comment( $cid );
+		wp_trash_post( p_id( t_load( 'push_u' )['sid'] ) );
+		break;
+	case 't_pulled2': // staging, after another pull: still no conflict
+		t_ok( ! isset( LivePull_Puller::conflicts()[ 'post:' . t_load( 'push_t' )['sid'] ] ), 'and a later pull doesn\'t bring it back as a conflict' );
+		break;
+	case 't_pulled': // staging, after a pull: no conflict, and it's gone here too
+		$k = 'post:' . t_load( 'push_t' )['sid'];
+		t_ok( ! isset( LivePull_Puller::conflicts()[ $k ] ), 'removed on live and binned here is not a conflict' );
+		t_ok( ! isset( LivePull_Importer::locally_changed()[ $k ] ), 'and it no longer counts as changed here' );
+		t_eq( get_post_status( p_id( t_load( 'push_t' )['sid'] ) ), 'trash', 'and it stays in the Bin here (not deleted for good), so it can still be restored' );
+
+		break;
+
 	/* -------------------------------------------- H. randomised rounds */
 	case 'h_staging': // staging: random edits
 		mt_srand( 1000 + (int) $arg );
