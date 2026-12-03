@@ -62,7 +62,7 @@ function p_fingerprint() {
 	$it    = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $base, FilesystemIterator::SKIP_DOTS ) );
 	foreach ( $it as $f ) {
 		$rel = ltrim( str_replace( wp_normalize_path( $base ), '', wp_normalize_path( $f->getPathname() ) ), '/' );
-		if ( LivePull_Config::is_work_path( $rel ) || 0 === strpos( $rel, 'elementor/css' ) || 0 === strpos( $rel, 'et-cache' ) || 0 === strpos( $rel, 'wc-logs' ) || 0 === strpos( $rel, 'woocommerce_uploads' ) || 0 === strpos( $rel, 'bb-plugin' ) ) {
+		if ( LivePull_Config::is_work_path( $rel ) || 0 === strpos( $rel, 'elementor/css' ) || 0 === strpos( $rel, 'et-cache' ) || 0 === strpos( $rel, 'wc-logs' ) || 0 === strpos( $rel, 'woocommerce_uploads' ) || 0 === strpos( $rel, 'bb-plugin' ) || 0 === strpos( $rel, 'uag-plugin' ) ) { // Page builders' generated CSS caches.
 			continue;
 		}
 		$files[] = $rel . ':' . md5_file( $f->getPathname() );
@@ -964,7 +964,10 @@ switch ( $phase ) {
 	case 'm_undo_refused': // live: undo must ask first
 		$rec = p_latest_push();
 		$r   = LivePull_Push::undo( $rec['id'] );
-		t_ok( is_wp_error( $r ) && 'livepull_push_undo_changed' === $r->get_error_code() && false !== strpos( $r->get_error_message(), $arg ), 'undo asks first: ' . $arg . ( is_wp_error( $r ) ? ' (' . $r->get_error_message() . ')' : ' (it went ahead)' ) );
+		$ok  = is_wp_error( $r ) && 'livepull_push_undo_changed' === $r->get_error_code() && false !== strpos( $r->get_error_message(), $arg );
+		// When it fails, say which push was undone and what it covered, to tell a wrong push from a wrong check.
+		$why = $ok ? '' : ' [push ' . $rec['id'] . ' keys ' . implode( ',', $rec['keys'] ) . '; flagged ' . implode( ',', LivePull_Push::changed_since( $rec ) ) . ']';
+		t_ok( $ok, 'undo asks first: ' . $arg . ( is_wp_error( $r ) ? ' (' . $r->get_error_message() . ')' : ' (it went ahead)' ) . $why );
 		break;
 	case 'm_cat_verify': // live, after a forced undo: the category is back with the client's post in it
 		$m = t_load( 'push_mc' );
