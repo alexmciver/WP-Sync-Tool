@@ -28,6 +28,13 @@ jobs:
         run: |
           bin/build.sh
           mkdir -p build && unzip -q dist/livepull-wordpress-org.zip -d build
+      - name: Assert the WordPress.org zip has no self-updater
+        run: bin/check-org-zip.sh dist/livepull-wordpress-org.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: livepull-wordpress-org
+          path: dist/livepull-wordpress-org.zip
+          if-no-files-found: error
       - uses: WordPress/plugin-check-action@10857da14b6c2246d15402b3e69f777edcf8c12e # v1.1.9
         with:
           build-dir: build/livepull
