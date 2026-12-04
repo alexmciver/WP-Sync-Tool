@@ -105,8 +105,8 @@ for ( $i = 0; $i < 20; $i++ ) { wp_insert_post( array( "post_title" => "New perf
 timed "incremental pull (incl. backup)" wp --path="$WORK/local" livepull pull
 
 say "Copy everything"
-wp --path="$WORK/live" option update livepull_allow_full_copy always --quiet
-timed "copy everything (with files)" wp --path="$WORK/local" livepull clone --yes
+GRANT=$(wp --path="$WORK/live" livepull copy-allow --user=admin | head -1)
+timed "copy everything (with files)" wp --path="$WORK/local" livepull clone --yes --grant="$GRANT"
 echo "  local posts after copy: $(wp --path="$WORK/local" post list --post_type=post --format=count)"
 
 say "Results"

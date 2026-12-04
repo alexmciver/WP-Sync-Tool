@@ -99,12 +99,24 @@ final class LivePull_Rest {
 				if ( ! LivePull_Full::allowed() ) {
 					return new WP_Error( 'livepull_full_off', 'Full copies are switched off on this site.', array( 'status' => 403 ) );
 				}
+				if ( ! LivePull_Full::accept_token( (string) $r->get_header( 'x-livepull-full-copy' ) ) ) {
+					return new WP_Error( 'livepull_full_token', 'Copy everything needs the one-hour grant code from Tools → LivePull on live, as well as the connection key.', array( 'status' => 403 ) );
+				}
 				return call_user_func( $cb, $r );
 			};
 		};
 		register_rest_route( self::NS, '/db-tables', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_tables' ) ), 'permission_callback' => $auth ) );
 		register_rest_route( self::NS, '/db-rows', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_rows' ) ), 'permission_callback' => $auth ) );
 		register_rest_route( self::NS, '/files', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_files' ) ), 'permission_callback' => $auth ) );
+		register_rest_route(
+			self::NS,
+			'/db-done',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( 'LivePull_Full', 'rest_done' ),
+				'permission_callback' => $auth,
+			)
+		);
 
 		register_rest_route( self::NS, '/object', array(
 			'methods'             => 'GET',
@@ -176,7 +188,7 @@ final class LivePull_Rest {
 			'recording_since' => (string) get_option( 'livepull_installed', '' ),
 			'full_copy'       => LivePull_Full::allowed(),
 			'wp_version'      => get_bloginfo( 'version' ),
-			'paths'           => LivePull_Full::allowed() ? LivePull_Config::paths() : array(),
+			'paths'           => ( $r instanceof WP_REST_Request && LivePull_Full::accept_token( (string) $r->get_header( 'x-livepull-full-copy' ) ) ) ? LivePull_Config::paths() : array(),
 		);
 	}
 
