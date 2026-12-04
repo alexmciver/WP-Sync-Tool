@@ -95,6 +95,9 @@ class LivePull_History {
 		if ( ! $parts && isset( $e['kind'] ) && 'restore' === $e['kind'] ) {
 			return __( 'Put back as it was', 'livepull' );
 		}
+		if ( ! $parts && isset( $e['kind'] ) && 'full-out' === $e['kind'] ) {
+			return __( 'A connected site copied this database', 'livepull' );
+		}
 		return $parts ? implode( ', ', $parts ) : __( 'nothing changed', 'livepull' );
 	}
 }
