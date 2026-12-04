@@ -88,9 +88,9 @@ sleep 1
 
 say "Connecting local to live, then making local a full copy"
 CODE=$(wp --path="$LIVE" livepull key | grep -o 'livepull1:[A-Za-z0-9+/=]*')
-$W_LIVE option update livepull_allow_full_copy always
+GRANT=$(wp --path="$LIVE" livepull copy-allow --user=admin | head -1)
 $W_LOCAL livepull connect "$CODE" >/dev/null
-wp --path="$LOCAL" livepull clone --yes --skip-files | tail -1
+wp --path="$LOCAL" livepull clone --yes --skip-files --grant="$GRANT" | tail -1
 $W_LOCAL livepull groups --on=templates,forms,comments,acf_options >/dev/null
 # After a copy, local's users are live's: same login (admin/admin).
 # Local-only content so new live items get DIFFERENT IDs here.
@@ -130,7 +130,8 @@ run_phase "$LOCAL" verify_change | tee "$WORK/out-change.txt"; count "$WORK/out-
 
 say "3. Copy everything from live (full copy) and render check"
 run_phase "$LIVE" before_copy | grep -v PASS || true
-wp --path="$LOCAL" livepull clone --yes 2>&1 | tail -2
+GRANT=$(wp --path="$LIVE" livepull copy-allow --user=admin | head -1)
+wp --path="$LOCAL" livepull clone --yes --grant="$GRANT" 2>&1 | tail -2
 run_phase "$LOCAL" verify_full | tee "$WORK/out-full.txt"; count "$WORK/out-full.txt"
 
 if [ $# -eq 0 ] || [[ " $* " == *" push "* ]]; then
