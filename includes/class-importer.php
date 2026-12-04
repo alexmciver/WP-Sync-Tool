@@ -1171,7 +1171,15 @@ final class LivePull_Importer {
 	/** Tell the person pulling when code was taken out of an item. */
 	private function note_stripped( array $item ) {
 		if ( self::$stripped ) {
-			$note = sprintf( '%s: scripts or other code in it were removed, because your account can\'t save unfiltered HTML on this site. Pull as an administrator to bring them across.', self::label( $item ) );
+			if ( self::$force_filter ) {
+				// A push without "Allow scripts in the next push" ticked on live.
+				$note = sprintf( '%s: scripts or other code in it were removed, because scripts weren\'t allowed for this push. On live, tick "Allow scripts in the next push" (or run `wp livepull push-allow --scripts`) and push it again.', self::label( $item ) );
+			} elseif ( ! class_exists( 'LivePull_Unfiltered', false ) ) {
+				// WordPress.org edition: every save goes through WordPress's HTML filter.
+				$note = sprintf( '%s: scripts or other code in it were removed, because this edition of LivePull always saves content through WordPress\'s HTML filter.', self::label( $item ) );
+			} else {
+				$note = sprintf( '%s: scripts or other code in it were removed, because your account can\'t save unfiltered HTML on this site. Pull as an administrator to bring them across.', self::label( $item ) );
+			}
 			if ( ! in_array( $note, $this->report['skipped'], true ) ) {
 				$this->report['skipped'][] = $note;
 			}
