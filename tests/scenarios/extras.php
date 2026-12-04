@@ -227,7 +227,7 @@ if ( 'verify_change' === $phase ) {
 
 	// Copy everything: live's "list of uploads expired" answer reaches the copy as such,
 	// so it lists again instead of skipping the media.
-	$res = LivePull_Puller::client()->get( 'files', array( 'offset' => 5, 'limit' => 10, 'token' => wp_generate_password( 20, false ) ) );
+	$res = LivePull_Puller::client()->with_full_grant( (string) getenv( 'LIVEPULL_TEST_GRANT' ) )->get( 'files', array( 'offset' => 5, 'limit' => 10, 'token' => wp_generate_password( 20, false ) ) );
 	t_eq( is_wp_error( $res ) ? $res->get_error_code() : 'no error', 'livepull_listing_gone', 'an expired uploads list is recognised (so Copy everything lists again)' );
 
 	// Scheduled pulls: a run is recorded; a failure emails once, not every run.

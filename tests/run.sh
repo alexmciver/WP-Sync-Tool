@@ -126,12 +126,14 @@ say "   Checking the preview"
 run_phase "$LOCAL" verify_preview | tee "$WORK/out-preview.txt"; count "$WORK/out-preview.txt"
 wp --path="$LOCAL" livepull pull --skip-backup 2>&1 | tail -3
 say "   Checking on local"
+export LIVEPULL_TEST_GRANT=$(wp --path="$LIVE" livepull copy-allow --user=admin | head -1) # extras: Copy everything's uploads list
 run_phase "$LOCAL" verify_change | tee "$WORK/out-change.txt"; count "$WORK/out-change.txt"
 
 say "3. Copy everything from live (full copy) and render check"
 run_phase "$LIVE" before_copy | grep -v PASS || true
 GRANT=$(wp --path="$LIVE" livepull copy-allow --user=admin | head -1)
 wp --path="$LOCAL" livepull clone --yes --grant="$GRANT" 2>&1 | tail -2
+export LIVEPULL_TEST_GRANT=$(wp --path="$LIVE" livepull copy-allow --user=admin | head -1) # safety: a second, interrupted copy
 run_phase "$LOCAL" verify_full | tee "$WORK/out-full.txt"; count "$WORK/out-full.txt"
 
 if [ $# -eq 0 ] || [[ " $* " == *" push "* ]]; then

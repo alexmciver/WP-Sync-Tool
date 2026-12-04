@@ -253,6 +253,13 @@ function p_match( array $keys, $msg ) {
 				}
 			}
 		}
+		// Pushes go through WordPress's HTML filter unless scripts were allowed on live, and the
+		// filter writes self-closing tags as "<img ... />": the same markup, so not a difference.
+		foreach ( array( 'a', 'b' ) as $v ) {
+			if ( is_array( $$v ) && isset( ${$v}['content'] ) && is_string( ${$v}['content'] ) ) {
+				${$v}['content'] = preg_replace( '#\s*/>#', '/>', ${$v}['content'] );
+			}
+		}
 		if ( $a !== $b ) {
 			$diff = array();
 			foreach ( array_unique( array_merge( array_keys( (array) $a ), array_keys( (array) $b ) ) ) as $f ) {
@@ -767,7 +774,7 @@ switch ( $phase ) {
 		}
 		$r = t_fetch( get_permalink( p_id( $s['dv'] ) ) );
 		t_ok( 200 === $r['code'] && false !== strpos( $r['body'], 'Pushed Divi text' ) && false === strpos( $r['body'], T_LOCAL ), 'the pushed Divi page renders on live with live\'s images' );
-		t_ok( false !== strpos( get_post_field( 'post_content', p_id( $s['sc'] ) ), '<script>window.pushedScript=1;</script>' ), 'an administrator\'s push keeps scripts, as WordPress allows administrators' );
+		t_ok( false === strpos( get_post_field( 'post_content', p_id( $s['sc'] ) ), '<script' ), 'a push strips scripts unless "Allow scripts in the next push" is ticked on live' );
 		break;
 
 	/* -------------------------------- J. look-alikes are never taken over */
@@ -972,6 +979,9 @@ switch ( $phase ) {
 		wp_update_post( array( 'ID' => $m['q'], 'post_title' => 'Client post edited after the push' ) );
 		break;
 	case 'm_undo_refused': // live: undo must ask first
+		if ( 'O1 product' === $arg && ! t_load( 'push_o1' ) ) {
+			break; // The O1 steps only run with WooCommerce; without it there's no O1 push to undo.
+		}
 		$rec = p_latest_push();
 		$r   = p_undo( $rec['id'] );
 		$ok  = is_wp_error( $r ) && 'livepull_push_undo_changed' === $r->get_error_code() && false !== strpos( $r->get_error_message(), $arg );

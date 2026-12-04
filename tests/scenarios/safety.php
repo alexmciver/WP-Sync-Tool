@@ -186,7 +186,7 @@ if ( 'verify_full' === $phase ) {
 	t_eq( count( (array) glob( WP_CONTENT_DIR . '/livepull-stage-*', GLOB_ONLYDIR ) ), 0, 'Copy everything leaves no staged files behind' );
 
 	// --- A copy whose request dies right after the switch resumes; staged files are never lost.
-	update_option( 'livepull_allow_full_copy', 'always' ); // (local's own setting; live allows it in run.sh)
+	update_option( 'livepull_full_copy_grant', (string) getenv( 'LIVEPULL_TEST_GRANT' ), false ); // A fresh one-hour grant from live (run.sh).
 	$up    = wp_get_upload_dir()['basedir'];
 	$gone  = array_slice( (array) glob( $up . '/20*/*/*.jpg' ), 0, 10 );
 	foreach ( $gone as $f ) {
