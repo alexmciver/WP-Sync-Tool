@@ -365,4 +365,39 @@ final class LivePull_Payload {
 		$value = @unserialize( trim( $raw ), array( 'allowed_classes' => array( 'stdClass' ) ) ); // phpcs:ignore
 		return ( false === $value && 'b:0;' !== trim( $raw ) ) ? $raw : $value;
 	}
+
+	/**
+	 * True when a value (or a stored, possibly serialized, string) holds an object of any class
+	 * other than stdClass. Such data is never saved: WordPress unserializes stored values without
+	 * a class restriction, so it would create that object (and run its code) on the next read.
+	 *
+	 * @param mixed $value A value, or a stored string that may be serialized.
+	 * @return bool
+	 */
+	public static function has_foreign_object( $value ) {
+		if ( is_string( $value ) ) {
+			if ( ! is_serialized( $value ) ) {
+				return false;
+			}
+			// Cheap first check: no object or custom-serialized token at all.
+			if ( ! preg_match( '/(?:^|[;{}])\s*[OC]:\d+:"/', $value ) ) {
+				return false;
+			}
+			$value = self::unserialize( $value );
+			if ( is_string( $value ) ) {
+				return true; // Looked like an object but couldn't be read: refuse rather than store it raw.
+			}
+		}
+		if ( is_object( $value ) && ! ( $value instanceof stdClass ) ) {
+			return true;
+		}
+		if ( is_array( $value ) || $value instanceof stdClass ) {
+			foreach ( (array) $value as $v ) {
+				if ( self::has_foreign_object( $v ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
 }

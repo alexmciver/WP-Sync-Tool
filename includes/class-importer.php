@@ -512,8 +512,15 @@ final class LivePull_Importer {
 			if ( LivePull_Config::is_ignored_meta( $mk ) || LivePull_Config::is_private_comment_meta( $mk ) ) {
 				continue;
 			}
+			$vals = (array) $vals;
+			foreach ( $vals as $v ) {
+				if ( LivePull_Payload::has_foreign_object( $v ) ) {
+					$this->report['skipped'][] = sprintf( 'Didn\'t copy "%s" on a comment: it holds stored PHP objects, which LivePull never saves.', sanitize_key( $mk ) );
+					continue 2;
+				}
+			}
 			delete_comment_meta( $id, $mk );
-			foreach ( (array) $vals as $v ) {
+			foreach ( $vals as $v ) {
 				add_comment_meta( $id, $mk, LivePull_Payload::unserialize( $v ) );
 			}
 		}
@@ -591,7 +598,11 @@ final class LivePull_Importer {
 		}
 		$o     = self::option_as_allowed( $item['option'] );
 		$value = $this->urls( LivePull_Payload::unserialize( $o['value'] ) );
-		$refs  = LivePull_Config::option_refs( $o['name'] );
+		if ( LivePull_Payload::has_foreign_object( $value ) ) {
+			$this->report['skipped'][] = sprintf( 'Didn\'t copy the setting "%s": it holds stored PHP objects, which LivePull never saves.', $o['name'] );
+			return;
+		}
+		$refs = LivePull_Config::option_refs( $o['name'] );
 		if ( ! $refs && 0 === strpos( $o['name'], 'options_' ) && isset( $item['option']['refs'] ) && in_array( $item['option']['refs'], array( 'post', 'term' ), true ) ) {
 			// An ACF option whose field details arrive in this same pull: live knows what it holds.
 			$refs = $item['option']['refs'];
@@ -1308,6 +1319,11 @@ final class LivePull_Importer {
 		list( $table, $col ) = 'post' === $kind ? array( $wpdb->postmeta, 'post_id' ) : array( $wpdb->termmeta, 'term_id' );
 		$wpdb->delete( $table, array( $col => $id, 'meta_key' => $key ) ); // phpcs:ignore WordPress.DB.SlowDBQuery -- writes one object's own meta rows (indexed by object ID).
 		foreach ( $raws as $raw ) {
+			if ( LivePull_Payload::has_foreign_object( (string) $raw ) ) {
+				// Stored PHP objects would be created by WordPress on the next read: never saved.
+				$this->report['skipped'][] = sprintf( 'Didn\'t copy "%1$s" for %2$s #%3$d: it holds stored PHP objects, which LivePull never saves.', $key, $kind, $id );
+				continue;
+			}
 			$raw = self::clean_raw( (string) $raw ); // Builder data and custom fields: no code either.
 			if ( false === $wpdb->insert( $table, array( $col => $id, 'meta_key' => $key, 'meta_value' => $raw ) ) ) { // phpcs:ignore WordPress.DB.SlowDBQuery -- writes one object's own meta rows (indexed by object ID).
 				// Never report success for data that wasn't saved (an emoji in a table that
