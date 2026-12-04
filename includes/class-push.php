@@ -1327,6 +1327,33 @@ If you were not expecting this, switch pushes off in Tools → LivePull and undo
 		return array_values( array_unique( apply_filters( 'livepull_term_object_taxonomies', $out ) ) );
 	}
 
+	/**
+	 * Run a query whose placeholder list is built at run time (one %d or %s per ID or name in a
+	 * list; table names go in as %i). Every value still goes through $wpdb->prepare(); only the
+	 * number of placeholders varies, which the code checker cannot count by reading the code, so
+	 * the three helpers below are the one place that is explained and excused. The SQL passed in
+	 * is always a literal, or a literal plus a run of "%d" / "%s" placeholders, never user input.
+	 *
+	 * @param string $sql  Query with placeholders.
+	 * @param array  $args One value per placeholder, in order.
+	 */
+	private static function list_col( $sql, array $args ) {
+		global $wpdb;
+		return $wpdb->get_col( $wpdb->prepare( $sql, $args ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter -- placeholders built in step with the values.
+	}
+
+	/** Same as list_col(), returning rows. See list_col(). */
+	private static function list_rows( $sql, array $args ) {
+		global $wpdb;
+		return $wpdb->get_results( $wpdb->prepare( $sql, $args ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter -- placeholders built in step with the values.
+	}
+
+	/** Same as list_col(), for a write. See list_col(). */
+	private static function list_query( $sql, array $args ) {
+		global $wpdb;
+		return $wpdb->query( $wpdb->prepare( $sql, $args ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter -- placeholders built in step with the values.
+	}
+
 	/** SQL for a post's own rows in term_relationships (alias tr), with its arguments. */
 	private static function post_rels_where( $id ) {
 		global $wpdb;
@@ -1340,7 +1367,7 @@ If you were not expecting this, switch pushes off in Tools → LivePull and undo
 	private static function rows( $kind, $id ) {
 		global $wpdb;
 		$q    = function ( $sql, ...$args ) use ( $wpdb ) {
-			$rows = $wpdb->get_results( $wpdb->prepare( $sql, ...$args ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- each $sql below is a literal with placeholders.
+			$rows = self::list_rows( $sql, $args ); // each $sql below is a literal with placeholders.
 			return array_map( function ( $r ) {
 				return array_map( array( 'LivePull_Schema', 'pack' ), $r );
 			}, (array) $rows );
@@ -1396,7 +1423,7 @@ If you were not expecting this, switch pushes off in Tools → LivePull and undo
 		$clear      = function ( $kind, $id, $made ) use ( $wpdb, &$tt_touched ) {
 			if ( 'post' === $kind ) {
 				$prw = self::post_rels_where( $id );
-				foreach ( $wpdb->get_col( $wpdb->prepare( 'SELECT tr.term_taxonomy_id FROM %i tr WHERE ' . $prw[0], $wpdb->term_relationships, ...$prw[1] ) ) as $t ) { // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
+				foreach ( self::list_col( 'SELECT tr.term_taxonomy_id FROM %i tr WHERE ' . $prw[0], array_merge( array( $wpdb->term_relationships ), $prw[1] ) ) as $t ) {
 					$tt_touched[ (int) $t ] = true;
 				}
 				if ( $made ) {
@@ -1407,7 +1434,7 @@ If you were not expecting this, switch pushes off in Tools → LivePull and undo
 					$wpdb->delete( $wpdb->comments, array( 'comment_post_ID' => $id ) );
 				}
 				$wpdb->delete( $wpdb->postmeta, array( 'post_id' => $id ) );
-				$wpdb->query( $wpdb->prepare( 'DELETE tr FROM %i tr WHERE ' . $prw[0], $wpdb->term_relationships, ...$prw[1] ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
+				self::list_query( 'DELETE tr FROM %i tr WHERE ' . $prw[0], array_merge( array( $wpdb->term_relationships ), $prw[1] ) );
 				$wpdb->delete( $wpdb->posts, array( 'ID' => $id ) );
 				clean_post_cache( $id );
 			} else {
@@ -1420,7 +1447,7 @@ If you were not expecting this, switch pushes off in Tools → LivePull and undo
 				}
 				// The term's own language and translation-group links (object_id is the term).
 				$tax = self::term_object_taxonomies();
-				foreach ( $wpdb->get_col( $wpdb->prepare( 'SELECT tr.term_taxonomy_id FROM %i tr JOIN %i tt ON tt.term_taxonomy_id = tr.term_taxonomy_id WHERE tr.object_id = %d AND tt.taxonomy IN (' . implode( ',', array_fill( 0, count( $tax ), '%s' ) ) . ')', $wpdb->term_relationships, $wpdb->term_taxonomy, $id, ...$tax ) ) as $t ) { // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
+				foreach ( self::list_col( 'SELECT tr.term_taxonomy_id FROM %i tr JOIN %i tt ON tt.term_taxonomy_id = tr.term_taxonomy_id WHERE tr.object_id = %d AND tt.taxonomy IN (' . implode( ',', array_fill( 0, count( $tax ), '%s' ) ) . ')', array_merge( array( $wpdb->term_relationships, $wpdb->term_taxonomy, $id ), $tax ) ) as $t ) {
 					$tt_touched[ (int) $t ] = true;
 					$wpdb->delete( $wpdb->term_relationships, array( 'object_id' => $id, 'term_taxonomy_id' => (int) $t ) );
 				}
@@ -1454,7 +1481,7 @@ If you were not expecting this, switch pushes off in Tools → LivePull and undo
 		foreach ( array_keys( $objects ) as $o ) {
 			if ( 0 === strpos( $o, 'post:' ) ) {
 				$pid          = (int) substr( $o, 5 );
-				$hold[ $pid ] = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE post_id = %d AND meta_key IN (' . implode( ',', array_fill( 0, count( $owned ), '%s' ) ) . ')', $wpdb->postmeta, $pid, ...$owned ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
+				$hold[ $pid ] = self::list_rows( 'SELECT * FROM %i WHERE post_id = %d AND meta_key IN (' . implode( ',', array_fill( 0, count( $owned ), '%s' ) ) . ')', array_merge( array( $wpdb->postmeta, $pid ), $owned ) );
 				$hold_t[ $pid ] = self::owned_links( $pid );
 			}
 		}
@@ -2002,7 +2029,7 @@ If you were not expecting this, switch pushes off in Tools → LivePull and undo
 			return $other( $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM %i WHERE post_parent = %d AND post_type NOT IN ('revision','attachment')", $wpdb->posts, $id ) ) );
 		}
 		$tax = self::term_object_taxonomies();
-		return $other( $wpdb->get_col( $wpdb->prepare( 'SELECT tr.object_id FROM %i tr JOIN %i tt ON tt.term_taxonomy_id = tr.term_taxonomy_id WHERE tt.term_id = %d AND tt.taxonomy NOT IN (' . implode( ',', array_fill( 0, count( $tax ), '%s' ) ) . ')', $wpdb->term_relationships, $wpdb->term_taxonomy, $id, ...$tax ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders only.
+		return $other( self::list_col( 'SELECT tr.object_id FROM %i tr JOIN %i tt ON tt.term_taxonomy_id = tr.term_taxonomy_id WHERE tt.term_id = %d AND tt.taxonomy NOT IN (' . implode( ',', array_fill( 0, count( $tax ), '%s' ) ) . ')', array_merge( array( $wpdb->term_relationships, $wpdb->term_taxonomy, $id ), $tax ) ) );
 	}
 
 	/**
@@ -2049,12 +2076,12 @@ If you were not expecting this, switch pushes off in Tools → LivePull and undo
 		}
 		$where = implode( ' OR ', array_fill( 0, count( $like ), 'p.post_content LIKE %s' ) );
 		$mwher = implode( ' OR ', array_fill( 0, count( $like ), 'm.meta_value LIKE %s' ) );
-		$users = $wpdb->get_col( $wpdb->prepare( "SELECT p.ID FROM %i p WHERE {$where_scope} AND p.post_type NOT IN ('revision','attachment') AND ( {$where} )", array_merge( array( $wpdb->posts, $since, (int) $scope['after_id'] ), $like ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders and integers only.
+		$users = self::list_col( "SELECT p.ID FROM %i p WHERE {$where_scope} AND p.post_type NOT IN ('revision','attachment') AND ( {$where} )", array_merge( array( $wpdb->posts, $since, (int) $scope['after_id'] ), $like ) );
 		if ( $other( $users ) ) {
 			return true;
 		}
 		// Builder data in meta, only for posts changed since (keeps this quick on big sites).
-		$users = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT m.post_id FROM %i m JOIN %i p ON p.ID = m.post_id WHERE {$where_scope} AND p.post_type NOT IN ('revision','attachment') AND m.meta_key NOT LIKE %s AND ( {$mwher} )", array_merge( array( $wpdb->postmeta, $wpdb->posts, $since, (int) $scope['after_id'], '\\_wp\\_%' ), $like ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- placeholders and integers only.
+		$users = self::list_col( "SELECT DISTINCT m.post_id FROM %i m JOIN %i p ON p.ID = m.post_id WHERE {$where_scope} AND p.post_type NOT IN ('revision','attachment') AND m.meta_key NOT LIKE %s AND ( {$mwher} )", array_merge( array( $wpdb->postmeta, $wpdb->posts, $since, (int) $scope['after_id'], '\\_wp\\_%' ), $like ) );
 		return $other( $users );
 	}
 

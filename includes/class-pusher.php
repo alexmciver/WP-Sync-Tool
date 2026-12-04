@@ -349,7 +349,7 @@ final class LivePull_Pusher {
 		if ( '' === $lock ) {
 			return new WP_Error( 'livepull_locked', 'A pull, copy or push is already running on this site. Try again when it has finished.' );
 		}
-		$log_mark = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) );
+		$log_mark = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- LivePull's own change-log table; the current position must be read fresh, never cached.
 
 		$maps  = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
 		$items = array();
@@ -669,6 +669,7 @@ final class LivePull_Pusher {
 		global $wpdb;
 		$maps  = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
 		$again = array();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- LivePull's own change-log table; must be read fresh, never cached.
 		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE source = 'local' AND id > %d", LivePull_Config::table(), (int) $state['log_mark'] ) ) as $r ) {
 			$again[ $r->object_type . ':' . $r->sync_id ] = true;
 		}
