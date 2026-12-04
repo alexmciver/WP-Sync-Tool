@@ -119,6 +119,10 @@ wp --path="$LOCAL" livepull pull --skip-backup 2>&1 | tail -3
 say "   Checking on local"
 run_phase "$LOCAL" verify | tee "$WORK/out-verify.txt"; count "$WORK/out-verify.txt"
 
+say "   Waiting count ignores logged settings a pull would skip"
+run_phase "$LIVE" log_nonpulled_option
+run_phase "$LOCAL" verify_waiting | tee "$WORK/out-waiting.txt"; count "$WORK/out-waiting.txt"
+
 say "2. Changing content on live (edits, deletions, conflicts)"
 run_phase "$LOCAL" local_change > /dev/null
 run_phase "$LIVE" change | grep -v PASS || true
