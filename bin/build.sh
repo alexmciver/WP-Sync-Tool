@@ -22,6 +22,7 @@ build() { # edition
 		rm "$dir/includes/class-unfiltered.php"
 		sed -i '/^ \* Update URI:/d' "$dir/livepull.php"
 		python3 "$ROOT/bin/org-edition-readme.py" "$dir/readme.txt"
+		python3 "$ROOT/bin/org-edition-support-readme.py" "$dir/readme.txt"
 	else
 		cp "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$dir/"
 	fi
