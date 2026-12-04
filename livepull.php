@@ -46,6 +46,11 @@ if ( file_exists( $livepull_dir . 'class-updater.php' ) ) {
 	require_once $livepull_dir . 'class-updater.php';
 	LivePull_Updater::init();
 }
+// Unfiltered HTML during a pull: only in the GitHub download. The WordPress.org zip omits this
+// file, so trusted() is always false and every save goes through wp_kses_post().
+if ( file_exists( $livepull_dir . 'class-unfiltered.php' ) ) {
+	require_once $livepull_dir . 'class-unfiltered.php';
+}
 
 LivePull_Logger::init();
 LivePull_Rest::init();
