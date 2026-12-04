@@ -1095,7 +1095,7 @@ final class LivePull_Admin {
 				esc_url( admin_url( 'nav-menus.php?action=edit&menu=' . $menu_id ) ),
 				esc_html( sprintf( /* translators: %s: menu name */ __( 'Menu "%s"', 'livepull' ), $name ) ),
 				esc_html( $what ),
-				implode( '', array_map( function ( $l ) { return '<li>' . esc_html( $l ) . '</li>'; }, $links ) ),
+				wp_kses( implode( '', array_map( function ( $l ) { return '<li>' . esc_html( $l ) . '</li>'; }, $links ) ), array( 'li' => array() ) ),
 				esc_html__( 'Changed on live and on this site. Use live\'s menu, or keep yours.', 'livepull' ),
 				esc_html__( 'Use live menu', 'livepull' ),
 				esc_html__( 'Keep mine', 'livepull' )
