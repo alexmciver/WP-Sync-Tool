@@ -6,6 +6,10 @@ name: Release
 # Every download is signed with the repository secret LIVEPULL_SIGNING_KEY. Without it the
 # job stops at "Sign" and nothing is published, on purpose: installed copies refuse
 # unsigned updates. See SECURITY.md.
+#
+# Signing and publishing run in the "release" GitHub Environment. Add required reviewers
+# on that environment (Settings → Environments) so a push to main cannot publish or use
+# the signing key on its own.
 
 on:
   push:
@@ -13,19 +17,16 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      skip: ${{ steps.exists.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: '8.3'
-          extensions: sodium, zip
-          tools: none
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Read version
         id: v
@@ -43,49 +44,90 @@ jobs:
         id: exists
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
         run: |
-          if gh release view "v${{ steps.v.outputs.version }}" >/dev/null 2>&1; then
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          extensions: sodium, zip
+          tools: none
+
       - name: Build
-        if: steps.exists.outputs.skip != 'true' || github.event_name == 'workflow_dispatch'
         run: |
           bin/build.sh
           # The build also makes a copy without the updater, used only for Plugin Check in the
-          # Tests workflow. It isn't published.
+          # Tests workflow. It isn't published with the GitHub release.
           rm -f dist/livepull-wordpress-org.zip*
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: livepull-unsigned
+          path: dist/*
+          if-no-files-found: error
+
+  sign-and-publish:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.skip != 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          extensions: sodium
+          tools: none
+
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: livepull-unsigned
+          path: dist
 
       # Every download is signed so the plugin's updater can tell it really came from here.
       # Needs the repository secret LIVEPULL_SIGNING_KEY (Settings → Secrets → Actions).
       - name: Sign
-        if: steps.exists.outputs.skip != 'true' || github.event_name == 'workflow_dispatch'
         env:
           LIVEPULL_SIGNING_KEY: ${{ secrets.LIVEPULL_SIGNING_KEY }}
         run: php bin/sign.php dist/*.zip
 
       - name: Publish GitHub release
-        if: steps.exists.outputs.skip != 'true'
+        if: needs.prepare.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           # Release notes: this version's CHANGELOG section, else the commit message.
-          awk -v v="## ${{ steps.v.outputs.version }}" 'index($0,v)==1{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > changes.txt
+          awk -v v="## ${VERSION}" 'index($0,v)==1{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > changes.txt
           [ -s changes.txt ] || git log -1 --format=%B > changes.txt
           { cat .github/release-header.md; echo; cat changes.txt; } > notes.txt
-          gh release create "v${{ steps.v.outputs.version }}" dist/*.zip dist/*.sha256 dist/*.sig \
-            --title "LivePull ${{ steps.v.outputs.version }}" \
+          gh release create "v${VERSION}" dist/*.zip dist/*.sha256 dist/*.sig \
+            --title "LivePull ${VERSION}" \
             --target "$GITHUB_SHA" \
             --notes-file notes.txt
 
       # Started by hand (Actions → Release → Run workflow) for a version that's already
       # released: refresh its downloads and notes.
       - name: Refresh existing GitHub release
-        if: steps.exists.outputs.skip == 'true' && github.event_name == 'workflow_dispatch'
+        if: needs.prepare.outputs.skip == 'true' && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          awk -v v="## ${{ steps.v.outputs.version }}" 'index($0,v)==1{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > changes.txt
+          awk -v v="## ${VERSION}" 'index($0,v)==1{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > changes.txt
           { cat .github/release-header.md; echo; cat changes.txt; } > notes.txt
-          gh release upload "v${{ steps.v.outputs.version }}" dist/*.zip dist/*.sha256 dist/*.sig --clobber
-          gh release edit "v${{ steps.v.outputs.version }}" --notes-file notes.txt
+          gh release upload "v${VERSION}" dist/*.zip dist/*.sha256 dist/*.sig --clobber
+          gh release edit "v${VERSION}" --notes-file notes.txt
