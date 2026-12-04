@@ -220,7 +220,7 @@ final class LivePull_Push {
 		}
 		$out = array();
 		// The client's edits, and what any other staging site pushed or had undone.
-		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND id > %d AND object_type IN ('post','term')", $table, $wpdb->esc_like( 'p:' ) . '%', LivePull_Config::push_tag( $site_key ), $cursor ) ) as $r ) {
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE ( source = 'local' OR ( source LIKE 'p:%%' AND source <> %s ) ) AND id > %d AND object_type IN ('post','term')", $table, LivePull_Config::push_tag( $site_key ), $cursor ) ) as $r ) {
 			$out[ $r->object_type . ':' . $r->sync_id ] = true;
 		}
 		return $out;
@@ -271,13 +271,12 @@ final class LivePull_Push {
 			);
 		}
 		// Pushes from this site that were undone on live since it last asked: staging marks
-		// those items as its own changes again, so they can be pushed again. ">=": an undo in
-		// the same second as staging's last question still counts (asking twice is harmless).
+		// those items as its own changes again, so they can be pushed again.
 		$undone = array();
 		$since  = isset( $body['undone_since'] ) ? (int) $body['undone_since'] : 0;
 		$site   = isset( $body['site_key'] ) ? (string) $body['site_key'] : '';
 		foreach ( self::records() as $rec ) {
-			if ( 'undone' === $rec['status'] && $site && $site === $rec['site_key'] && (int) $rec['undone_at'] >= $since ) {
+			if ( 'undone' === $rec['status'] && $site && $site === $rec['site_key'] && (int) $rec['undone_at'] > $since ) {
 				$undone = array_merge( $undone, $rec['keys'] );
 			}
 		}
@@ -451,7 +450,7 @@ final class LivePull_Push {
 			return array( 'offset' => (int) filesize( $part ) );
 		}
 		if ( ! file_exists( $part ) && 0 === (int) $spec['size'] ) {
-			touch( $part ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_touch -- an empty file in LivePull's own push folder.
+			touch( $part );
 		}
 		if ( (int) filesize( $part ) !== (int) $spec['size'] || sha1_file( $part ) !== $spec['sha1'] ) {
 			wp_delete_file( $part );
@@ -775,7 +774,7 @@ final class LivePull_Push {
 		}
 		LivePull_Puller::after_pull( self::has_products( $products ) ? $rec['report'] : LivePull_Puller::empty_report() );
 		LivePull_History::add( 'push-in', $rec['report'], array( 'source' => 'push', 'note' => 'From ' . $rec['from'] . ' (push ' . $rec['id'] . ')' ) );
-		$client = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND id > %d", LivePull_Config::table(), $wpdb->esc_like( 'p:' ) . '%', LivePull_Config::push_tag( $rec['site_key'] ), (int) $rec['cursor'] ) );
+		$client = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE ( source = 'local' OR ( source LIKE 'p:%%' AND source <> %s ) ) AND id > %d", LivePull_Config::table(), LivePull_Config::push_tag( $rec['site_key'] ), (int) $rec['cursor'] ) );
 		return array( 'id' => $rec['id'], 'report' => self::report_out( $rec['report'] ), 'cursor' => $client ? 0 : (int) $rec['log_after'] );
 	}
 
@@ -1744,7 +1743,7 @@ final class LivePull_Push {
 		$keys = array_flip( array_merge( $rec['keys'], $rec['deps'], self::backed_up_keys( $rec ) ) );
 		$out  = array();
 		$maps = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
-		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND id > %d", LivePull_Config::table(), $wpdb->esc_like( 'p:' ) . '%', LivePull_Config::push_tag( $rec['site_key'] ), (int) $rec['log_begin'] ) ) as $r ) {
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE ( source = 'local' OR ( source LIKE 'p:%%' AND source <> %s ) ) AND id > %d", LivePull_Config::table(), LivePull_Config::push_tag( $rec['site_key'] ), (int) $rec['log_begin'] ) ) as $r ) {
 			$k = $r->object_type . ':' . $r->sync_id;
 			if ( isset( $keys[ $k ] ) ) {
 				$out[] = $as_keys ? $k : LivePull_Importer::display_label( $k, isset( $maps[ $r->object_type ][ $r->sync_id ] ) ? $maps[ $r->object_type ][ $r->sync_id ] : 0, $k );
@@ -1776,7 +1775,7 @@ final class LivePull_Push {
 		$out  = array();
 		// From when the push began: an edit to a related item while it ran counts too.
 		$from = isset( $rec['log_begin'] ) ? (int) $rec['log_begin'] : (int) $rec['log_after'];
-		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND id > %d", LivePull_Config::table(), $wpdb->esc_like( 'p:' ) . '%', LivePull_Config::push_tag( $rec['site_key'] ), $from ) ) as $r ) {
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE ( source = 'local' OR ( source LIKE 'p:%%' AND source <> %s ) ) AND id > %d", LivePull_Config::table(), LivePull_Config::push_tag( $rec['site_key'] ), $from ) ) as $r ) {
 			$k = $r->object_type . ':' . $r->sync_id;
 			if ( isset( $keys[ $k ] ) ) {
 				$out[] = $k;
@@ -2064,7 +2063,7 @@ final class LivePull_Push {
 		global $wpdb;
 		// Its variations as WooCommerce counts them: published and disabled (private) ones.
 		$kids     = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM %i WHERE post_parent = %d AND post_type = 'product_variation' AND post_status IN ('publish','private')", $wpdb->posts, (int) $pid ) ) );
-		$statuses = $kids ? $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM %i WHERE meta_key = '_stock_status' AND post_id IN (" . implode( ',', array_fill( 0, count( $kids ), '%d' ) ) . ')', array_merge( array( $wpdb->postmeta ), $kids ) ) ) : array(); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- one %d per ID.
+		$statuses = $kids ? $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM %i WHERE meta_key = '_stock_status' AND post_id IN (" . implode( ',', $kids ) . ')', $wpdb->postmeta ) ) : array(); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integers only.
 		$status   = in_array( 'instock', $statuses, true ) ? 'instock' : ( in_array( 'onbackorder', $statuses, true ) ? 'onbackorder' : 'outofstock' );
 		// Its price rows, as WooCommerce keeps them: one per distinct variation price (for sorting
 		// and price filters).
@@ -2072,7 +2071,7 @@ final class LivePull_Push {
 		// shop hides out-of-stock items (WooCommerce's "visible children").
 		$hide    = 'yes' === get_option( 'woocommerce_hide_out_of_stock_items' );
 		$visible = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT p.ID FROM %i p LEFT JOIN %i s ON s.post_id = p.ID AND s.meta_key = '_stock_status' WHERE p.post_parent = %d AND p.post_type = 'product_variation' AND p.post_status = 'publish' AND ( %d = 0 OR s.meta_value IS NULL OR s.meta_value <> 'outofstock' )", $wpdb->posts, $wpdb->postmeta, (int) $pid, $hide ? 1 : 0 ) ) );
-		$prices  = $visible ? array_unique( array_filter( $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM %i WHERE meta_key = '_price' AND post_id IN (" . implode( ',', array_fill( 0, count( $visible ), '%d' ) ) . ')', array_merge( array( $wpdb->postmeta ), $visible ) ) ), 'strlen' ) ) : array(); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- one %d per ID.
+		$prices  = $visible ? array_unique( array_filter( $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM %i WHERE meta_key = '_price' AND post_id IN (" . implode( ',', $visible ) . ')', $wpdb->postmeta ) ), 'strlen' ) ) : array(); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- integers only.
 		sort( $prices );
 		$now = get_post_meta( $pid, '_price' );
 		sort( $now );

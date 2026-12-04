@@ -153,10 +153,9 @@ final class LivePull_Rest {
 				// A failure must not print a database error into the reply on debug sites.
 				$quiet = $wpdb->suppress_errors( true );
 				$n     = $wpdb->get_var( $wpdb->prepare(
-					"SELECT COUNT(*) FROM ( SELECT DISTINCT object_type, sync_id FROM %i WHERE id > %d AND ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s ) AS w",
+					"SELECT COUNT(*) FROM ( SELECT DISTINCT object_type, sync_id FROM %i WHERE id > %d AND ( source = 'local' OR ( source LIKE 'p:%%' AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s ) AS w",
 					LivePull_Config::table(),
 					$after,
-					$wpdb->esc_like( 'p:' ) . '%',
 					LivePull_Config::push_tag( (string) $r->get_header( 'X-LivePull-Site' ) ),
 					empty( $r['comments'] ) ? 'comment' : ''
 				) );
@@ -192,11 +191,10 @@ final class LivePull_Rest {
 		$rows  = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT id, object_type, sync_id, object_id, action FROM %i
-				 WHERE id > %d AND ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s
+				 WHERE id > %d AND ( source = 'local' OR ( source LIKE 'p:%%' AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s
 				 ORDER BY id ASC LIMIT %d",
 				LivePull_Config::table(),
 				$after,
-				$wpdb->esc_like( 'p:' ) . '%',
 				$own,
 				$skip,
 				$limit + 1

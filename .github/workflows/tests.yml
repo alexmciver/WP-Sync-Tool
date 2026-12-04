@@ -31,6 +31,14 @@ jobs:
       - uses: WordPress/plugin-check-action@v1
         with:
           build-dir: build/livepull
+          # WordPress.org style rules that LivePull's code deliberately doesn't follow (it isn't
+          # on WordPress.org): fixed LIKE patterns, IN lists of integer IDs, an empty file in its
+          # own work folder, and a list of links each escaped as it's built.
+          ignore-codes: |
+            WordPress.DB.PreparedSQLPlaceholders.LikeWildcardsInQuery
+            WordPress.DB.PreparedSQL.NotPrepared
+            WordPress.WP.AlternativeFunctions.file_system_operations_touch
+            WordPress.Security.EscapeOutput.OutputNotEscaped
 
   e2e:
     name: End-to-end (PHP ${{ matrix.php }})
