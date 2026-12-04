@@ -595,32 +595,37 @@ class LivePull_CLI {
 	 * [--expires=<when>]
 	 * : When pushes switch themselves off.
 	 * ---
-	 * default: 1d
+	 * default: 1h
 	 * options:
 	 *   - 1h
 	 *   - 1d
 	 *   - 7d
-	 *   - 30d
-	 *   - never
 	 * ---
+	 *
+	 * [--scripts]
+	 * : Allow scripts and unfiltered HTML in the next push. Off unless you pass this.
 	 *
 	 * @subcommand push-allow
 	 */
 	public function push_allow( $args, $assoc ) {
-		$ttl  = array( '1h' => HOUR_IN_SECONDS, '1d' => DAY_IN_SECONDS, '7d' => 7 * DAY_IN_SECONDS, '30d' => 30 * DAY_IN_SECONDS, 'never' => 0 );
-		$when = isset( $assoc['expires'] ) ? $assoc['expires'] : '1d';
+		$ttl  = array(
+			'1h' => HOUR_IN_SECONDS,
+			'1d' => DAY_IN_SECONDS,
+			'7d' => 7 * DAY_IN_SECONDS,
+		);
+		$when = isset( $assoc['expires'] ) ? $assoc['expires'] : '1h';
 		if ( ! isset( $ttl[ $when ] ) ) {
-			WP_CLI::error( 'Use --expires=1h, 1d, 7d, 30d or never.' );
+			WP_CLI::error( 'Use --expires=1h, 1d or 7d.' );
 		}
 		if ( ! current_user_can( 'manage_options' ) ) {
 			WP_CLI::error( 'Run this as an administrator: add --user=<admin>. Pushes are written with that administrator\'s permissions.' );
 		}
-		$code = LivePull_Push::enable( $ttl[ $when ] );
+		$code = LivePull_Push::enable( $ttl[ $when ], (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'scripts', false ) );
 		if ( is_wp_error( $code ) ) {
 			WP_CLI::error( $code->get_error_message() );
 		}
 		WP_CLI::log( $code );
-		WP_CLI::success( 'Pushes allowed' . ( $ttl[ $when ] ? ' for ' . $when : '' ) . '. Paste the code above on staging with `wp livepull push-connect <code>`.' );
+		WP_CLI::success( 'Pushes allowed for ' . $when . '. Paste the code above on staging with `wp livepull push-connect <code>`.' );
 	}
 
 	/**

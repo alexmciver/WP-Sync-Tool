@@ -6,8 +6,10 @@
  * Safety model (every step is on by default; none can be skipped from staging):
  *  - A separate push key, off until an administrator here switches pushes on, optionally
  *    expiring. It is stored only as a hash. The read-only pull key can never push.
- *  - Writes run as the administrator who switched pushes on (WordPress's own rules apply,
- *    e.g. unfiltered HTML), and only over https unless this is a development host.
+ *  - Writes run as the administrator who switched pushes on, and only over https unless
+ *    this is a development host. Incoming HTML is filtered (wp_kses_post) unless that
+ *    administrator has ticked "Allow scripts in the next push" on live. The push code
+ *    expires after at most 7 days.
  *  - Conflict check: an item the client changed on live after staging's last pull is refused
  *    unless staging explicitly forces it.
  *  - Before writing, the exact database rows of every object the push will change (and what a
@@ -46,38 +48,85 @@ final class LivePull_Push {
 		return is_array( $s ) ? $s : array();
 	}
 
+	/**
+	 * Unix timestamp when this push code stops working, capped at 7 days from when it was made.
+	 *
+	 * @param array|null $s Push settings, or null to read them from the database.
+	 * @return int
+	 */
+	public static function expires_at( $s = null ) {
+		$s = is_array( $s ) ? $s : self::settings();
+		if ( empty( $s['hash'] ) ) {
+			return 0;
+		}
+		$created = ! empty( $s['created'] ) ? (int) $s['created'] : 0;
+		$max     = $created ? $created + 7 * DAY_IN_SECONDS : time();
+		$exp     = empty( $s['expires'] ) ? $max : (int) $s['expires'];
+		return min( $exp, $max );
+	}
+
 	/** Pushes are switched on, not expired, and the administrator who allowed them still is one. */
 	public static function enabled() {
 		$s = self::settings();
-		return ! empty( $s['hash'] ) && ( empty( $s['expires'] ) || (int) $s['expires'] > time() );
+		return ! empty( $s['hash'] ) && self::expires_at( $s ) > time();
+	}
+
+	/** Whether the next incoming push may keep scripts and unfiltered HTML. */
+	public static function scripts_allowed() {
+		$s = self::settings();
+		return ! empty( $s['allow_scripts'] );
+	}
+
+	/**
+	 * Allow or refuse unfiltered HTML on the next push, without making a new push code.
+	 *
+	 * @param bool $on Tick (true) or clear (false).
+	 */
+	public static function set_scripts_allowed( $on ) {
+		$s = self::settings();
+		if ( empty( $s['hash'] ) ) {
+			return;
+		}
+		$s['allow_scripts'] = (bool) $on;
+		update_option( self::OPTION, $s, false );
 	}
 
 	/**
 	 * Switch pushes on and make a new push key (any older key stops working).
 	 *
-	 * @param int $ttl Seconds until it switches itself off (0 = until switched off).
+	 * @param int  $ttl            Seconds until it switches itself off (1 hour to 7 days).
+	 * @param bool $allow_scripts  Whether the next push may keep unfiltered HTML.
 	 * @return string|WP_Error the push code to paste on staging (shown once, never stored).
 	 */
-	public static function enable( $ttl ) {
+	public static function enable( $ttl, $allow_scripts = false ) {
 		$user = wp_get_current_user();
 		if ( ! $user || ! $user->exists() || ! user_can( $user, 'manage_options' ) ) {
 			return new WP_Error( 'livepull_push_user', 'Only an administrator can allow pushes.' );
 		}
-		$ttl = max( 0, (int) $ttl );
+		$ttl = (int) $ttl;
+		if ( $ttl < HOUR_IN_SECONDS || $ttl > 7 * DAY_IN_SECONDS ) {
+			return new WP_Error( 'livepull_push_ttl', 'Pushes can be allowed for between 1 hour and 7 days.' );
+		}
 		self::cleanup_stale( true ); // A push started with the old code can't carry on.
 		$key = wp_generate_password( 48, false );
 		update_option(
 			self::OPTION,
 			array(
-				'hash'    => hash( 'sha256', $key ),
-				'expires' => $ttl ? time() + $ttl : 0,
-				'user'    => (int) $user->ID,
-				'created' => time(),
+				'hash'          => hash( 'sha256', $key ),
+				'expires'       => time() + $ttl,
+				'user'          => (int) $user->ID,
+				'created'       => time(),
+				'allow_scripts' => (bool) $allow_scripts,
 			),
 			false
 		);
 		LivePull_Config::maybe_install();
-		return self::PREFIX . base64_encode( wp_json_encode( array( 'u' => home_url(), 'k' => $key, 'e' => $ttl ? time() + $ttl : 0 ) ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- a code to copy, not obfuscation.
+		$payload = array(
+			'u' => home_url(),
+			'k' => $key,
+			'e' => time() + $ttl,
+		);
+		return self::PREFIX . base64_encode( wp_json_encode( $payload ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- a code to copy, not obfuscation.
 	}
 
 	public static function disable() {
@@ -147,7 +196,7 @@ final class LivePull_Push {
 		if ( '' === $given || ! hash_equals( (string) $s['hash'], hash( 'sha256', $given ) ) ) {
 			return self::error( 'livepull_push_forbidden', 'The push key isn\'t valid (it may have been replaced). Copy a new push code from Tools → LivePull on live.', 403 );
 		}
-		if ( ! empty( $s['expires'] ) && (int) $s['expires'] <= time() ) {
+		if ( self::expires_at( $s ) <= time() ) {
 			return self::error( 'livepull_push_expired', 'Pushes to the live site have expired. Switch them on again in Tools → LivePull on live.', 403 );
 		}
 		if ( 'https' === wp_parse_url( home_url(), PHP_URL_SCHEME ) && ! is_ssl() ) {
@@ -398,6 +447,7 @@ final class LivePull_Push {
 			'time'          => time(),
 			'active'        => time(),
 			'user'          => $user ? $user->user_login : '',
+			'ip'            => self::request_ip(),
 			'from'          => esc_url_raw( $staging['home'] ),
 			'staging'       => array_map( 'esc_url_raw', array_intersect_key( $staging, array_flip( array( 'home', 'siteurl', 'upload_baseurl' ) ) ) ),
 			'site_key'      => $site_key,
@@ -774,8 +824,85 @@ final class LivePull_Push {
 		}
 		LivePull_Puller::after_pull( self::has_products( $products ) ? $rec['report'] : LivePull_Puller::empty_report() );
 		LivePull_History::add( 'push-in', $rec['report'], array( 'source' => 'push', 'note' => 'From ' . $rec['from'] . ' (push ' . $rec['id'] . ')' ) );
+		self::remember_push( $rec );
+		self::notify_finished( $rec );
 		$client = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND id > %d", LivePull_Config::table(), $wpdb->esc_like( 'p:' ) . '%', LivePull_Config::push_tag( $rec['site_key'] ), (int) $rec['cursor'] ) );
 		return array( 'id' => $rec['id'], 'report' => self::report_out( $rec['report'] ), 'cursor' => $client ? 0 : (int) $rec['log_after'] );
+	}
+
+	/** The connecting address as the web server saw it (not X-Forwarded-For, which can be spoofed). */
+	private static function request_ip() {
+		$ip = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
+		return filter_var( $ip, FILTER_VALIDATE_IP ) ? $ip : '';
+	}
+
+	/**
+	 * Keep "last push from … at …" on the live settings screen, and require the scripts tick again.
+	 *
+	 * @param array $rec The finished push record.
+	 */
+	private static function remember_push( array $rec ) {
+		$s = self::settings();
+		if ( empty( $s['hash'] ) ) {
+			return;
+		}
+		$s['last_at']       = isset( $rec['finished'] ) ? (int) $rec['finished'] : time();
+		$s['last_ip']       = isset( $rec['ip'] ) ? (string) $rec['ip'] : '';
+		$s['last_from']     = isset( $rec['from'] ) ? (string) $rec['from'] : '';
+		$s['allow_scripts'] = false;
+		update_option( self::OPTION, $s, false );
+	}
+
+	/**
+	 * Email the administrator who allowed pushes, once the push has been written.
+	 *
+	 * @param array $rec The finished push record.
+	 */
+	private static function notify_finished( array $rec ) {
+		$s    = self::settings();
+		$user = ! empty( $s['user'] ) ? get_userdata( (int) $s['user'] ) : null;
+		$to   = ( $user && is_email( $user->user_email ) ) ? $user->user_email : get_option( 'admin_email' );
+		if ( ! is_email( $to ) ) {
+			return;
+		}
+		$when    = function_exists( 'wp_date' ) ? wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), (int) $rec['finished'] ) : gmdate( 'Y-m-d H:i:s', (int) $rec['finished'] ) . ' UTC';
+		$ip      = ! empty( $rec['ip'] ) ? $rec['ip'] : __( '(unknown)', 'livepull' );
+		$summary = LivePull_History::summary(
+			array(
+				'created_count' => count( isset( $rec['report']['created'] ) ? (array) $rec['report']['created'] : array() ),
+				'updated_count' => count( isset( $rec['report']['updated'] ) ? (array) $rec['report']['updated'] : array() ),
+				'deleted_count' => count( isset( $rec['report']['deleted'] ) ? (array) $rec['report']['deleted'] : array() ),
+				'files'         => isset( $rec['report']['files'] ) ? (int) $rec['report']['files'] : 0,
+			)
+		);
+		$subject = sprintf(
+			/* translators: %s: site name */
+			__( '[%s] LivePull received a push', 'livepull' ),
+			wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES )
+		);
+		$body = sprintf(
+			/* translators: 1: live URL, 2: staging URL, 3: time, 4: IP, 5: push id, 6: short summary */
+			__(
+				'LivePull accepted a push on %1$s.
+
+From: %2$s
+Time: %3$s
+IP address: %4$s
+Push: %5$s
+
+%6$s
+
+If you were not expecting this, switch pushes off in Tools → LivePull and undo the push.',
+				'livepull'
+			),
+			home_url(),
+			$rec['from'],
+			$when,
+			$ip,
+			$rec['id'],
+			$summary
+		);
+		wp_mail( $to, $subject, $body );
 	}
 
 	/** Staging gave up or hit an error: put live back. */
@@ -976,6 +1103,8 @@ final class LivePull_Push {
 
 	private static function importer( array $rec, array $items ) {
 		LivePull_Importer::reset_cache();
+		// Scripts stay filtered unless an administrator on live ticked the box for this push.
+		LivePull_Importer::force_filter( ! self::scripts_allowed() );
 		return new LivePull_Importer(
 			new LivePull_Push_Store( $items ),
 			$rec['staging'],
@@ -2189,9 +2318,19 @@ final class LivePull_Push {
 		return ! apply_filters( 'livepull_push_taxonomy', $ok, $tax );
 	}
 
-	/** Same kinds of file WordPress lets this administrator upload. */
+	/**
+	 * Kinds of file a push may write into uploads: WordPress's list, minus types a browser would run.
+	 *
+	 * @param string $path Relative path inside uploads.
+	 * @return bool
+	 */
 	private static function allowed_type( $path ) {
-		$check = wp_check_filetype( basename( (string) $path ), get_allowed_mime_types( wp_get_current_user() ) );
+		$ext  = strtolower( (string) pathinfo( (string) $path, PATHINFO_EXTENSION ) );
+		$deny = array( 'htm', 'html', 'xhtml', 'shtml', 'svg', 'svgz', 'xml', 'xsl', 'xslt', 'js', 'mjs', 'swf', 'class', 'exe', 'php' );
+		if ( '' === $ext || in_array( $ext, $deny, true ) ) {
+			return false;
+		}
+		$check = wp_check_filetype( basename( (string) $path ), get_allowed_mime_types() );
 		return ! empty( $check['ext'] ) && ! empty( $check['type'] );
 	}
 }

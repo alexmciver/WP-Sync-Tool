@@ -118,7 +118,7 @@ Settings that look like credentials (API keys, including WordPress's AI connecto
 
 When the work on staging is ready, push it to live instead of redoing it by hand or copying the database up.
 
-**Allow it on live first.** On live: *Tools → LivePull* → **Allow pushes**, and choose how long for (1 hour, 1 day, 7 days, 30 days or until you switch it off). Live shows a **push code** once; paste it into staging under *Tools → LivePull → Push to live*. The push code is a separate key from the one used for pulls, and **Switch pushes off** on live stops it working straight away.
+**Allow it on live first.** On live: *Tools → LivePull* → **Allow pushes**, and choose how long for (1 hour, 1 day or 7 days; 1 hour is the default, and a code never lasts more than 7 days). Incoming scripts are filtered unless you tick **Allow scripts in the next push** on live. Live shows a **push code** once; paste it into staging under *Tools → LivePull → Push to live*. The push code is a separate key from the one used for pulls, and **Switch pushes off** on live stops it working straight away. After each accepted push, live emails the administrator who allowed it and shows when it arrived and from which address.
 
 **Choose what goes.** *Check what to push* lists everything changed on staging since your last pull (new, edited and deleted pages, posts, media, menus, categories and tags), with a tick box for each.
 

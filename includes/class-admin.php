@@ -128,14 +128,21 @@ final class LivePull_Admin {
 			wp_safe_redirect( self::url( array( 'tab' => 'settings', 'msg' => 'groups' ) ) );
 			exit;
 		} elseif ( 'push_allow' === $do ) {
-			$ttls = array( '1h' => HOUR_IN_SECONDS, '1d' => DAY_IN_SECONDS, '7d' => 7 * DAY_IN_SECONDS, '30d' => 30 * DAY_IN_SECONDS, 'never' => 0 );
-			$when = isset( $_POST['expires'] ) ? sanitize_key( wp_unslash( $_POST['expires'] ) ) : '1d';
-			$code = LivePull_Push::enable( isset( $ttls[ $when ] ) ? $ttls[ $when ] : DAY_IN_SECONDS );
+			$ttls = array(
+				'1h' => HOUR_IN_SECONDS,
+				'1d' => DAY_IN_SECONDS,
+				'7d' => 7 * DAY_IN_SECONDS,
+			);
+			$when = isset( $_POST['expires'] ) ? sanitize_key( wp_unslash( $_POST['expires'] ) ) : '1h';
+			$code = LivePull_Push::enable( isset( $ttls[ $when ] ) ? $ttls[ $when ] : HOUR_IN_SECONDS, ! empty( $_POST['allow_scripts'] ) );
 			if ( ! is_wp_error( $code ) ) {
 				// Shown once, on the next screen, to this administrator only.
 				set_transient( 'livepull_push_code_' . get_current_user_id(), $code, 10 * MINUTE_IN_SECONDS );
 			}
 			$msg = 'pushon';
+		} elseif ( 'push_scripts' === $do ) {
+			LivePull_Push::set_scripts_allowed( ! empty( $_POST['allow_scripts'] ) );
+			$msg = 'saved';
 		} elseif ( 'push_off' === $do ) {
 			LivePull_Push::disable();
 			$msg = 'pushoff';
@@ -403,12 +410,38 @@ final class LivePull_Admin {
 			<?php if ( $on ) : ?>
 				<p class="livepull-statusline is-ok"><span class="livepull-dot"></span>
 					<?php
-					echo esc_html( empty( $s['expires'] )
-						? __( 'Pushes are allowed until you switch them off.', 'livepull' )
+					$until = LivePull_Push::expires_at( $s );
+					if ( $until > time() ) {
 						/* translators: %s: how long until pushes switch off */
-						: sprintf( __( 'Pushes are allowed for another %s.', 'livepull' ), human_time_diff( time(), (int) $s['expires'] ) ) );
+						$status = sprintf( __( 'Pushes are allowed for another %s.', 'livepull' ), human_time_diff( time(), $until ) );
+					} else {
+						$status = __( 'Pushes have expired. Allow them again to make a new push code.', 'livepull' );
+					}
+					echo esc_html( $status );
 					?>
 				</p>
+				<?php if ( ! empty( $s['last_at'] ) ) : ?>
+					<p class="description">
+						<?php
+						echo esc_html(
+							sprintf(
+								/* translators: 1: staging URL, 2: how long ago, 3: IP address */
+								__( 'Last push from %1$s %2$s ago%3$s.', 'livepull' ),
+								! empty( $s['last_from'] ) ? $s['last_from'] : __( 'an unknown site', 'livepull' ),
+								human_time_diff( (int) $s['last_at'] ),
+								! empty( $s['last_ip'] ) ? ' (' . $s['last_ip'] . ')' : ''
+							)
+						);
+						?>
+					</p>
+				<?php endif; ?>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+					<?php wp_nonce_field( 'livepull_save' ); ?>
+					<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="push_scripts">
+					<p><label><input type="checkbox" name="allow_scripts" value="1" <?php checked( LivePull_Push::scripts_allowed() ); ?>>
+						<?php esc_html_e( 'Allow scripts and unfiltered HTML in the next push (ticked here, not on staging). Cleared after that push.', 'livepull' ); ?></label>
+						<button class="button"><?php esc_html_e( 'Save', 'livepull' ); ?></button></p>
+				</form>
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="livepull-inline">
 					<?php wp_nonce_field( 'livepull_save' ); ?>
 					<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="push_off">
@@ -420,14 +453,14 @@ final class LivePull_Admin {
 					<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="push_allow">
 					<p><label for="livepull-push-expires"><?php esc_html_e( 'Allow pushes for', 'livepull' ); ?></label>
 						<select name="expires" id="livepull-push-expires">
-							<option value="1h"><?php esc_html_e( '1 hour', 'livepull' ); ?></option>
-							<option value="1d" selected><?php esc_html_e( '1 day', 'livepull' ); ?></option>
+							<option value="1h" selected><?php esc_html_e( '1 hour', 'livepull' ); ?></option>
+							<option value="1d"><?php esc_html_e( '1 day', 'livepull' ); ?></option>
 							<option value="7d"><?php esc_html_e( '7 days', 'livepull' ); ?></option>
-							<option value="30d"><?php esc_html_e( '30 days', 'livepull' ); ?></option>
-							<option value="never"><?php esc_html_e( 'Until I switch them off', 'livepull' ); ?></option>
 						</select>
 						<button class="button button-primary"><?php esc_html_e( 'Allow pushes', 'livepull' ); ?></button></p>
-					<p class="description"><?php esc_html_e( 'Pushes are written with your account\'s permissions. Allowing them again makes a new push code; the old one stops working.', 'livepull' ); ?></p>
+					<p><label><input type="checkbox" name="allow_scripts" value="1">
+						<?php esc_html_e( 'Allow scripts and unfiltered HTML in the next push (leave this unticked unless you need them).', 'livepull' ); ?></label></p>
+					<p class="description"><?php esc_html_e( 'Pushes are written with your account\'s permissions, but scripts are filtered unless you tick the box above. Allowing them again makes a new push code; the old one stops working. A push code lasts at most 7 days.', 'livepull' ); ?></p>
 				</form>
 			<?php endif; ?>
 
