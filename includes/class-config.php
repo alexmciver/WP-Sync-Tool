@@ -448,6 +448,7 @@ final class LivePull_Config {
 			'/^_fl_builder_.*_cache/',                         // Beaver Builder
 			'/^_brizy_.*(cache|compiled)/',                    // Brizy
 			'/^_siteorigin_panels_(css|cache)/',               // SiteOrigin
+			'/^_themeisle_gutenberg_block_(styles|stylesheet|fonts)$/', // Otter: CSS rebuilt (and re-saved) when a page is viewed
 			'/^_wpsl_/', '/^_transient_/',
 		) );
 		foreach ( $patterns as $re ) {
