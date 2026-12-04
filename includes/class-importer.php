@@ -1069,13 +1069,18 @@ final class LivePull_Importer {
 	}
 
 	/**
-	 * True when WordPress lets the person running the pull save unfiltered HTML (single-site
-	 * administrators, unless DISALLOW_UNFILTERED_HTML is set; super admins on multisite).
-	 * A pull is the same as that person saving the content themselves, so the same rule applies.
-	 * Pushes are filtered unless live has allowed scripts for this push.
+	 * True when this is the GitHub edition, filtering has not been forced for this request,
+	 * and WordPress lets the person running the pull save unfiltered HTML (single-site
+	 * administrators, unless DISALLOW_UNFILTERED_HTML is set; super admins on a network).
+	 * The WordPress.org edition never has LivePull_Unfiltered, so this is always false and
+	 * every save goes through wp_kses_post(). Pushes are filtered unless live has allowed
+	 * scripts for this push.
 	 */
 	public static function trusted() {
-		return empty( self::$force_filter ) && current_user_can( 'unfiltered_html' );
+		if ( ! class_exists( 'LivePull_Unfiltered', false ) ) {
+			return false;
+		}
+		return empty( self::$force_filter ) && LivePull_Unfiltered::allowed();
 	}
 
 	/**

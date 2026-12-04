@@ -2,7 +2,7 @@
 # Build LivePull into dist/:
 #
 #   livepull.zip                  The download: updates itself from GitHub releases.
-#   livepull-wordpress-org.zip    Same plugin without the self-updater or "Update URI" header.
+#   livepull-wordpress-org.zip    Same plugin without the self-updater, "Update URI" header, or unfiltered HTML path.
 #                                 Only used for Plugin Check in CI; never published.
 #   wp-sync.zip                   Placeholder for sites on the old WP Sync name.
 #
@@ -19,7 +19,9 @@ build() { # edition
 	cp "$ROOT/LICENSE" "$dir/license.txt"
 	if [ "$edition" = "wordpress-org" ]; then
 		rm "$dir/includes/class-updater.php"
+		rm "$dir/includes/class-unfiltered.php"
 		sed -i '/^ \* Update URI:/d' "$dir/livepull.php"
+		python3 "$ROOT/bin/org-edition-readme.py" "$dir/readme.txt"
 	else
 		cp "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$dir/"
 	fi
