@@ -25,7 +25,20 @@ final class LivePull_Pusher {
 
 	public static function remote() {
 		$r = get_option( self::REMOTE, array() );
-		return is_array( $r ) && ! empty( $r['url'] ) && ! empty( $r['key'] ) ? $r : array();
+		if ( ! is_array( $r ) || empty( $r['url'] ) || empty( $r['key'] ) ) {
+			return array();
+		}
+		$key = self::unseal( (string) $r['key'] );
+		if ( '' === $key ) {
+			return array();
+		}
+		// Older copies stored the key in plain text: wrap it the next time it's read.
+		if ( $key === $r['key'] && 0 !== strpos( $key, 'enc1' ) ) {
+			$r['key'] = self::seal( $key );
+			update_option( self::REMOTE, $r, false );
+		}
+		$r['key'] = $key;
+		return $r;
 	}
 
 	/**
@@ -54,12 +67,82 @@ final class LivePull_Pusher {
 		if ( 'https' !== wp_parse_url( $url, PHP_URL_SCHEME ) && ! LivePull_Client::local_host( $url ) ) {
 			return new WP_Error( 'livepull_push_code', 'Pushes only go to a live site over https.' );
 		}
-		update_option( self::REMOTE, array( 'url' => $url, 'key' => $key, 'expires' => (int) $expires ), false );
+		update_option(
+			self::REMOTE,
+			array(
+				'url'     => $url,
+				'key'     => self::seal( $key ),
+				'expires' => (int) $expires,
+			),
+			false
+		);
 		return true;
 	}
 
 	public static function disconnect() {
 		delete_option( self::REMOTE );
+	}
+
+	/**
+	 * Store the push key encrypted with a key derived from wp_salt( 'auth' ), so a database
+	 * dump of the staging site does not contain the live push code in plain text.
+	 *
+	 * @param string $plain The push key.
+	 * @return string
+	 */
+	private static function seal( $plain ) {
+		$key = hash( 'sha256', wp_salt( 'auth' ), true );
+		$iv  = random_bytes( 12 );
+		$tag = '';
+		if ( function_exists( 'openssl_encrypt' ) && in_array( 'aes-256-gcm', openssl_get_cipher_methods(), true ) ) {
+			$ct = openssl_encrypt( $plain, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag );
+			if ( false !== $ct && 16 === strlen( $tag ) ) {
+				return 'enc1.' . base64_encode( $iv . $tag . $ct ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- wrapping a secret, not obfuscation.
+			}
+		}
+		$iv  = random_bytes( 16 );
+		$ct  = openssl_encrypt( $plain, 'aes-256-cbc', $key, OPENSSL_RAW_DATA, $iv );
+		$mac = hash_hmac( 'sha256', $iv . $ct, $key, true );
+		return 'enc1c.' . base64_encode( $iv . $mac . $ct ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- wrapping a secret, not obfuscation.
+	}
+
+	/**
+	 * Read a push key stored by seal(), or a plain key from an older copy.
+	 *
+	 * @param string $stored Value from the option (encrypted or, for older copies, plain).
+	 * @return string The push key, or '' if it cannot be read.
+	 */
+	private static function unseal( $stored ) {
+		$stored = (string) $stored;
+		if ( 0 !== strpos( $stored, 'enc1.' ) && 0 !== strpos( $stored, 'enc1c.' ) ) {
+			return $stored; // Plain text from before this wrapping was added.
+		}
+		$key = hash( 'sha256', wp_salt( 'auth' ), true );
+		$raw = base64_decode( substr( $stored, strpos( $stored, '.' ) + 1 ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- unwrapping a secret.
+		if ( false === $raw ) {
+			return '';
+		}
+		if ( 0 === strpos( $stored, 'enc1c.' ) ) {
+			if ( strlen( $raw ) < 49 ) {
+				return '';
+			}
+			$iv  = substr( $raw, 0, 16 );
+			$mac = substr( $raw, 16, 32 );
+			$ct  = substr( $raw, 48 );
+			if ( ! hash_equals( $mac, hash_hmac( 'sha256', $iv . $ct, $key, true ) ) ) {
+				return '';
+			}
+			$plain = openssl_decrypt( $ct, 'aes-256-cbc', $key, OPENSSL_RAW_DATA, $iv );
+			return false === $plain ? '' : $plain;
+		}
+		if ( strlen( $raw ) < 29 ) {
+			return '';
+		}
+		$iv    = substr( $raw, 0, 12 );
+		$tag   = substr( $raw, 12, 16 );
+		$ct    = substr( $raw, 28 );
+		$plain = openssl_decrypt( $ct, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag );
+		return false === $plain ? '' : $plain;
 	}
 
 	private static function client() {

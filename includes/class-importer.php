@@ -1041,12 +1041,30 @@ final class LivePull_Importer {
 	const CODE_RE = '/<\s*(script|iframe|object|embed|style|form|meta|link|base)\b|\son[a-z]+\s*=|javascript\s*:/i';
 
 	/**
+	 * When true, html()/clean() always run wp_kses_post(), even for an administrator.
+	 * Pushes set this unless an administrator on live has ticked "Allow scripts in the next push".
+	 *
+	 * @var bool
+	 */
+	private static $force_filter = false;
+
+	/**
+	 * Force HTML filtering for the rest of this request.
+	 *
+	 * @param bool $on Whether to force filtering.
+	 */
+	public static function force_filter( $on ) {
+		self::$force_filter = (bool) $on;
+	}
+
+	/**
 	 * True when WordPress lets the person running the pull save unfiltered HTML (single-site
 	 * administrators, unless DISALLOW_UNFILTERED_HTML is set; super admins on multisite).
 	 * A pull is the same as that person saving the content themselves, so the same rule applies.
+	 * Pushes are filtered unless live has allowed scripts for this push.
 	 */
 	public static function trusted() {
-		return current_user_can( 'unfiltered_html' );
+		return empty( self::$force_filter ) && current_user_can( 'unfiltered_html' );
 	}
 
 	/**
