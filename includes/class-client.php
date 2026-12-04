@@ -8,6 +8,12 @@ final class LivePull_Client {
 	private $secret;
 	/** Set for pushes: sent as X-LivePull-Push-Key instead of the read-only pull key. */
 	private $push_key = '';
+	/**
+	 * One-hour Copy everything grant, sent as X-LivePull-Full-Copy.
+	 *
+	 * @var string
+	 */
+	private $full_grant = '';
 	/** Address url_allowed() approved for the last non-live host, so the request uses exactly that. */
 	private $pinned = null;
 
@@ -23,8 +29,22 @@ final class LivePull_Client {
 		return $c;
 	}
 
+	/**
+	 * Send a Copy everything grant code with later requests.
+	 *
+	 * @param string $token Grant code from live.
+	 * @return self
+	 */
+	public function with_full_grant( $token ) {
+		$this->full_grant = (string) $token;
+		return $this;
+	}
+
 	private function headers() {
 		$h = '' !== $this->push_key ? array( 'X-LivePull-Push-Key' => $this->push_key ) : array( 'X-LivePull-Key' => $this->secret );
+		if ( '' !== $this->full_grant ) {
+			$h['X-LivePull-Full-Copy'] = $this->full_grant;
+		}
 		$h += array(
 			'Accept'        => 'application/json',
 			'X-LivePull-Site' => substr( LivePull_Config::site_key(), 0, 8 ), // So live leaves out changes this site pushed itself.

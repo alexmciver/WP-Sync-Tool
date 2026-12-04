@@ -145,29 +145,120 @@ final class LivePull_Full {
 
 	/**
 	 * Full copies hand over the whole database (users, settings, API keys in plugin settings),
-	 * so they're off unless switched on – for an hour, or always – on live's LivePull screen.
+	 * so they're off unless an administrator on live has issued a one-hour, one-use grant.
+	 * (LIVEPULL_ALLOW_FULL_COPY in wp-config.php still forces them on, without a grant code.)
 	 */
 	public static function allowed() {
 		if ( defined( 'LIVEPULL_ALLOW_FULL_COPY' ) ) {
 			return (bool) LIVEPULL_ALLOW_FULL_COPY;
 		}
-		$v = get_option( 'livepull_allow_full_copy', 'no' );
-		if ( 'always' === $v || 'yes' === $v ) {
-			return true;
-		}
-		return is_numeric( $v ) && (int) $v > time();
+		$v = self::grant_state();
+		return $v && (int) $v['expires'] > time() && empty( $v['used'] );
 	}
 
-	/** 'off' | 'always' | seconds left. */
+	/** 'off' | 'always' (wp-config only) | seconds left on the current grant. */
 	public static function permission() {
 		if ( defined( 'LIVEPULL_ALLOW_FULL_COPY' ) ) {
 			return LIVEPULL_ALLOW_FULL_COPY ? 'always' : 'off';
 		}
-		$v = get_option( 'livepull_allow_full_copy', 'no' );
-		if ( 'always' === $v || 'yes' === $v ) {
-			return 'always';
+		$v = self::grant_state();
+		if ( ! $v || (int) $v['expires'] <= time() || ! empty( $v['used'] ) ) {
+			return 'off';
 		}
-		return ( is_numeric( $v ) && (int) $v > time() ) ? (int) $v - time() : 'off';
+		return (int) $v['expires'] - time();
+	}
+
+	/**
+	 * Issue a new one-hour, one-use grant and return the code to paste on the local site.
+	 * Any earlier grant stops working.
+	 *
+	 * @return string
+	 */
+	public static function grant() {
+		$token = wp_generate_password( 40, false );
+		update_option(
+			'livepull_allow_full_copy',
+			array(
+				'expires' => time() + HOUR_IN_SECONDS,
+				'hash'    => hash( 'sha256', $token ),
+				'used'    => false,
+			),
+			false
+		);
+		return $token;
+	}
+
+	/** Stop accepting Copy everything (the current grant stops working at once). */
+	public static function revoke() {
+		update_option( 'livepull_allow_full_copy', 'no', false );
+	}
+
+	/**
+	 * Whether this grant code is the current, unexpired, unused one (or wp-config forces copies on).
+	 *
+	 * @param string $token The code from live.
+	 * @return bool
+	 */
+	public static function accept_token( $token ) {
+		if ( defined( 'LIVEPULL_ALLOW_FULL_COPY' ) && LIVEPULL_ALLOW_FULL_COPY ) {
+			return true;
+		}
+		$v     = self::grant_state();
+		$token = preg_replace( '/\s+/', '', (string) $token );
+		return $v
+			&& empty( $v['used'] )
+			&& (int) $v['expires'] > time()
+			&& '' !== $token
+			&& hash_equals( (string) $v['hash'], hash( 'sha256', $token ) );
+	}
+
+	/** Mark the current grant as used so it cannot export the database again. */
+	public static function consume() {
+		$v = self::grant_state();
+		if ( ! $v ) {
+			return;
+		}
+		$v['used'] = true;
+		update_option( 'livepull_allow_full_copy', $v, false );
+	}
+
+	/**
+	 * Record that a copy finished, so History on live shows it, and this grant cannot be reused.
+	 *
+	 * @param WP_REST_Request $r Incoming request (for the source site header).
+	 * @return array
+	 */
+	public static function rest_done( WP_REST_Request $r ) {
+		if ( ! self::allowed() || ! self::accept_token( (string) $r->get_header( 'x-livepull-full-copy' ) ) ) {
+			return new WP_Error( 'livepull_full_token', 'That grant code is not valid (it may have expired or already been used).', array( 'status' => 403 ) );
+		}
+		self::consume();
+		$site = (string) $r->get_header( 'X-LivePull-Site' );
+		$ip   = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
+		$ip   = filter_var( $ip, FILTER_VALIDATE_IP ) ? $ip : '';
+		$note = $site ? ( 'Site ' . $site ) : 'A connected site';
+		if ( $ip ) {
+			$note .= ' from ' . $ip;
+		}
+		LivePull_History::add(
+			'full-out',
+			array(),
+			array(
+				'source' => 'copy',
+				'note'   => $note . ' copied this site\'s database and uploads.',
+			)
+		);
+		return array( 'ok' => true );
+	}
+
+	/**
+	 * The current grant, or null if none has been issued (legacy "always"/timestamp values do not count).
+	 *
+	 * @return array|null
+	 */
+	private static function grant_state() {
+		$v = get_option( 'livepull_allow_full_copy', 'no' );
+		return ( is_array( $v ) && ! empty( $v['hash'] ) && ! empty( $v['expires'] ) ) ? $v : null;
 	}
 
 	/** Table names (without prefix) that are never worth copying (logs, sessions, caches). */
@@ -379,7 +470,12 @@ final class LivePull_Full {
 	const STATE = 'livepull_full_state';
 
 	private static function client() {
-		return LivePull_Puller::client();
+		$c = LivePull_Puller::client();
+		$g = get_option( 'livepull_full_copy_grant', '' );
+		if ( is_string( $g ) && '' !== $g && method_exists( $c, 'with_full_grant' ) ) {
+			$c->with_full_grant( $g );
+		}
+		return $c;
 	}
 
 	/** @return array|WP_Error state */
@@ -392,7 +488,7 @@ final class LivePull_Full {
 			return $remote;
 		}
 		if ( empty( $remote['full_copy'] ) ) {
-			return new WP_Error( 'livepull_full_off', 'Copy everything is switched off on the live site (it shares the whole database, so it\'s off by default). On live, open Tools → LivePull → "Let other sites pull from this one" and click "Allow for 1 hour", then try again here.' );
+			return new WP_Error( 'livepull_full_off', 'Copy everything is switched off on the live site (it shares the whole database, so it\'s off by default). On live, open Tools → LivePull → "Let other sites pull from this one" and click "Allow for 1 hour", then paste the grant code here and try again.' );
 		}
 		$list = self::client()->get( 'db-tables' );
 		if ( is_wp_error( $list ) ) {
@@ -411,7 +507,7 @@ final class LivePull_Full {
 
 		// Settings that belong to THIS site and must survive the copy.
 		$keep = array();
-		foreach ( array( 'siteurl', 'home', 'blog_public', 'livepull_remote', 'livepull_remote_secret', 'livepull_secret', 'livepull_remote_url_style', 'livepull_history', 'livepull_schedule', 'livepull_groups', 'livepull_role', 'livepull_backup_suffix', 'livepull_push_remote', 'livepull_push_undone_since', 'livepull_push', 'livepull_pushes' ) as $o ) {
+		foreach ( array( 'siteurl', 'home', 'blog_public', 'livepull_remote', 'livepull_remote_secret', 'livepull_secret', 'livepull_remote_url_style', 'livepull_history', 'livepull_schedule', 'livepull_groups', 'livepull_role', 'livepull_backup_suffix', 'livepull_push_remote', 'livepull_push_undone_since', 'livepull_push', 'livepull_pushes', 'livepull_full_copy_grant' ) as $o ) {
 			$v = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $o ) );
 			if ( null !== $v ) {
 				$keep[ $o ] = $v;
@@ -997,6 +1093,11 @@ final class LivePull_Full {
 		update_option( 'livepull_last_pull', gmdate( 'Y-m-d H:i:s' ), false );
 		update_option( 'livepull_full_synced', gmdate( 'Y-m-d H:i:s' ), false );
 		update_option( 'livepull_last_full_copy', gmdate( 'Y-m-d H:i:s' ), false );
+		$done = self::client()->get( 'db-done' );
+		if ( is_wp_error( $done ) ) {
+			$state['errors'][] = $done->get_error_message();
+		}
+		delete_option( 'livepull_full_copy_grant' );
 		LivePull_Puller::lock_release_source( 'copy' ); // Live's options table may have brought one along.
 		wp_cache_flush();
 

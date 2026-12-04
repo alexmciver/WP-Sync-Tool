@@ -427,12 +427,19 @@ class LivePull_CLI {
 	 * media, menus, categories and comments you changed are put back after the copy, and
 	 * anything live also changed is listed as a conflict). Settings always come from live.
 	 *
+	 * [--grant=<code>]
+	 * : One-hour grant code from `wp livepull copy-allow` on live. You can also
+	 * save it first with `wp option update livepull_full_copy_grant <code>`.
+	 *
 	 * [--yes]
 	 * : Don't ask for confirmation.
 	 *
 	 * @subcommand clone
 	 */
 	public function clone_( $args, $assoc ) {
+		if ( ! empty( $assoc['grant'] ) ) {
+			update_option( 'livepull_full_copy_grant', preg_replace( '/\s+/', '', (string) $assoc['grant'] ), false );
+		}
 		$discard = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'discard-local', false );
 		WP_CLI::confirm( $discard ? "Replace this site's WHOLE database with a copy of live, discarding your local changes? (It's backed up first.)" : "Replace this site's database with a copy of live, keeping your local changes since the last pull? (It's backed up first.)", $assoc );
 		$state = LivePull_Full::start( array( 'files' => ! \WP_CLI\Utils\get_flag_value( $assoc, 'skip-files', false ), 'keep_local' => ! $discard ) );
@@ -461,6 +468,24 @@ class LivePull_CLI {
 			WP_CLI::log( sprintf( 'Kept %d of your local changes.%s', $state['kept_back'], $state['kept_conflicts'] ? sprintf( ' %d were also changed on live: see `wp livepull conflicts`.', $state['kept_conflicts'] ) : '' ) );
 		}
 		WP_CLI::success( sprintf( 'This site is now a copy of live: %d tables, %d rows, %d files downloaded. Log in with your live username and password.', count( $state['tables'] ), $state['rows_done'], $state['files_got'] ) );
+	}
+
+	/**
+	 * On live: allow one Copy everything for the next hour and print the grant code.
+	 *
+	 * @param array $args  Unused.
+	 * @param array $assoc Unused.
+	 *
+	 * @subcommand copy-allow
+	 */
+	public function copy_allow( $args, $assoc ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- WP-CLI command signature.
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			WP_CLI::error( 'Run this as an administrator: add --user=<admin>.' );
+		}
+		$token = LivePull_Full::grant();
+		WP_CLI::log( $token );
+		WP_CLI::success( 'Copy everything is allowed for 1 hour, once. Paste this grant code on the local site, or pass --grant to `wp livepull clone`.' );
 	}
 
 	/**

@@ -113,7 +113,12 @@ final class LivePull_Admin {
 			$msg = 'disconnected';
 		} elseif ( 'fullcopy' === $do && ! defined( 'LIVEPULL_ALLOW_FULL_COPY' ) ) {
 			$allow = isset( $_POST['allow'] ) ? sanitize_key( wp_unslash( $_POST['allow'] ) ) : 'off';
-			update_option( 'livepull_allow_full_copy', 'hour' === $allow ? (string) ( time() + HOUR_IN_SECONDS ) : ( 'always' === $allow ? 'always' : 'no' ), false );
+			if ( 'hour' === $allow ) {
+				$code = LivePull_Full::grant();
+				set_transient( 'livepull_full_grant_' . get_current_user_id(), $code, 10 * MINUTE_IN_SECONDS );
+			} else {
+				LivePull_Full::revoke();
+			}
 			$msg = 'saved';
 		} elseif ( 'role' === $do ) {
 			$role = isset( $_POST['role'] ) && 'live' === $_POST['role'] ? 'live' : 'local';
@@ -814,6 +819,8 @@ final class LivePull_Admin {
 				</ul>
 				<p><label><input type="checkbox" id="livepull-full-keep" checked> <?php self::kses_e( __( '<strong>Keep my changes on this site</strong> since the last pull (pages, posts, media, menus, categories and comments). They\'re put back after the copy; anything live also changed keeps your version and is listed under <em>Conflicts</em>. Settings (theme, plugin and site settings) come from live.', 'livepull' ) ); ?></label></p>
 				<p><label><input type="checkbox" id="livepull-full-files" checked> <?php esc_html_e( 'Also copy the uploads folder (images and other files; only missing or changed files are downloaded)', 'livepull' ); ?></label></p>
+				<p><label for="livepull-full-grant"><?php esc_html_e( 'Grant code from live', 'livepull' ); ?></label>
+					<input type="text" id="livepull-full-grant" class="regular-text code" autocomplete="off" value="<?php echo esc_attr( (string) get_option( 'livepull_full_copy_grant', '' ) ); ?>" placeholder="<?php esc_attr_e( 'Shown once on live after Allow for 1 hour', 'livepull' ); ?>"></p>
 				<p><button type="button" class="button" id="livepull-full-start"><?php esc_html_e( 'Copy everything from live…', 'livepull' ); ?></button>
 				<button type="button" class="button-link livepull-danger" id="livepull-full-cancel" hidden><?php esc_html_e( 'Cancel', 'livepull' ); ?></button></p>
 				<div id="livepull-full-progress" class="livepull-progress" hidden>
@@ -887,6 +894,7 @@ final class LivePull_Admin {
 			'push'      => __( 'Pushed to live', 'livepull' ),
 			'push-in'   => __( 'Push received', 'livepull' ),
 			'push-undo' => __( 'Push undone', 'livepull' ),
+			'full-out'  => __( 'Copy everything issued', 'livepull' ),
 		);
 		$sources = array(
 			'scheduled' => __( 'scheduled', 'livepull' ),
@@ -1201,24 +1209,33 @@ final class LivePull_Admin {
 			</form>
 			<?php endif; ?>
 
-			<?php $perm = LivePull_Full::permission(); ?>
+			<?php
+			$perm  = LivePull_Full::permission();
+			$grant = get_transient( 'livepull_full_grant_' . get_current_user_id() );
+			if ( $grant ) {
+				delete_transient( 'livepull_full_grant_' . get_current_user_id() );
+			}
+			?>
 			<div class="livepull-inline-form">
 				<strong><?php esc_html_e( 'Copy everything from this site:', 'livepull' ); ?></strong>
 				<?php if ( 'always' === $perm ) : ?>
-					<span class="livepull-pill is-on"><?php esc_html_e( 'Allowed', 'livepull' ); ?></span>
+					<span class="livepull-pill is-on"><?php esc_html_e( 'Allowed (wp-config.php)', 'livepull' ); ?></span>
 				<?php elseif ( 'off' === $perm ) : ?>
 					<span class="livepull-pill"><?php esc_html_e( 'Off', 'livepull' ); ?></span>
 				<?php else : ?>
 					<span class="livepull-pill is-on"><?php esc_html_e( 'Allowed for', 'livepull' ); ?> <?php echo esc_html( human_time_diff( time(), time() + (int) $perm ) ); ?></span>
 				<?php endif; ?>
-				<br><span class="description"><?php esc_html_e( 'Lets a site with the key download this site\'s whole database (including users and plugin settings) and uploads. Normal pulls don\'t need this.', 'livepull' ); ?></span>
+				<br><span class="description"><?php esc_html_e( 'Lets a site with the connection key and a one-hour grant code download this site\'s whole database (including users and plugin settings) and uploads. The grant can be used once. Normal pulls don\'t need this.', 'livepull' ); ?></span>
+				<?php if ( $grant ) : ?>
+					<p><strong><?php esc_html_e( 'Grant code', 'livepull' ); ?></strong> <?php esc_html_e( '(shown once: paste it into Copy everything on your local site)', 'livepull' ); ?></p>
+					<p class="livepull-copy livepull-copy-big"><input type="password" readonly class="large-text code" value="<?php echo esc_attr( $grant ); ?>" aria-label="<?php esc_attr_e( 'Grant code', 'livepull' ); ?>"><button type="button" class="button livepull-reveal"><?php esc_html_e( 'Show', 'livepull' ); ?></button><button type="button" class="button button-primary livepull-copy-btn"><?php esc_html_e( 'Copy', 'livepull' ); ?></button></p>
+				<?php endif; ?>
 				<?php if ( ! defined( 'LIVEPULL_ALLOW_FULL_COPY' ) ) : ?>
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="livepull-perm-buttons">
 					<?php wp_nonce_field( 'livepull_save' ); ?>
 					<input type="hidden" name="action" value="livepull_save">
 					<input type="hidden" name="do" value="fullcopy">
 					<button class="button <?php echo 'off' === $perm ? 'button-primary' : ''; ?>" name="allow" value="hour"><?php esc_html_e( 'Allow for 1 hour', 'livepull' ); ?></button>
-					<button class="button" name="allow" value="always"><?php esc_html_e( 'Always allow', 'livepull' ); ?></button>
 					<?php if ( 'off' !== $perm ) : ?><button class="button-link livepull-danger" name="allow" value="off"><?php esc_html_e( 'Switch off', 'livepull' ); ?></button><?php endif; ?>
 				</form>
 				<?php endif; ?>
@@ -1490,6 +1507,9 @@ final class LivePull_Admin {
 		}
 		if ( 'start' === $step ) {
 			delete_transient( $tkey );
+			if ( isset( $_POST['grant'] ) ) {
+				update_option( 'livepull_full_copy_grant', preg_replace( '/\s+/', '', sanitize_text_field( wp_unslash( $_POST['grant'] ) ) ), false );
+			}
 			$state = LivePull_Full::start( array( 'files' => ! empty( $_POST['files'] ), 'keep_local' => ! empty( $_POST['keep'] ) ) );
 		} else {
 			$state = get_transient( $tkey );

@@ -745,7 +745,8 @@
 					return d.done ? d : next( { step: 'next' } );
 				} );
 			};
-			next( { step: 'start', files: $( '#livepull-full-files' ).checked ? 1 : '', keep: $( '#livepull-full-keep' ).checked ? 1 : '' } ).then( function ( d ) {
+			var grantEl = $( '#livepull-full-grant' );
+			next( { step: 'start', files: $( '#livepull-full-files' ).checked ? 1 : '', keep: $( '#livepull-full-keep' ).checked ? 1 : '', grant: grantEl ? grantEl.value : '' } ).then( function ( d ) {
 				window.onbeforeunload = null;
 				var kept = d.kept ? d.kept + __( ' of your local changes were kept', 'livepull' ) + ( d.kept_conflicts ? ' (' + d.kept_conflicts + __( ' also changed on live: see Conflicts', 'livepull' ) + ')' : '' ) + '. ' : '';
 				var n = notice( fullRes, 'success', __( 'Done: this site is now a copy of live (', 'livepull' ) + d.tables + __( ' tables, ', 'livepull' ) + d.rows.toLocaleString() + __( ' rows', 'livepull' ) + ( d.files_got ? ', ' + d.files_got + __( ' files downloaded', 'livepull' ) : '' ) + __( '). ', 'livepull' ) + kept + __( 'From now on, normal pulls bring across only what changes on live. ', 'livepull' ) );
