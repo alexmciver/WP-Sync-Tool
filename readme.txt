@@ -32,6 +32,10 @@ When your work is ready, you can also **push it to live**: just what you changed
 * **Copy everything.** One button copies live's whole database and uploads, while keeping the pages, posts, media and menus you've changed locally (anything live also changed is flagged as a conflict). Live has to allow this first.
 * **Point and click or terminal.** Use Tools → LivePull, or `wp livepull pull` with WP-CLI.
 
+= Connections =
+
+LivePull talks only to the live site you connect it to, and (in the GitHub download) to GitHub to check for plugin updates. It does not send telemetry or talk to any other third-party service. Email is only WordPress's own wp_mail() notices to the site administrator.
+
 = What gets pulled =
 
 Every pull brings over posts, pages and custom post types, including WooCommerce products. It also brings media (with files), categories, tags and custom taxonomies, custom fields and page-builder content, menus, and the site's title, tagline, homepage, logo and icon.
