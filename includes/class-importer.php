@@ -1355,8 +1355,36 @@ final class LivePull_Importer {
 			|| preg_match( '/\.php\d?\./', $base ) ) {
 			return null;
 		}
+		// Only kinds of file a media library holds: never HTML, SVG, XML or scripts, which a
+		// browser would run as part of this site.
+		if ( ! self::allowed_file( $base ) || LivePull_Config::is_work_path( $path ) ) {
+			return null;
+		}
 		$uploads = wp_get_upload_dir();
 		return wp_normalize_path( $uploads['basedir'] ) . '/' . $path;
+	}
+
+	/**
+	 * Is this a kind of file LivePull may place in uploads? WordPress's own list of file types,
+	 * less the ones a browser runs as part of the site, plus web fonts and plain data files that
+	 * page builders keep in uploads.
+	 *
+	 * @param string $name File name.
+	 * @return bool
+	 */
+	public static function allowed_file( $name ) {
+		static $exts = null;
+		if ( null === $exts ) {
+			$exts = array();
+			foreach ( array_keys( wp_get_mime_types() ) as $group ) {
+				$exts = array_merge( $exts, explode( '|', $group ) );
+			}
+			$exts = array_merge( $exts, array( 'woff', 'woff2', 'ttf', 'otf', 'eot', 'json', 'map' ) );
+			$exts = array_diff( $exts, array( 'htm', 'html', 'xhtml', 'shtml', 'svg', 'svgz', 'xml', 'xsl', 'xslt', 'js', 'mjs', 'swf', 'class', 'exe', 'php' ) );
+			$exts = array_flip( array_map( 'strtolower', (array) apply_filters( 'livepull_file_extensions', array_values( $exts ) ) ) );
+		}
+		$ext = strtolower( (string) pathinfo( (string) $name, PATHINFO_EXTENSION ) );
+		return '' !== $ext && isset( $exts[ $ext ] );
 	}
 
 	private function download_files( array $files ) {
