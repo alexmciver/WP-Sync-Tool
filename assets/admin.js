@@ -187,13 +187,18 @@
 		if ( b ) { b.textContent = c; b.hidden = ! c; }
 	}
 
-	function loadStatus() {
+	function waitingPhrase( waiting ) {
+		return waiting ? n( waiting, __( 'change waiting', 'livepull' ), __( 'changes waiting', 'livepull' ) ) : __( 'nothing new on live', 'livepull' );
+	}
+
+	function loadStatus( override ) {
 		setStatus( 'is-loading', __( 'Checking live…', 'livepull' ) );
 		if ( fixBtn ) { fixBtn.hidden = true; }
 		return post( 'livepull_status' ).then( function ( d ) {
+			var waiting = ( override && typeof override.waiting === 'number' ) ? override.waiting : d.waiting;
 			var parts = [ __( 'Connected to ', 'livepull' ) + d.host ];
 			parts.push( d.never ? __( 'never pulled', 'livepull' ) : __( 'last pulled ', 'livepull' ) + d.last_pull );
-			parts.push( d.waiting ? n( d.waiting, __( 'change waiting', 'livepull' ), __( 'changes waiting', 'livepull' ) ) : __( 'nothing new on live', 'livepull' ) );
+			parts.push( waitingPhrase( waiting ) );
 			if ( d.conflicts ) { parts.push( n( d.conflicts, __( 'conflict', 'livepull' ), __( 'conflicts', 'livepull' ) ) ); }
 			if ( d.held ) { parts.push( d.held + __( ' held back', 'livepull' ) ); }
 			setStatus( d.conflicts ? 'is-warn' : 'is-ok', parts.join( ' · ' ) );
@@ -485,7 +490,9 @@
 			} );
 		}
 
+		var outcome = null;
 		next( params ).then( function ( d ) {
+			outcome = d;
 			renderReport( d );
 			// A check records conflicts too, so the Conflicts tab is up to date either way.
 			$( '#livepull-conflicts' ).innerHTML = d.conflicts_html;
@@ -530,7 +537,14 @@
 			btnCancel.hidden = true;
 			window.onbeforeunload = null;
 			setTimeout( function () { progress.hidden = true; }, 800 );
-			loadStatus();
+			// After a check or pull, the header must agree with the report (live's waiting
+			// count can still include items already identical here, which a check skips).
+			var override;
+			if ( outcome && outcome.report ) {
+				var r = outcome.report;
+				override = { waiting: ( r.created || [] ).length + ( r.updated || [] ).length + ( r.deleted || [] ).length + ( r.conflicts || [] ).length };
+			}
+			loadStatus( override );
 		} );
 	}
 

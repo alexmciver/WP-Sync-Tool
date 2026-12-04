@@ -152,27 +152,29 @@ final class LivePull_Rest {
 		LivePull_Ids::maybe_backfill();
 		// How many items a pull from the asking site would bring: the client's edits and other
 		// sites' pushes after its place in the list, never LivePull's own records of pushes and
-		// undos (those make the raw numbers run ahead).
+		// undos (those make the raw numbers run ahead), and never log rows a pull would skip.
 		$last_id = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) );
 		$waiting = null;
 		if ( $r instanceof WP_REST_Request && null !== $r['after'] ) {
 			$after = max( 0, (int) $r['after'] );
 			// A very long way behind (e.g. never pulled on a busy site): skip the count and let
-			// the site show the rough gap, rather than scan a huge log on every status check.
+			// the site show the raw gap, rather than scan a huge log on every status check.
 			if ( $last_id - $after <= 20000 ) {
-				// Same filter as changes(), comments included only for sites that pull them.
-				// DISTINCT in a subquery, so it also works on SQLite-backed sites.
+				// Same rows as changes(), comments included only for sites that pull them.
+				// Then drop rows a pull would skip (see count_pulled_rows()). Works on SQLite.
 				// A failure must not print a database error into the reply on debug sites.
 				$quiet = $wpdb->suppress_errors( true );
-				$n     = $wpdb->get_var( $wpdb->prepare(
-					"SELECT COUNT(*) FROM ( SELECT DISTINCT object_type, sync_id FROM %i WHERE id > %d AND ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s ) AS w",
+				$rows  = $wpdb->get_results( $wpdb->prepare(
+					"SELECT id, object_type, sync_id, object_id, action FROM %i
+					 WHERE id > %d AND ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s
+					 ORDER BY id ASC",
 					LivePull_Config::table(),
 					$after,
 					$wpdb->esc_like( 'p:' ) . '%',
 					LivePull_Config::push_tag( (string) $r->get_header( 'X-LivePull-Site' ) ),
 					empty( $r['comments'] ) ? 'comment' : ''
 				) );
-				$waiting = ( null === $n || $wpdb->last_error ) ? null : (int) $n;
+				$waiting = ( null === $rows || $wpdb->last_error ) ? null : self::count_pulled_rows( $rows );
 				$wpdb->suppress_errors( $quiet );
 			}
 		}
@@ -235,6 +237,75 @@ final class LivePull_Rest {
 		return array( 'items' => $items, 'last_id' => $last_id, 'has_more' => $has_more );
 	}
 
+	/**
+	 * How many distinct log objects in $rows a pull would actually bring. Latest action
+	 * per object wins (as in changes()). Skips settings not on the pulled list, auto-drafts,
+	 * excluded post types and taxonomies, and unknown object types. Deletions of missing
+	 * objects still count (they go out as tombstones).
+	 *
+	 * @param array<int,object> $rows Log rows, oldest first.
+	 */
+	private static function count_pulled_rows( array $rows ) {
+		$latest = array();
+		foreach ( $rows as $row ) {
+			$latest[ $row->object_type . ':' . $row->sync_id ] = $row;
+		}
+		$opt_map  = null;
+		$post_map = null;
+		$term_map = null;
+		$n        = 0;
+		foreach ( $latest as $row ) {
+			if ( self::row_is_pulled( $row, $opt_map, $post_map, $term_map ) ) {
+				++$n;
+			}
+		}
+		return $n;
+	}
+
+	/**
+	 * Would changes() send a payload for this log row?
+	 *
+	 * @param object     $row      A livepull_log row.
+	 * @param array|null $opt_map  Cached option_map(), filled on first option row.
+	 * @param array|null $post_map Cached post sid => id, filled on first post row.
+	 * @param array|null $term_map Cached term sid => id, filled on first term row.
+	 */
+	private static function row_is_pulled( $row, &$opt_map = null, &$post_map = null, &$term_map = null ) {
+		$type = $row->object_type;
+		if ( ! in_array( $type, array( 'post', 'term', 'option', 'comment' ), true ) ) {
+			return false;
+		}
+		if ( 'option' === $type ) {
+			if ( 'delete' === $row->action ) {
+				return true;
+			}
+			if ( null === $opt_map ) {
+				$opt_map = self::option_map();
+			}
+			return isset( $opt_map[ $row->sync_id ] );
+		}
+		if ( 'comment' === $type ) {
+			return true;
+		}
+		if ( 'post' === $type ) {
+			if ( null === $post_map ) {
+				$post_map = LivePull_Ids::map( 'post' );
+			}
+			$id   = isset( $post_map[ $row->sync_id ] ) ? (int) $post_map[ $row->sync_id ] : 0;
+			$post = $id ? get_post( $id ) : null;
+			return $post ? ( 'auto-draft' !== $post->post_status && LivePull_Config::recordable_post_type( $post->post_type ) ) : true;
+		}
+		if ( 'term' === $type ) {
+			if ( null === $term_map ) {
+				$term_map = LivePull_Ids::map( 'term' );
+			}
+			$id   = isset( $term_map[ $row->sync_id ] ) ? (int) $term_map[ $row->sync_id ] : 0;
+			$term = $id ? get_term( $id ) : null;
+			return ( $term && ! is_wp_error( $term ) ) ? LivePull_Config::recordable_taxonomy( $term->taxonomy ) : true;
+		}
+		return false;
+	}
+
 	/** sync ID => option name, for every pulled option on this site. */
 	private static function option_map() {
 		$map = array();
@@ -245,6 +316,9 @@ final class LivePull_Rest {
 	}
 
 	private static function payload_for_row( $row ) {
+		if ( ! in_array( $row->object_type, array( 'post', 'term', 'option', 'comment' ), true ) ) {
+			return null;
+		}
 		if ( 'option' === $row->object_type ) {
 			$map = self::option_map();
 			if ( isset( $map[ $row->sync_id ] ) ) {

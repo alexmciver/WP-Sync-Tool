@@ -227,7 +227,7 @@ if ( 'verify_change' === $phase ) {
 
 	// Copy everything: live's "list of uploads expired" answer reaches the copy as such,
 	// so it lists again instead of skipping the media.
-	$res = LivePull_Puller::client()->get( 'files', array( 'offset' => 5, 'limit' => 10, 'token' => wp_generate_password( 20, false ) ) );
+	$res = LivePull_Puller::client()->with_full_grant( (string) getenv( 'LIVEPULL_TEST_GRANT' ) )->get( 'files', array( 'offset' => 5, 'limit' => 10, 'token' => wp_generate_password( 20, false ) ) );
 	t_eq( is_wp_error( $res ) ? $res->get_error_code() : 'no error', 'livepull_listing_gone', 'an expired uploads list is recognised (so Copy everything lists again)' );
 
 	// Scheduled pulls: a run is recorded; a failure emails once, not every run.
@@ -256,4 +256,22 @@ if ( 'verify_change' === $phase ) {
 	$r = LivePull_Schedule::run();
 	t_ok( is_wp_error( $r ) && 'livepull_schedule_user' === $r->get_error_code(), 'a schedule with no administrator doesn\'t pull (HTML would be filtered)' );
 	LivePull_Schedule::save( 'off', false );
+}
+
+// A logged change for a setting LivePull does not pull must not inflate "changes waiting".
+if ( 'log_nonpulled_option' === $phase ) {
+	LivePull_Logger::insert( 'option', LivePull_Config::option_sid( 'posts_per_page' ), 0, 'upsert', 'local' );
+}
+
+if ( 'verify_waiting' === $phase ) {
+	$cursor = (int) get_option( 'livepull_cursor', 0 );
+	$st     = LivePull_Puller::client()->get( 'status', array( 'after' => $cursor, 'comments' => LivePull_Config::group_on( 'comments' ) ? 1 : 0 ) );
+	t_eq( is_wp_error( $st ) ? -1 : (int) $st['waiting'], 0, 'a logged upsert for a setting that is not pulled does not count as waiting' );
+	$state = LivePull_Puller::start( array( 'dry_run' => true ) );
+	do {
+		$state = LivePull_Puller::step( $state, 5 );
+	} while ( ! is_wp_error( $state ) && ! $state['done'] );
+	$r     = is_wp_error( $state ) ? array() : ( isset( $state['report'] ) ? $state['report'] : array() );
+	$total = count( isset( $r['created'] ) ? $r['created'] : array() ) + count( isset( $r['updated'] ) ? $r['updated'] : array() ) + count( isset( $r['deleted'] ) ? $r['deleted'] : array() ) + count( isset( $r['conflicts'] ) ? $r['conflicts'] : array() );
+	t_eq( is_wp_error( $state ) ? 'error: ' . $state->get_error_message() : $total, 0, 'a dry run after that log row says this site is up to date' );
 }

@@ -279,7 +279,21 @@ final class LivePull_Refs {
 						$changed                   = (string) $new !== (string) $old;
 					}
 					// Third-party blocks (Spectra, Kadence, GenerateBlocks, Divi 5, ACF blocks…): generic rules.
-					$attrs   = self::walk_structure( $attrs, $cb, $m[1], $changed );
+					$before = $attrs;
+					$attrs  = self::walk_structure( $attrs, $cb, $m[1], $changed );
+					// Media blocks that keep only the attachment ID as an attribute (the URL lives in
+					// the HTML, or under htmlAttributes), so the generic "id next to a url" rule misses
+					// them. Mapped only when the generic rules left the value alone (never twice).
+					$media = array(
+						'kadence/image'        => 'id',
+						'generateblocks/media' => 'mediaId',
+					);
+					if ( isset( $media[ $m[1] ], $attrs[ $media[ $m[1] ] ] ) && is_numeric( $attrs[ $media[ $m[1] ] ] ) && $attrs[ $media[ $m[1] ] ] === $before[ $media[ $m[1] ] ] ) {
+						$old                      = $attrs[ $media[ $m[1] ] ];
+						$new                      = (int) $cb( 'post', (int) $old );
+						$attrs[ $media[ $m[1] ] ] = is_string( $old ) ? (string) $new : $new;
+						$changed                  = $changed || (string) $new !== (string) $old;
+					}
 					return $changed ? '<!-- wp:' . $m[1] . ' ' . serialize_block_attributes( $attrs ) . ' ' . ( isset( $m[3] ) ? $m[3] : '' ) . '-->' : $m[0];
 				}
 				if ( empty( $attr_map[ $name ] ) ) {
