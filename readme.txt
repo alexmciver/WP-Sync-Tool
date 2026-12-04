@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.4.1
+Stable tag: 1.4.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -99,6 +99,16 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 
 == Changelog ==
 
+= 1.4.2 =
+* Security: stored PHP objects are no longer copied across by pulls or pushes; they are skipped and named in the report.
+* Security: uploads only accept the file types WordPress allows in its media library. HTML, SVG, XML and JavaScript files are refused.
+* Security: a push code lasts at most 7 days (default 1 hour) and is stored encrypted. Live records each push and emails the administrator who allowed pushes. Pushed content is filtered like an editor's post unless an administrator ticks "Allow scripts in the next push".
+* Security: Copy everything needs its own code, valid for one hour and one copy. The connection key alone is no longer enough, and each copy is recorded in History.
+* Page builders: Kadence and GenerateBlocks image IDs now point at the local copy of each image after a pull.
+* Fix: Otter's stylesheet cache no longer causes false conflicts.
+* Fix: "Changes waiting on live" counts only what a pull would bring, so it no longer disagrees with "You're up to date".
+* Fix: an undo made in the same second as the last check with live is offered to push again.
+
 = 1.4.1 =
 * Fix: "Changes waiting on live" counts only what a pull would bring, not LivePull's own records of pushes and undos.
 * Fix: something deleted on live that's already in this site's Bin is no longer a conflict; it's left in the Bin.
@@ -184,6 +194,9 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 * First release.
 
 == Upgrade Notice ==
+
+= 1.4.2 =
+Security hardening, page builder image fixes and a more accurate changes-waiting count. Update both sites. Push codes made with no expiry now stop after 7 days, and an old "Always allow" Copy everything setting needs a new code.
 
 = 1.4.1 =
 Fixes the changes-waiting count and a false conflict after undoing a push. Update both sites.
