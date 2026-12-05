@@ -225,7 +225,11 @@ final class LivePull_Client {
 			@unlink( $tmp ); // phpcs:ignore
 			return new WP_Error( 'livepull_download', 'HTTP ' . $code . ' for ' . LivePull_Config::scrub( $url ) );
 		}
-		return LivePull_Config::fs()->move( $tmp, $dest, true ) ? true : new WP_Error( 'livepull_download', 'Could not write ' . $dest );
+		if ( ! LivePull_Config::fs()->move( $tmp, $dest, true ) ) {
+			wp_delete_file( $tmp );
+			return new WP_Error( 'livepull_download', 'Could not write ' . $dest );
+		}
+		return true;
 	}
 
 	/**
@@ -239,7 +243,14 @@ final class LivePull_Client {
 	private function fetch( $url, array $args, $purpose ) {
 		$args['redirection'] = 0;
 		$api_headers         = isset( $args['headers'] ) ? $args['headers'] : array();
+		$prev_scheme         = '';
 		for ( $hop = 0; $hop <= 5; $hop++ ) {
+			// A redirect never drops from https to http, whatever the starting address was
+			// (http → https → http included), so credentials are never sent in clear text.
+			if ( 'https' === $prev_scheme && 'https' !== strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ) ) {
+				return new WP_Error( 'livepull_redirect', 'The live site redirected from https to plain http. LivePull won\'t follow a redirect that drops encryption, so it stopped. Check the live site\'s https setup.' );
+			}
+			$prev_scheme = strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) );
 			if ( 'api' === $purpose ) {
 				if ( 'https' === strtolower( (string) wp_parse_url( $this->base, PHP_URL_SCHEME ) ) && 'https' !== strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ) ) {
 					return new WP_Error( 'livepull_redirect', 'The live site redirected from https to plain http. LivePull won\'t send its key over an unencrypted connection, so it stopped. Check the live site\'s https setup.' );

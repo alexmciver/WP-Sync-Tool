@@ -123,6 +123,22 @@ if ( 'verify' === $phase ) {
 	t_ok( $ss->invoke( $cl, 'https://www.live.example/wp-json/' ) && ! $ss->invoke( $cl, 'http://live.example/wp-json/' ), 'an https live site may not redirect LivePull to plain http' );
 	t_ok( $ss->invoke( new LivePull_Client( 'http://live.example', 'k' ), 'https://live.example/x' ), 'an http live site may move up to https' );
 
+	// A redirect chain that goes http → https → http is refused at the last step, and the key is never sent over http.
+	$hops = array();
+	add_filter( 'pre_http_request', $chain = function ( $pre, $args, $url ) use ( &$hops ) {
+		$hops[] = array( $url, isset( $args['headers']['X-LivePull-Key'] ) );
+		$n      = count( $hops );
+		if ( $n < 3 ) {
+			return array( 'response' => array( 'code' => 301, 'message' => 'Moved' ), 'headers' => array( 'location' => 1 === $n ? 'https://live.example/wp-json/livepull/v1/status' : 'http://live.example/wp-json/livepull/v1/status' ), 'body' => '', 'cookies' => array() );
+		}
+		return array( 'response' => array( 'code' => 200, 'message' => 'OK' ), 'headers' => array(), 'body' => '{}', 'cookies' => array() );
+	}, 10, 3 );
+	$r = ( new LivePull_Client( 'http://live.example', 'k' . str_repeat( 'x', 40 ) ) )->get( 'status' );
+	remove_filter( 'pre_http_request', $chain, 10 );
+	t_ok( is_wp_error( $r ) && 'livepull_redirect' === $r->get_error_code() && 2 === count( $hops ) && false !== strpos( $r->get_error_message(), 'plain http' ), 'a redirect that drops from https back to http is refused with a clear error, and nothing is sent over http' );
+	$ctx = new ReflectionMethod( 'LivePull_Client', 'same_site' );
+	t_ok( ! $ctx->invoke( new LivePull_Client( 'https://live.example', 'k' ), 'https://evil.example/x' ), 'a redirect to another host is refused' );
+
 	// A backup that can't be written completely is an error, and no partial file is left.
 	if ( ! in_array( 'lpfull', stream_get_wrappers(), true ) ) {
 		stream_wrapper_register( 'lpfull', get_class( new class() {
