@@ -44,6 +44,12 @@ setup_site() { # dir db prefix port title
 	# Classic menu locations for the menu scenario.
 	mkdir -p "$dir/wp-content/mu-plugins"
 	echo "<?php add_action( 'after_setup_theme', function () { register_nav_menus( array( 'primary' => 'Primary' ) ); } );" > "$dir/wp-content/mu-plugins/test-menus.php"
+	# The tests switch usage stats on: make sure none of it ever reaches the real stats address.
+	cat > "$dir/wp-content/mu-plugins/test-no-stats.php" <<'PHP'
+<?php add_filter( 'pre_http_request', function ( $pre, $args, $url ) {
+	return false === $pre && false !== strpos( (string) $url, 'alexmwebdesign.co.uk/wp-json/livepull-stats' ) ? new WP_Error( 'livepull_test_blocked', 'Tests never send real usage stats.' ) : $pre;
+}, 99, 3 );
+PHP
 	cat > "$dir/wp-content/mu-plugins/test-acf.php" <<'PHP'
 <?php add_action( 'acf/init', function () {
 	acf_add_local_field_group( array( 'key' => 'group_t', 'title' => 'Test', 'location' => array( array( array( 'param' => 'post_type', 'operator' => '==', 'value' => 'post' ) ) ), 'fields' => array(

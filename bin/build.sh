@@ -42,6 +42,14 @@ mkdir -p "$DIST/bridge/wp-sync" && cp "$ROOT/bin/bridge/wp-sync.php" "$DIST/brid
 (cd "$DIST/bridge" && zip -qr "$DIST/wp-sync.zip" wp-sync) && rm -rf "$DIST/bridge"
 echo "Built dist/wp-sync.zip"
 
+# The receiver for the optional usage stats (tools/) is for the author's own site: it must never ship in a download.
+for z in "$DIST"/*.zip; do
+	if unzip -Z1 "$z" | grep -qiE '(^|/)(tools|livepull-stats-receiver|tests)(/|$)'; then
+		echo "$(basename "$z") contains tools/ or tests/ files; they must stay out of the downloads." >&2
+		exit 1
+	fi
+done
+
 # Checksums: the GitHub download's updater refuses an update that doesn't match.
 (cd "$DIST" && for z in *.zip; do sha256sum "$z" > "$z.sha256"; done)
 echo "Wrote checksums"

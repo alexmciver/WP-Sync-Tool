@@ -106,6 +106,7 @@ final class LivePull_Puller {
 
 		if ( isset( $remote['site_key'] ) && $remote['site_key'] === LivePull_Config::site_key() ) {
 			LivePull_Config::mark_as_clone();
+			LivePull_Stats::forget();
 		}
 		if ( $detected = get_option( 'livepull_clone_detected' ) ) {
 			$notices[] = "This database is a fresh copy of live (detected {$detected} UTC). Pulls start from the moment it was copied.";

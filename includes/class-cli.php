@@ -279,6 +279,48 @@ class LivePull_CLI {
 	}
 
 	/**
+	 * Anonymous usage stats: switch them on or off, or see what would be sent.
+	 *
+	 * Off by default. While on, once a week this site sends a random site ID and a few version
+	 * numbers to LivePull's author. Never the site address, emails, content or settings.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [<on|off|status>]
+	 * : on: share, off: stop and send nothing more, status (default): show the choice and the exact message.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp livepull stats
+	 *     wp livepull stats on
+	 *     wp livepull stats off
+	 */
+	public function stats( $args, $assoc ) {
+		$what = isset( $args[0] ) ? strtolower( $args[0] ) : 'status';
+		if ( ! in_array( $what, array( 'on', 'off', 'status' ), true ) ) {
+			WP_CLI::error( 'Use "on", "off" or "status".' );
+		}
+		if ( 'on' === $what && LivePull_Stats::forced_off() ) {
+			WP_CLI::error( 'LIVEPULL_DISABLE_STATS is set in wp-config.php, so stats stay off.' );
+		}
+		if ( 'status' !== $what ) {
+			LivePull_Stats::set( 'on' === $what );
+		}
+		if ( LivePull_Stats::forced_off() ) {
+			WP_CLI::log( 'Usage stats: off (LIVEPULL_DISABLE_STATS in wp-config.php).' );
+			return;
+		}
+		if ( ! LivePull_Stats::enabled() ) {
+			WP_CLI::log( 'Usage stats: off. Nothing is sent.' );
+			return;
+		}
+		$next = wp_next_scheduled( LivePull_Stats::HOOK );
+		WP_CLI::log( 'Usage stats: on, once a week to ' . ( LivePull_Stats::endpoint() ? LivePull_Stats::endpoint() : '(no valid https address, so nothing is sent)' ) );
+		WP_CLI::log( 'Next: ' . ( $next ? wp_date( 'Y-m-d H:i', $next ) : '-' ) . '. Last: ' . ( LivePull_Stats::last_sent() ? wp_date( 'Y-m-d H:i', LivePull_Stats::last_sent() ) : '-' ) );
+		WP_CLI::log( 'The message: ' . wp_json_encode( LivePull_Stats::payload() ) );
+	}
+
+	/**
 	 * List items held back from earlier pulls, or forget them.
 	 *
 	 * [--forget=<keys>]
