@@ -2,6 +2,25 @@
 
 All notable changes to LivePull. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.4.2
+Security hardening, plus fixes for page builders and the waiting-changes count.
+
+- **Stored PHP objects are refused.** Values that hold a PHP object (in custom fields, comment meta and pulled settings) are skipped and named in the report, instead of being copied across.
+- **Uploads only take real media files.** Pulls, Copy everything and pushes only put the file types WordPress allows in its media library into the uploads folder. HTML, SVG, XML, JavaScript and similar files are refused.
+- **Push codes are safer.**
+  - A push code now lasts at most 7 days (the default is 1 hour). Codes made earlier with no expiry stop working 7 days after they were made.
+  - The code is stored encrypted on the staging site.
+  - Live records the time, address and source of the last push and emails the administrator who allowed pushes.
+  - Pushed content is filtered the way WordPress filters a post written by an editor, so scripts and similar code are removed. An administrator on live can tick *Allow scripts in the next push* for one push.
+- **Copy everything needs its own one-use code.** Switching it on gives a code that works for one hour and one copy, and the connection key alone is no longer enough. Each copy is recorded in History. An old *Always allow* setting stops working until a new code is made; `LIVEPULL_ALLOW_FULL_COPY` in `wp-config.php` still works as before.
+- **WordPress.org edition:** the separate build prepared for WordPress.org has no self-updater and always filters scripts out of pulled and pushed content.
+- Page builders: image IDs in Kadence blocks and GenerateBlocks are now pointed at the local copy of each image after a pull.
+- Fix: Otter's generated stylesheet cache is no longer treated as a change, so it no longer causes false conflicts.
+- Fix: *Changes waiting on live* now counts only what a pull would bring, so it no longer says "1 change waiting" and "You're up to date" at the same time.
+- Fix: an undo made in the same second as the last check with live is now offered to push again.
+- Code tidy-up for WordPress.org's Plugin Check; no change to how LivePull works.
+- **Credentials stay put.** Settings that look like credentials (API keys, secrets, tokens, passwords, salts, WordPress's AI connector keys) are never read, compared, listed or sent, on either site, even if a filter lists them. Redirects that drop from https to http are refused, and a backup, upload listing or push record that can't be written completely stops with an error and leaves no partial file.
+
 ## 1.4.1
 - Fix: *Changes waiting on live* counts only what a pull would bring. Before, LivePull's own records of pushes and undos (and comments, on sites that don't pull them) made it run high: 8 waiting when a pull found 1.
 - Fix: something deleted on live that is already in the Bin here is no longer a conflict. It's left in the Bin (so anything edited before binning can still be restored), emptying the Bin later isn't counted as a change here, and restoring it offers it as a new item to push.

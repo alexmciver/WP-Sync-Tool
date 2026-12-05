@@ -102,6 +102,17 @@ if ( 'verify' === $phase ) {
 	$cmp = LivePull_Puller::compare( 'option:' . LivePull_Config::option_sid( 'connectors_ai_openai_api_key' ) );
 	remove_filter( 'pre_http_request', $forge, 10 );
 	t_ok( is_wp_error( $cmp ) && false === strpos( wp_json_encode( $cmp ), 'sk-local-secret' ), 'compare refuses settings LivePull doesn\'t pull, so a local API key is never read' );
+	// Anything credential-shaped is refused, on live too: never exported, listed or logged.
+	foreach ( array( 'my_api_key', 'plugin_apikey', 'openaiApiKey', 'site_auth', 'x_AUTH_token', 'db_password', 'shared_secret', 'some_credentials', 'my_salt', 'wp_nonce_thing', 'stripe_key', 'license_key', 'livepull_secret', 'connectors_ai_anthropic_api_key' ) as $bad ) {
+		t_ok( LivePull_Config::option_secret( $bad ) && LivePull_Config::option_forbidden( $bad ), 'setting name ' . $bad . ' is treated as a credential' );
+	}
+	foreach ( array( 'blogname', 'footer_text', 'options_author_bio', 'monkey_business', 'options_phone', 'theme_mods_twentytwentyfive', 'sticky_posts' ) as $fine ) {
+		t_ok( ! LivePull_Config::option_secret( $fine ), 'setting name ' . $fine . ' is not mistaken for a credential' );
+	}
+	update_option( 'my_plugin_secret', 'live-secret-value' );
+	t_ok( null === LivePull_Config::option_spec( 'my_plugin_secret' ) && null === LivePull_Exporter::option( 'my_plugin_secret' ), 'a credential setting is never exported, even if configured to be pulled' );
+	t_ok( ! in_array( 'my_plugin_secret', LivePull_Config::pulled_option_names(), true ), 'a credential setting is never listed as a pulled setting' );
+	delete_option( 'my_plugin_secret' );
 	delete_option( 'connectors_ai_openai_api_key' );
 	remove_filter( 'livepull_pulled_options', $add_keys );
 
@@ -111,6 +122,22 @@ if ( 'verify' === $phase ) {
 	$ss->setAccessible( true );
 	t_ok( $ss->invoke( $cl, 'https://www.live.example/wp-json/' ) && ! $ss->invoke( $cl, 'http://live.example/wp-json/' ), 'an https live site may not redirect LivePull to plain http' );
 	t_ok( $ss->invoke( new LivePull_Client( 'http://live.example', 'k' ), 'https://live.example/x' ), 'an http live site may move up to https' );
+
+	// A redirect chain that goes http → https → http is refused at the last step, and the key is never sent over http.
+	$hops = array();
+	add_filter( 'pre_http_request', $chain = function ( $pre, $args, $url ) use ( &$hops ) {
+		$hops[] = array( $url, isset( $args['headers']['X-LivePull-Key'] ) );
+		$n      = count( $hops );
+		if ( $n < 3 ) {
+			return array( 'response' => array( 'code' => 301, 'message' => 'Moved' ), 'headers' => array( 'location' => 1 === $n ? 'https://live.example/wp-json/livepull/v1/status' : 'http://live.example/wp-json/livepull/v1/status' ), 'body' => '', 'cookies' => array() );
+		}
+		return array( 'response' => array( 'code' => 200, 'message' => 'OK' ), 'headers' => array(), 'body' => '{}', 'cookies' => array() );
+	}, 10, 3 );
+	$r = ( new LivePull_Client( 'http://live.example', 'k' . str_repeat( 'x', 40 ) ) )->get( 'status' );
+	remove_filter( 'pre_http_request', $chain, 10 );
+	t_ok( is_wp_error( $r ) && 'livepull_redirect' === $r->get_error_code() && 2 === count( $hops ) && false !== strpos( $r->get_error_message(), 'plain http' ), 'a redirect that drops from https back to http is refused with a clear error, and nothing is sent over http' );
+	$ctx = new ReflectionMethod( 'LivePull_Client', 'same_site' );
+	t_ok( ! $ctx->invoke( new LivePull_Client( 'https://live.example', 'k' ), 'https://evil.example/x' ), 'a redirect to another host is refused' );
 
 	// A backup that can't be written completely is an error, and no partial file is left.
 	if ( ! in_array( 'lpfull', stream_get_wrappers(), true ) ) {
@@ -131,6 +158,19 @@ if ( 'verify' === $phase ) {
 	$GLOBALS['lp_unlinked'] = '';
 	$r = LivePull_Backup::chunk_step( $st, '__return_false', false );
 	t_ok( is_wp_error( $r ) && 'livepull_backup_write' === $r->get_error_code(), 'a backup that runs out of disk space fails instead of reporting success' );
+	t_ok( 'lpfull://backup.lpb' === $GLOBALS['lp_unlinked'], 'and the partial backup file is deleted' );
+
+	// The uploads listing Copy everything makes on live is checked the same way.
+	$idx_base = untrailingslashit( get_temp_dir() ) . '/lp-index-' . wp_generate_password( 8, false );
+	wp_mkdir_p( $idx_base );
+	file_put_contents( $idx_base . '/a.jpg', 'x' ); // phpcs:ignore
+	$GLOBALS['lp_unlinked'] = '';
+	$wi = new ReflectionMethod( 'LivePull_Full', 'write_file_index' );
+	$wi->setAccessible( true );
+	$r = $wi->invoke( null, $idx_base, 'lpfull://index.txt' );
+	t_ok( is_wp_error( $r ) && 'livepull_files' === $r->get_error_code() && '' !== $GLOBALS['lp_unlinked'], 'an uploads listing that can\'t be written fails and its partial file is removed' );
+	wp_delete_file( $idx_base . '/a.jpg' );
+	rmdir( $idx_base ); // phpcs:ignore
 
 	if ( isset( $s['form'] ) ) {
 		$form = t_local( $s['form'] );

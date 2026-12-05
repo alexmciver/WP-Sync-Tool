@@ -394,7 +394,10 @@ final class LivePull_Full {
 			return new WP_Error( 'livepull_listing_gone', 'The list of uploads on live has expired. Start the listing again.', array( 'status' => 410 ) );
 		}
 		// Plain line-by-line reading (SplFileObject::seek() returns the wrong line before PHP 8.0.1).
-		$fh    = fopen( $index, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		$fh = fopen( $index, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		if ( ! $fh ) {
+			return new WP_Error( 'livepull_listing_gone', 'The list of uploads on live could not be read. Start the listing again.', array( 'status' => 410 ) );
+		}
 		$total = (int) trim( (string) fgets( $fh ) ); // Then: how many files.
 		for ( $i = 0; $i < $offset && false !== fgets( $fh ); $i++ ) {
 			// Skip to this page.
@@ -450,19 +453,41 @@ final class LivePull_Full {
 			if ( preg_match( '/\.(log|php\d?|phtml|phar|sql)(\.gz)?$/i', $rel ) || false !== strpos( $rel, "\n" ) ) {
 				continue; // Never list code, logs or database dumps.
 			}
-			fwrite( $out, $rel . "\n" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+			$line = $rel . "\n";
+			if ( strlen( $line ) !== (int) fwrite( $out, $line ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+				fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+				wp_delete_file( $tmp );
+				return self::listing_error();
+			}
 			$count++;
 		}
-		fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-		// Count goes first: write it, then the list.
+		if ( ! fclose( $out ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			wp_delete_file( $tmp );
+			return self::listing_error();
+		}
+		// Count goes first: write it, then the list. Every step is checked, and a listing that
+		// can't be written completely is deleted, so a short list is never mistaken for a whole one.
 		$final = fopen( $index, 'wb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 		$in    = fopen( $tmp, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-		fwrite( $final, $count . "\n" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-		stream_copy_to_stream( $in, $final );
-		fclose( $in ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-		fclose( $final ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		$head  = $count . "\n";
+		$ok    = $final && $in && strlen( $head ) === (int) fwrite( $final, $head ) && false !== stream_copy_to_stream( $in, $final ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+		if ( $in ) {
+			fclose( $in ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		}
+		if ( $final && ! fclose( $final ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			$ok = false;
+		}
+		$expect = strlen( $head ) + (int) filesize( $tmp );
 		wp_delete_file( $tmp );
+		if ( ! $ok || (int) filesize( $index ) !== $expect ) {
+			wp_delete_file( $index );
+			return self::listing_error();
+		}
 		return $count;
+	}
+
+	private static function listing_error() {
+		return new WP_Error( 'livepull_files', 'Could not write the list of uploads on live (is its disk full?).', array( 'status' => 500 ) );
 	}
 
 	/* ============================================================= Local side */
