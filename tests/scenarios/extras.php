@@ -136,8 +136,7 @@ if ( 'verify' === $phase ) {
 	$r = ( new LivePull_Client( 'http://live.example', 'k' . str_repeat( 'x', 40 ) ) )->get( 'status' );
 	remove_filter( 'pre_http_request', $chain, 10 );
 	t_ok( is_wp_error( $r ) && 'livepull_redirect' === $r->get_error_code() && 2 === count( $hops ) && false !== strpos( $r->get_error_message(), 'plain http' ), 'a redirect that drops from https back to http is refused with a clear error, and nothing is sent over http' );
-	$ctx = new ReflectionMethod( 'LivePull_Client', 'same_site' );
-	t_ok( ! $ctx->invoke( new LivePull_Client( 'https://live.example', 'k' ), 'https://evil.example/x' ), 'a redirect to another host is refused' );
+	t_ok( ! $ss->invoke( new LivePull_Client( 'https://live.example', 'k' ), 'https://evil.example/x' ), 'a redirect to another host is refused' );
 
 	// A backup that can't be written completely is an error, and no partial file is left.
 	if ( ! in_array( 'lpfull', stream_get_wrappers(), true ) ) {
