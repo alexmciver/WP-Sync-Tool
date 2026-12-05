@@ -102,6 +102,17 @@ if ( 'verify' === $phase ) {
 	$cmp = LivePull_Puller::compare( 'option:' . LivePull_Config::option_sid( 'connectors_ai_openai_api_key' ) );
 	remove_filter( 'pre_http_request', $forge, 10 );
 	t_ok( is_wp_error( $cmp ) && false === strpos( wp_json_encode( $cmp ), 'sk-local-secret' ), 'compare refuses settings LivePull doesn\'t pull, so a local API key is never read' );
+	// Anything credential-shaped is refused, on live too: never exported, listed or logged.
+	foreach ( array( 'my_api_key', 'plugin_apikey', 'openaiApiKey', 'site_auth', 'x_AUTH_token', 'db_password', 'shared_secret', 'some_credentials', 'my_salt', 'wp_nonce_thing', 'stripe_key', 'license_key', 'livepull_secret', 'connectors_ai_anthropic_api_key' ) as $bad ) {
+		t_ok( LivePull_Config::option_secret( $bad ) && LivePull_Config::option_forbidden( $bad ), 'setting name ' . $bad . ' is treated as a credential' );
+	}
+	foreach ( array( 'blogname', 'footer_text', 'options_author_bio', 'monkey_business', 'options_phone', 'theme_mods_twentytwentyfive', 'sticky_posts' ) as $fine ) {
+		t_ok( ! LivePull_Config::option_secret( $fine ), 'setting name ' . $fine . ' is not mistaken for a credential' );
+	}
+	update_option( 'my_plugin_secret', 'live-secret-value' );
+	t_ok( null === LivePull_Config::option_spec( 'my_plugin_secret' ) && null === LivePull_Exporter::option( 'my_plugin_secret' ), 'a credential setting is never exported, even if configured to be pulled' );
+	t_ok( ! in_array( 'my_plugin_secret', LivePull_Config::pulled_option_names(), true ), 'a credential setting is never listed as a pulled setting' );
+	delete_option( 'my_plugin_secret' );
 	delete_option( 'connectors_ai_openai_api_key' );
 	remove_filter( 'livepull_pulled_options', $add_keys );
 

@@ -356,11 +356,20 @@ final class LivePull_Config {
 	}
 
 	/**
-	 * Settings that look like credentials (API keys, including WordPress's AI connector keys,
-	 * secrets, tokens, passwords, licence keys): never pulled, compared or shown.
+	 * Settings that look like credentials: never pulled, compared, shown or sent, on either
+	 * site. Matches (case-insensitive) secret, token, password, credential, salt, nonce, licence
+	 * keys, private keys, WordPress's AI connector settings, and the words key, api and auth
+	 * when they stand alone in the name (api_key, my_plugin_auth, openaiApiKey), so ordinary
+	 * names such as "author_bio" or "monkey" aren't caught.
 	 */
 	public static function option_secret( $name ) {
-		return (bool) preg_match( '/api[_-]?key|apikey|secret|token|passw|pwd|licen[cs]e[_-]?key|credential|connector|private[_-]?key|auth[_-]?key/i', (string) $name );
+		$name = (string) $name;
+		if ( preg_match( '/secret|token|passw|pwd|credential|salt|nonce|connector|apikey|authkey|privatekey|licen[cs]ekey/i', str_replace( array( '_', '-', ' ', '.' ), '', $name ) ) ) {
+			return true;
+		}
+		// Words separated by anything that isn't a letter or digit, or by a capital (openaiApiKey).
+		$words = strtolower( preg_replace( '/([a-z0-9])([A-Z])/', '$1_$2', $name ) );
+		return (bool) preg_match( '/(^|[^a-z0-9])(keys?|api|auth)([^a-z0-9]|$)/', $words );
 	}
 
 	/** May a pull write this setting? Only the configured pulled settings, never forbidden ones. */
@@ -370,6 +379,9 @@ final class LivePull_Config {
 
 	/** @return true|array|null how an option is pulled (whole / sub-keys), or null if it isn't. */
 	public static function option_spec( $name ) {
+		if ( self::option_forbidden( $name ) ) {
+			return null; // Credentials and site-critical settings have no spec, whatever is configured.
+		}
 		foreach ( self::pulled_options() as $pattern => $spec ) {
 			if ( $pattern === $name || ( false !== strpos( $pattern, '*' ) && fnmatch( $pattern, $name ) ) ) {
 				return $spec;
@@ -421,7 +433,9 @@ final class LivePull_Config {
 			$like  = implode( '%', array_map( array( $wpdb, 'esc_like' ), explode( '*', $pattern ) ) );
 			$names = array_merge( $names, (array) $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s", $like ) ) );
 		}
-		return array_values( array_unique( $names ) );
+		return array_values( array_filter( array_unique( $names ), function ( $n ) {
+			return ! self::option_forbidden( $n );
+		} ) );
 	}
 
 	/**

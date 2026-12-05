@@ -791,8 +791,9 @@ final class LivePull_Puller {
 			if ( '' === $name || ! LivePull_Config::option_allowed( $name ) || LivePull_Config::option_sid( $name ) !== $sid ) {
 				return new WP_Error( 'livepull_bad_key', 'Unknown item.' );
 			}
-			$live = $loc( LivePull_Payload::unserialize( $obj['option']['value'] ) );
-			$add( $name, is_scalar( $live ) ? $live : wp_json_encode( $live, JSON_PRETTY_PRINT ), is_scalar( get_option( $name ) ) ? get_option( $name ) : wp_json_encode( get_option( $name ), JSON_PRETTY_PRINT ) );
+			$live  = $loc( LivePull_Payload::unserialize( $obj['option']['value'] ) );
+			$local = get_option( $name ); // Only reached for a setting option_allowed() approved above.
+			$add( $name, is_scalar( $live ) ? $live : wp_json_encode( $live, JSON_PRETTY_PRINT ), is_scalar( $local ) ? $local : wp_json_encode( $local, JSON_PRETTY_PRINT ) );
 		}
 		return $rows;
 	}
