@@ -158,6 +158,19 @@ if ( 'verify' === $phase ) {
 	$GLOBALS['lp_unlinked'] = '';
 	$r = LivePull_Backup::chunk_step( $st, '__return_false', false );
 	t_ok( is_wp_error( $r ) && 'livepull_backup_write' === $r->get_error_code(), 'a backup that runs out of disk space fails instead of reporting success' );
+	t_ok( 'lpfull://backup.lpb' === $GLOBALS['lp_unlinked'], 'and the partial backup file is deleted' );
+
+	// The uploads listing Copy everything makes on live is checked the same way.
+	$idx_base = untrailingslashit( get_temp_dir() ) . '/lp-index-' . wp_generate_password( 8, false );
+	wp_mkdir_p( $idx_base );
+	file_put_contents( $idx_base . '/a.jpg', 'x' ); // phpcs:ignore
+	$GLOBALS['lp_unlinked'] = '';
+	$wi = new ReflectionMethod( 'LivePull_Full', 'write_file_index' );
+	$wi->setAccessible( true );
+	$r = $wi->invoke( null, $idx_base, 'lpfull://index.txt' );
+	t_ok( is_wp_error( $r ) && 'livepull_files' === $r->get_error_code() && '' !== $GLOBALS['lp_unlinked'], 'an uploads listing that can\'t be written fails and its partial file is removed' );
+	wp_delete_file( $idx_base . '/a.jpg' );
+	rmdir( $idx_base ); // phpcs:ignore
 
 	if ( isset( $s['form'] ) ) {
 		$form = t_local( $s['form'] );

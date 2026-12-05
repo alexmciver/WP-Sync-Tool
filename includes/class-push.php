@@ -736,7 +736,10 @@ final class LivePull_Push {
 			$rec['applied'] = $total;
 		}
 		$rec['report'] = $report;
-		self::watch_end( $rec );
+		if ( ! self::watch_end( $rec ) ) {
+			self::rollback( $rec, 'Live couldn\'t record what this step changed (is its disk full?).' );
+			return self::error( 'livepull_push_disk', 'The push stopped: live couldn\'t record what this step changed (is its disk full?). Live has been put back as it was.', 507 );
+		}
 		self::save_record( $rec );
 		return array( 'applied' => (int) $rec['applied'], 'total' => $total, 'done' => (int) $rec['applied'] >= $total );
 	}
@@ -1165,6 +1168,7 @@ If you were not expecting this, switch pushes off in Tools → LivePull and undo
 		$json = wp_json_encode( $snap );
 		$file = self::dir( $rec ) . '/backup.json';
 		if ( false === $json || strlen( $json ) !== (int) file_put_contents( $file, $json ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			wp_delete_file( $file );
 			return self::error( 'livepull_push_disk', 'Live couldn\'t save its backup for the push (is its disk full?). Nothing was changed.', 507 );
 		}
 		$side = array(
@@ -1271,13 +1275,22 @@ If you were not expecting this, switch pushes off in Tools → LivePull and undo
 		self::$watch['objects'][ $key ] = self::rows( $kind, $id );
 	}
 
+	/**
+	 * Save what other code changed during this push, for the rollback.
+	 *
+	 * @return bool False if it couldn't be written completely (it is kept in memory, so a later call can try again).
+	 */
 	private static function watch_end( array $rec ) {
 		if ( null === self::$watch ) {
-			return;
+			return true;
 		}
 		self::$watch['made'] = array_values( array_unique( self::$watch['made'] ) );
-		file_put_contents( self::dir( $rec ) . '/side.json', wp_json_encode( self::$watch ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		$json                = wp_json_encode( self::$watch );
+		if ( false === $json || strlen( $json ) !== (int) file_put_contents( self::dir( $rec ) . '/side.json', $json ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			return false;
+		}
 		self::$watch = null;
+		return true;
 	}
 
 	/** Objects a deletion also changes. */

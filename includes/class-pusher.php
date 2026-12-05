@@ -434,6 +434,7 @@ final class LivePull_Pusher {
 			return new WP_Error( 'livepull_push_big', sprintf( __( 'That\'s too much for one push (%1$s MB of content; the limit is %2$s MB, so live never runs short of memory). Untick some items and push in two or more parts. Media files don\'t count towards this.', 'livepull' ), number_format_i18n( strlen( $json ) / 1048576, 1 ), number_format_i18n( LivePull_Push::MAX_ITEMS_SIZE / 1048576 ) ) );
 		}
 		if ( false === $json || strlen( $json ) !== (int) file_put_contents( $file, $json ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			wp_delete_file( $file ); // Never leave a half-written list behind.
 			LivePull_Puller::lock_release( $lock );
 			return new WP_Error( 'livepull_push_disk', 'Couldn\'t prepare the push (is this site\'s disk full?).' );
 		}
