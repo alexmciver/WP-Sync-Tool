@@ -162,6 +162,7 @@ wp livepull clone --discard-local      # exact copy of live
 wp livepull backups                    # list backups
 wp livepull restore [<file>]           # undo
 wp livepull connect <connection-code>  # connect without the admin screen
+wp livepull stats [on|off|status]      # anonymous usage stats (off by default)
 wp livepull key                        # (on live) show the connection code
 wp livepull push-allow --expires=1d    # (on live) allow pushes and show the push code (1h, 1d, 7d, 30d, never)
 wp livepull push-off                   # (on live) stop pushes
@@ -205,6 +206,7 @@ define( 'LIVEPULL_ALLOW_FULL_COPY', true );                    // (live) allow C
 define( 'LIVEPULL_LOG_DAYS', 180 );                            // (live) days of change history to keep
 define( 'LIVEPULL_AUTO_UPDATE', true );                        // install updates automatically
 define( 'LIVEPULL_DISABLE_UPDATER', true );                    // never check GitHub for updates
+define( 'LIVEPULL_DISABLE_STATS', true );                      // never send anonymous usage stats (they're off unless you switch them on)
 ```
 
 ## Extending
@@ -280,6 +282,28 @@ LivePull went through the WordPress.org plugin review. Their rules don't allow a
 **"Another pull is already running".** If nothing is running (the tab was closed mid-pull), click **Unlock and pull again**. It also unlocks itself after 15 minutes.
 
 **Duplicate pages after a pull.** Use the *Backups* tab to restore the backup from before that pull, update to the latest version (it matches existing content), and pull again.
+
+## Usage stats
+
+LivePull can send **anonymous usage stats**. It is **off by default** and sends nothing until an administrator switches it on, under *Tools → LivePull → Settings → Share anonymous usage stats*, in the one-time question on LivePull's own screen, or with `wp livepull stats on`.
+
+While it is on, WordPress sends one small message a week (a background request, which never slows a page down) to `https://alexmwebdesign.co.uk/wp-json/livepull-stats/v1/ping`. It contains exactly these fields and nothing else:
+
+| Field | Example | What it is |
+|---|---|---|
+| `site_id` | `3f2b…` (a random UUID) | Made once when you switch stats on, stored in this site's database, and never worked out from your site address or anything else. |
+| `livepull` | `1.5.0` | The LivePull version. |
+| `edition` | `github` | `github` or `wordpress-org`. |
+| `wp` | `6.9` | The WordPress version. |
+| `php` | `8.3.12` | The PHP version. |
+| `role` | `live` | `live`, `local` (a local or staging copy) or `unknown`. |
+| `pull`, `push`, `full_copy` | `true` / `false` | Whether pulls, pushes and Copy everything are set up on this site right now. |
+
+It never includes your site address, any email address, any content, any user, or any setting values. The request carries no cookies and a User-Agent of just `LivePull/<version>` (not WordPress's usual one, which contains the site address). As with any web request, the receiving server sees the sending server's IP address; the receiver LivePull's author runs does not store IP addresses or User-Agents.
+
+**To turn it off:** untick it under *Settings* (or press *No thanks*), or run `wp livepull stats off`. That removes the scheduled event, so nothing more is sent. To make sure it can never be switched on, add `define( 'LIVEPULL_DISABLE_STATS', true );` to `wp-config.php`. Deleting the plugin removes the setting and the site ID. A database copy of another site (Copy everything, or a migrated database) never inherits that site's choice or ID.
+
+To send the stats to your own address instead, set `LIVEPULL_STATS_ENDPOINT` (or use the `livepull_stats_endpoint` filter) to an `https://` URL. The receiver the author uses is in [`tools/livepull-stats-receiver/`](tools/livepull-stats-receiver/).
 
 ## Contributing
 

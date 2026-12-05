@@ -127,6 +127,14 @@ final class LivePull_Admin {
 				update_option( 'livepull_secret', bin2hex( random_bytes( 32 ) ), false );
 			}
 			$msg = '';
+		} elseif ( 'stats' === $do ) {
+			$on = isset( $_POST['stats'] ) && 'on' === sanitize_key( wp_unslash( $_POST['stats'] ) ) && ! LivePull_Stats::forced_off();
+			if ( ! LivePull_Stats::forced_off() ) { // LIVEPULL_DISABLE_STATS leaves the saved choice alone.
+				LivePull_Stats::set( $on );
+			}
+			$back = isset( $_POST['from'] ) && 'settings' === sanitize_key( wp_unslash( $_POST['from'] ) ) ? array( 'tab' => 'settings' ) : array();
+			wp_safe_redirect( self::url( array_merge( $back, array( 'msg' => $on ? 'stats_on' : 'stats_off' ) ) ) );
+			exit;
 		} elseif ( 'groups' === $do ) {
 			$on = isset( $_POST['groups'] ) && is_array( $_POST['groups'] ) ? array_map( 'sanitize_key', wp_unslash( $_POST['groups'] ) ) : array();
 			LivePull_Config::save_groups( $on );
@@ -221,11 +229,7 @@ final class LivePull_Admin {
 
 	/** "live", "local" or "" (not chosen yet). A site connected to live is always local. */
 	public static function role() {
-		if ( LivePull_Config::remote() ) {
-			return 'local';
-		}
-		$r = get_option( 'livepull_role', '' );
-		return in_array( $r, array( 'live', 'local' ), true ) ? $r : '';
+		return LivePull_Config::role();
 	}
 
 	public static function render() {
@@ -252,6 +256,8 @@ final class LivePull_Admin {
 			'pushoff'      => __( 'Pushes switched off. The push key no longer works.', 'livepull' ),
 			'pushundone'   => __( 'Push undone: everything it changed is back as it was, and what it added is gone.', 'livepull' ),
 			'pushcode'     => __( 'Push code saved.', 'livepull' ),
+			'stats_on'     => __( 'Thank you. Anonymous usage stats are on. You can switch them off any time under Settings.', 'livepull' ),
+			'stats_off'    => __( 'Anonymous usage stats are off. Nothing is sent.', 'livepull' ),
 		);
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only picks which fixed message to show after a redirect.
 		$msg = isset( $_GET['msg'] ) ? sanitize_key( wp_unslash( $_GET['msg'] ) ) : ( isset( $_GET['restored'] ) ? 'restored' : '' );
@@ -261,6 +267,7 @@ final class LivePull_Admin {
 				<?php do_action( 'livepull_admin_title_actions' ); ?>
 			</h1>
 			<?php LivePull_Changelog::notice(); ?>
+			<?php LivePull_Stats::maybe_ask(); ?>
 			<?php do_action( 'livepull_admin_notices' ); ?>
 			<?php
 			$push_msg = get_transient( 'livepull_push_msg_' . get_current_user_id() );
@@ -390,6 +397,7 @@ final class LivePull_Admin {
 		</div>
 		<?php
 		self::render_push_live();
+		self::render_stats_card();
 		self::render_source( true, __( 'Key, full copies and recent changes', 'livepull' ) );
 	}
 
@@ -963,6 +971,30 @@ final class LivePull_Admin {
 		<?php
 	}
 
+	/** The "Share anonymous usage stats" setting (off by default), on the live and the local screen. */
+	private static function render_stats_card( $from = '' ) {
+		?>
+		<div class="livepull-card" id="livepull-stats">
+			<h2><?php esc_html_e( 'Share anonymous usage stats', 'livepull' ); ?></h2>
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+				<?php wp_nonce_field( 'livepull_save' ); ?>
+				<input type="hidden" name="action" value="livepull_save">
+				<input type="hidden" name="do" value="stats">
+				<input type="hidden" name="from" value="<?php echo esc_attr( $from ); ?>">
+				<input type="hidden" name="stats" value="off">
+				<p><label><input type="checkbox" name="stats" value="on" <?php checked( LivePull_Stats::enabled() ); ?> <?php disabled( LivePull_Stats::forced_off() ); ?>> <?php esc_html_e( 'Share anonymous usage stats', 'livepull' ); ?></label></p>
+				<p class="description"><?php echo esc_html( LivePull_Stats::sentence() ); ?></p>
+				<?php if ( LivePull_Stats::forced_off() ) : ?>
+					<p class="description"><strong><?php esc_html_e( 'Switched off by LIVEPULL_DISABLE_STATS in wp-config.php.', 'livepull' ); ?></strong></p>
+				<?php elseif ( LivePull_Stats::enabled() && LivePull_Stats::last_sent() ) : ?>
+					<p class="description"><?php echo esc_html( sprintf( /* translators: %s: time span, e.g. "5 mins" */ __( 'Last sent %s ago.', 'livepull' ), human_time_diff( LivePull_Stats::last_sent() ) ) ); ?></p>
+				<?php endif; ?>
+				<p><button class="button"<?php disabled( LivePull_Stats::forced_off() ); ?>><?php esc_html_e( 'Save', 'livepull' ); ?></button></p>
+			</form>
+		</div>
+		<?php
+	}
+
 	private static function render_settings() {
 		$sched  = LivePull_Schedule::settings();
 		$next   = LivePull_Schedule::next();
@@ -1014,6 +1046,8 @@ final class LivePull_Admin {
 					<?php endif; ?>
 				</p>
 			</div>
+
+			<?php self::render_stats_card( 'settings' ); ?>
 
 			<div class="livepull-card">
 				<h2><?php esc_html_e( 'Connection', 'livepull' ); ?></h2>

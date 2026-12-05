@@ -48,7 +48,11 @@ Never copied: WooCommerce orders, logged-in sessions, and theme or plugin files 
 
 = How it connects =
 
-LivePull only talks to the live site you connect it to. Install it on both sites and copy the connection code from the live site into the local one. The connection code contains a secret key. Live only answers requests that carry that key, requests to live can only read (they can't change anything there), and it never sends anything to any other service.
+LivePull only talks to the live site you connect it to. Install it on both sites and copy the connection code from the live site into the local one. The connection code contains a secret key. Live only answers requests that carry that key, requests to live can only read (they can't change anything there), and it never sends anything to any other service, apart from the optional anonymous usage stats described below, which are off unless you switch them on.
+
+= Usage stats (optional, off by default) =
+
+LivePull can send anonymous usage stats. Nothing is sent unless an administrator switches it on (Tools → LivePull → Settings → Share anonymous usage stats, or `wp livepull stats on`). While it is on, once a week, in the background, it sends these fields to https://alexmwebdesign.co.uk/wp-json/livepull-stats/v1/ping, operated by the plugin's author: a random site ID (made once, never worked out from your site address), the LivePull, WordPress and PHP versions, which edition of the plugin it is, whether this is the live site or a copy, and whether pull, push and Copy everything are set up. It never sends your site address, email addresses, content or settings, and the receiving site does not store IP addresses. To turn it off, untick the setting or run `wp livepull stats off`; to make sure it can never be switched on, add `define( 'LIVEPULL_DISABLE_STATS', true );` to wp-config.php.
 
 = Testing =
 
