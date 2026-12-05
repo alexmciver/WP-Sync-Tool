@@ -19,6 +19,7 @@ Security hardening, plus fixes for page builders and the waiting-changes count.
 - Fix: *Changes waiting on live* now counts only what a pull would bring, so it no longer says "1 change waiting" and "You're up to date" at the same time.
 - Fix: an undo made in the same second as the last check with live is now offered to push again.
 - Code tidy-up for WordPress.org's Plugin Check; no change to how LivePull works.
+- **Credentials stay put.** Settings that look like credentials (API keys, secrets, tokens, passwords, salts, WordPress's AI connector keys) are never read, compared, listed or sent, on either site, even if a filter lists them. Redirects that drop from https to http are refused, and a backup, upload listing or push record that can't be written completely stops with an error and leaves no partial file.
 
 ## 1.4.1
 - Fix: *Changes waiting on live* counts only what a pull would bring. Before, LivePull's own records of pushes and undos (and comments, on sites that don't pull them) made it run high: 8 waiting when a pull found 1.

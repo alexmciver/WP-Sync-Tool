@@ -108,6 +108,7 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 * Fix: Otter's stylesheet cache no longer causes false conflicts.
 * Fix: "Changes waiting on live" counts only what a pull would bring, so it no longer disagrees with "You're up to date".
 * Fix: an undo made in the same second as the last check with live is offered to push again.
+* Security: settings that look like credentials (API keys, secrets, tokens, passwords, salts, AI connector keys) are never read, compared, listed or sent, on either site. A redirect that drops from https to http is refused. A backup, upload listing or push record that can't be written completely stops with an error and leaves no partial file.
 
 = 1.4.1 =
 * Fix: "Changes waiting on live" counts only what a pull would bring, not LivePull's own records of pushes and undos.
