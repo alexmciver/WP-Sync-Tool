@@ -34,7 +34,7 @@ When your work is ready, you can also **push it to live**: just what you changed
 
 = Connections =
 
-LivePull talks only to the live site you connect it to, and (in the GitHub download) to GitHub to check for plugin updates. It does not send telemetry or talk to any other third-party service. Email is only WordPress's own wp_mail() notices to the site administrator.
+LivePull talks only to the live site you connect it to, and (in the GitHub download) to GitHub to check for plugin updates. The only other thing it can send is the optional anonymous usage stats described above, which are off unless an administrator switches them on. Email is only WordPress's own wp_mail() notices to the site administrator.
 
 = What gets pulled =
 
