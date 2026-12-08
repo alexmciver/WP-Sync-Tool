@@ -294,7 +294,9 @@ final class LivePull_Admin {
 			}
 			$copies = array();
 			foreach ( get_plugins() as $file => $data ) {
-				if ( isset( $data['Name'] ) && 0 === strpos( $data['Name'], 'LivePull' ) ) {
+				// LivePull itself, under any folder name: not other plugins whose names start with
+				// "LivePull" (such as LivePull Stats Receiver).
+				if ( isset( $data['TextDomain'] ) && 'livepull' === $data['TextDomain'] ) {
 					$copies[ $file ] = $data['Version'];
 				}
 			}

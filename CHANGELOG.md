@@ -2,8 +2,9 @@
 
 All notable changes to LivePull. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 1.5.0
 - **Optional anonymous usage stats (off by default).** *Tools → LivePull* (and `wp livepull stats on|off|status`) can share a small anonymous message once a week, so the author can see how many sites use which versions. It is sent only after an administrator switches it on, and never contains the site address, emails, content or settings. See *Usage stats* in the README for the exact list. `LIVEPULL_DISABLE_STATS` in wp-config.php forces it off. LivePull asks once, on its own screen, and "No thanks" is remembered.
+- Fix: the "LivePull is installed more than once" warning no longer counts other plugins whose names start with LivePull, such as the stats receiver.
 
 ## 1.4.2
 Security hardening, plus fixes for page builders and the waiting-changes count.

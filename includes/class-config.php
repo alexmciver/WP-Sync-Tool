@@ -19,7 +19,7 @@ defined( 'ABSPATH' ) || exit;
  */
 final class LivePull_Config {
 
-	const VERSION  = '1.4.2';
+	const VERSION  = '1.5.0';
 	const META_KEY = '_livepull_id';
 	/** On a post a pull left in the Bin because live deleted it (emptying the Bin isn't a change here). */
 	const GONE_KEY = '_livepull_gone_on_live';

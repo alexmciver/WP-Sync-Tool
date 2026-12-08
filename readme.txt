@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.4.2
+Stable tag: 1.5.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -34,7 +34,7 @@ When your work is ready, you can also **push it to live**: just what you changed
 
 = Connections =
 
-LivePull talks only to the live site you connect it to, and (in the GitHub download) to GitHub to check for plugin updates. It does not send telemetry or talk to any other third-party service. Email is only WordPress's own wp_mail() notices to the site administrator.
+LivePull talks only to the live site you connect it to, and (in the GitHub download) to GitHub to check for plugin updates. The only other thing it can send is the optional anonymous usage stats described above, which are off unless an administrator switches them on. Email is only WordPress's own wp_mail() notices to the site administrator.
 
 = What gets pulled =
 
@@ -102,6 +102,10 @@ Not yet. WPML and Gravity Forms aren't supported yet either.
 Go to Tools → LivePull → Settings and click **Report a problem**. It gathers the details that help (your set-up and recent pulls, never passwords or keys) and opens a GitHub issue with them filled in.
 
 == Changelog ==
+
+= 1.5.0 =
+* New: optional anonymous usage stats, off by default. Nothing is sent unless an administrator switches it on; see "Usage stats" in the description for exactly what is sent. LIVEPULL_DISABLE_STATS in wp-config.php forces it off.
+* Fix: the "installed more than once" warning no longer counts other plugins whose names start with LivePull.
 
 = 1.4.2 =
 * Security: stored PHP objects are no longer copied across by pulls or pushes; they are skipped and named in the report.
@@ -199,6 +203,9 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 * First release.
 
 == Upgrade Notice ==
+
+= 1.5.0 =
+Adds optional anonymous usage stats, off unless you switch them on. Nothing else changes.
 
 = 1.4.2 =
 Security hardening, page builder image fixes and a more accurate changes-waiting count. Update both sites. Push codes made with no expiry now stop after 7 days, and an old "Always allow" Copy everything setting needs a new code.
