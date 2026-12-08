@@ -96,7 +96,19 @@ say "Connecting local to live, then making local a full copy"
 CODE=$(wp --path="$LIVE" livepull key | grep -o 'livepull1:[A-Za-z0-9+/=]*')
 GRANT=$(wp --path="$LIVE" livepull copy-allow --user=admin | head -1)
 $W_LOCAL livepull connect "$CODE" >/dev/null
-wp --path="$LOCAL" livepull clone --yes --skip-files --grant="$GRANT" | tail -1
+# Live runs a plugin this site doesn't have, and runs LivePull from a differently named folder.
+LIVE_ACTIVE=$(wp --path="$LIVE" option get active_plugins --format=json)
+cp -r "$LIVE/wp-content/plugins/livepull" "$LIVE/wp-content/plugins/WP-Sync-Tool-main"
+wp --path="$LIVE" eval '$a = array_values( array_diff( (array) get_option( "active_plugins" ), array( "livepull/livepull.php" ) ) ); $a[] = "WP-Sync-Tool-main/livepull.php"; $a[] = "not-installed-here/not-installed-here.php"; update_option( "active_plugins", $a );'
+out=$(wp --path="$LOCAL" livepull clone --yes --skip-files --grant="$GRANT" 2>&1); echo "$out" | tail -1
+wp --path="$LIVE" option update active_plugins "$LIVE_ACTIVE" --format=json >/dev/null
+rm -rf "$LIVE/wp-content/plugins/WP-Sync-Tool-main"
+LOCAL_ACTIVE=$(wp --path="$LOCAL" option get active_plugins --format=json | sed 's#\\/#/#g')
+if ! echo "$out" | grep -q "^Success:"; then r="  [copy] FAIL: Copy everything didn't finish: $(echo "$out" | tail -2)"
+else case "$LOCAL_ACTIVE" in *not-installed-here*|*WP-Sync-Tool-main*) r="  [copy] FAIL: after Copy everything, plugins not installed here are still listed as active: $LOCAL_ACTIVE";; *'"livepull/livepull.php"'*) case "$LOCAL_ACTIVE" in *woocommerce*) r="  [copy] PASS: after Copy everything, only plugins installed here are active (LivePull and live's other plugins included)";; *) r="  [copy] FAIL: after Copy everything, live's other plugins aren't active here: $LOCAL_ACTIVE";; esac;; *) r="  [copy] FAIL: after Copy everything, LivePull isn't active here: $LOCAL_ACTIVE";; esac
+fi
+if echo "$out" | grep -q "not-installed-here"; then r2="  [copy] PASS: and it says which of live's plugins aren't installed here"; else r2="  [copy] FAIL: it didn't say which of live's plugins aren't installed here"; fi
+printf '%s\n%s\n' "$r" "$r2" | tee "$WORK/out-copy.txt"
 $W_LOCAL livepull groups --on=templates,forms,comments,acf_options >/dev/null
 # After a copy, local's users are live's: same login (admin/admin).
 # Local-only content so new live items get DIFFERENT IDs here.
@@ -117,6 +129,7 @@ count() {
 	# A scenario that crashed or couldn't run counts as a failure too.
 	fail=$((fail + $(grep -c '^  \[.*\] \(Error\|PHP Fatal\|Fatal error\|PHP Warning\)' "$1" || true)))
 }
+count "$WORK/out-copy.txt"
 
 say "1. Creating content on live"
 run_phase "$LIVE" create | tee "$WORK/out-create.txt" | grep -v PASS || true
@@ -268,6 +281,35 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	[ -z "$(wp --path="$LIVE" post list --title='Pushed from the terminal' --format=ids)" ] && echo "  [push] PASS: the terminal undo removed it" || echo "  [push] FAIL: the terminal undo left it"
 	say "   U. Restoring and emptying the Bin"
 	S u_push; P u_undo; S u_bin; wp --path="$LOCAL" --user=1 livepull pull --skip-backup >/dev/null 2>&1; S u_back; S u_empty; S u_restore
+	say "   W. One-click approval of Copy everything"
+	S w_ask; P w_approve; S w_collect; S w_ask; P w_approve decline; S w_declined; S w_ask; P w_approve; P w_late; S w_too_late; P w_revoke
+	say "   V. Deleting a second copy of LivePull"
+	ids() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)postmeta WHERE meta_key='_livepull_id'" --skip-column-names 2>/dev/null; }
+	logrows() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)livepull_log" --skip-column-names 2>/dev/null || echo gone; }
+	PL="$LIVE/wp-content/plugins"
+	b_ids=$(ids); b_log=$(logrows)
+	# An older copy whose clean-up wipes everything, as LivePull's did up to 1.5.0.
+	cp -r "$PL/livepull" "$PL/livepull-old-copy"
+	printf '%s\n' '<?php' 'defined( "WP_UNINSTALL_PLUGIN" ) || exit;' 'global $wpdb;' '$wpdb->query( "DELETE FROM {$wpdb->postmeta} WHERE meta_key = '"'"'_livepull_id'"'"'" );' '$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}livepull_log" );' > "$PL/livepull-old-copy/uninstall.php"
+	wp --path="$LIVE" --user=1 plugin uninstall livepull-old-copy >/dev/null 2>&1
+	[ ! -d "$PL/livepull-old-copy" ] && echo "  [push] PASS: V: the second copy was deleted" || echo "  [push] FAIL: V: the second copy is still there"
+	[ "$(ids)" = "$b_ids" ] && [ "$b_ids" -gt 0 ] && echo "  [push] PASS: deleting an older second copy keeps every LivePull ID ($b_ids)" || echo "  [push] FAIL: deleting an older second copy changed the LivePull IDs ($b_ids -> $(ids))"
+	[ "$(logrows)" = "$b_log" ] && echo "  [push] PASS: and keeps the change history" || echo "  [push] FAIL: and lost the change history ($b_log -> $(logrows))"
+	# A copy with this version's clean-up, run directly (without the active copy's protection).
+	cp -r "$PL/livepull" "$PL/livepull-new-copy"
+	out=$(wp --path="$LIVE" --user=1 eval 'define( "WP_UNINSTALL_PLUGIN", "livepull-new-copy/livepull.php" ); include WP_PLUGIN_DIR . "/livepull-new-copy/uninstall.php"; echo "RAN";' 2>&1)
+	echo "$out" | grep -q "RAN" && [ "$(ids)" = "$b_ids" ] && [ "$(logrows)" = "$b_log" ] && echo "  [push] PASS: this version's clean-up leaves everything while another copy is installed" || echo "  [push] FAIL: this version's clean-up wiped data with another copy installed: $out"
+	rm -rf "$PL/livepull-new-copy"
+	# When the old copy's uninstall.php can't be removed (e.g. files written over FTP), the
+	# database backstop still stops its wipe, and leaves other queries alone.
+	cp -r "$PL/livepull" "$PL/livepull-old2"
+	out=$(wp --path="$LIVE" --user=1 eval 'LivePull_Config::protect_from_other_copy( "livepull-old2/livepull.php" ); global $wpdb; $wpdb->query( "DELETE FROM {$wpdb->postmeta} WHERE meta_key = '"'"'_livepull_id'"'"'" ); $wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}livepull_log" ); delete_option( "livepull_secret" ); wp_cache_flush(); update_option( "livepull_test_other", "kept" ); echo get_option( "livepull_secret" ) ? "SECRET" : "NOSECRET"; echo "|" . get_option( "livepull_test_other" );' 2>&1)
+	[ "$(ids)" = "$b_ids" ] && [ "$(logrows)" = "$b_log" ] && echo "$out" | grep -q "^SECRET|kept" && echo "  [push] PASS: the database backstop blocks another copy's wipe and nothing else" || echo "  [push] FAIL: the database backstop: $out ($(ids) IDs, log $(logrows))"
+	rm -rf "$PL/livepull-old2"
+	# The only copy: deleting it still removes everything, as before.
+	wp --path="$LIVE" --user=1 plugin deactivate livepull >/dev/null 2>&1
+	wp --path="$LIVE" --user=1 plugin uninstall livepull >/dev/null 2>&1
+	[ "$(ids)" = "0" ] && [ "$(logrows)" = "gone" ] && echo "  [push] PASS: deleting the only copy still removes LivePull's IDs and history" || echo "  [push] FAIL: deleting the only copy left data ($(ids) IDs, log $(logrows))"
 } | tee "$WORK/out-push.txt"
 count "$WORK/out-push.txt"
 fi

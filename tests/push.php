@@ -1683,6 +1683,54 @@ switch ( $phase ) {
 		t_eq( $del, 0, 'and its comments aren\'t recorded as deleted here either' );
 		t_ok( ! isset( LivePull_Importer::locally_changed()[ 'post:' . t_load( 'push_u' )['sid'] ] ), 'emptying the Bin of something live deleted isn\'t a change here' );
 		break;
+	/* ---------------------------------- W. One-click approval of Copy everything */
+	case 'w_ask': // staging: ask live; the link must point at live's LivePull screen
+		LivePull_Full::revoke();
+		$r = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url() ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['id'] ) && false !== strpos( (string) $r['approve_url'], 'page=livepull' ) && false !== strpos( (string) $r['approve_url'], 'livepull_approve=' ), 'W: live gives a request and an approval link' );
+		$st = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => is_wp_error( $r ) ? '' : $r['id'] ) );
+		t_eq( is_wp_error( $st ) ? 'error' : $st['state'], 'waiting', 'W: until someone approves it, the request is waiting' );
+		$bad = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => 'wrongwrongwrong' ) );
+		t_eq( is_wp_error( $bad ) ? 'error' : $bad['state'], 'gone', 'W: a wrong request ID gets nothing' );
+		$no = LivePull_Puller::client()->get( 'db-tables' );
+		t_ok( is_wp_error( $no ), 'W: asking alone doesn\'t allow a copy' );
+		t_save( 'w_req', array( 'id' => is_wp_error( $r ) ? '' : $r['id'] ) );
+		break;
+	case 'w_approve': // live: an administrator approves it ($arg 'decline' to decline)
+		wp_set_current_user( 1 );
+		t_ok( LivePull_Full::decide_request( t_load( 'w_req' )['id'], 'decline' !== $arg ), 'W: the waiting request can be ' . ( 'decline' === $arg ? 'declined' : 'approved' ) );
+		t_ok( ! LivePull_Full::decide_request( t_load( 'w_req' )['id'], true ), 'W: and it can\'t be answered twice' );
+		t_ok( ! LivePull_Full::decide_request( 'wrongwrongwrong', true ), 'W: a wrong ID can\'t be approved' );
+		$q = get_option( 'livepull_full_copy_request' );
+		t_ok( is_array( $q ) && (int) $q['expires'] <= time() + 5 * MINUTE_IN_SECONDS, 'W: once answered, it must be collected within 5 minutes' );
+		break;
+	case 'w_collect': // staging: collect the grant once, and use it
+		$id = t_load( 'w_req' )['id'];
+		$st = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => $id ) );
+		t_ok( ! is_wp_error( $st ) && 'approved' === $st['state'] && ! empty( $st['grant'] ), 'W: once approved, staging gets a grant code' );
+		$again = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => $id ) );
+		t_ok( ! is_wp_error( $again ) && 'gone' === $again['state'] && empty( $again['grant'] ), 'W: and only once' );
+		$c = new LivePull_Client( LivePull_Config::remote(), LivePull_Config::remote_secret() );
+		$c->with_full_grant( is_wp_error( $st ) ? '' : (string) $st['grant'] );
+		$tables = $c->get( 'db-tables' );
+		t_ok( ! is_wp_error( $tables ), 'W: the grant code lets the copy start' . ( is_wp_error( $tables ) ? ': ' . $tables->get_error_message() : '' ) );
+		break;
+	case 'w_late': // live: the approval is older than the collection window
+		$q = get_option( 'livepull_full_copy_request' );
+		$q['expires'] = time() - 1;
+		update_option( 'livepull_full_copy_request', $q, false );
+		break;
+	case 'w_too_late': // staging: an approval that wasn't collected in time is gone
+		$st = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => t_load( 'w_req' )['id'] ) );
+		t_ok( ! is_wp_error( $st ) && 'expired' === $st['state'] && empty( $st['grant'] ), 'W: an approval not collected in time gives no grant code' );
+		break;
+	case 'w_declined': // staging: a declined request gives no grant
+		$st = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => t_load( 'w_req' )['id'] ) );
+		t_ok( ! is_wp_error( $st ) && 'declined' === $st['state'] && empty( $st['grant'] ), 'W: a declined request gives no grant code' );
+		break;
+	case 'w_revoke': // live: tidy up
+		LivePull_Full::revoke();
+		break;
 	case 'u_push': // staging: a post pushed, to be undone on live and binned here
 		$p = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'U post' ) );
 		$k = 'post:' . LivePull_Ids::for_post( $p );

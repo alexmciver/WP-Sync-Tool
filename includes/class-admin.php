@@ -24,7 +24,7 @@ final class LivePull_Admin {
 		add_action( 'admin_init', array( __CLASS__, 'resume_copy' ) );
 		add_action( 'admin_post_livepull_save', array( __CLASS__, 'save' ) );
 		add_action( 'admin_post_livepull_schedule', array( __CLASS__, 'save_schedule' ) );
-		foreach ( array( 'status', 'pull', 'resolve', 'local_changes', 'cancel', 'restore', 'full', 'forget_held', 'compare', 'health', 'diagnostics', 'push_plan', 'push' ) as $a ) {
+		foreach ( array( 'status', 'pull', 'resolve', 'local_changes', 'cancel', 'restore', 'full', 'forget_held', 'compare', 'health', 'diagnostics', 'push_plan', 'push', 'full_request', 'full_request_status' ) as $a ) {
 			add_action( 'wp_ajax_livepull_' . $a, array( __CLASS__, 'ajax_' . $a ) );
 		}
 	}
@@ -153,6 +153,12 @@ final class LivePull_Admin {
 				set_transient( 'livepull_push_code_' . get_current_user_id(), $code, 10 * MINUTE_IN_SECONDS );
 			}
 			$msg = 'pushon';
+		} elseif ( 'copy_decide' === $do ) {
+			$id  = isset( $_POST['request'] ) ? sanitize_text_field( wp_unslash( $_POST['request'] ) ) : '';
+			$yes = isset( $_POST['decision'] ) && 'approve' === sanitize_key( wp_unslash( $_POST['decision'] ) );
+			$ok  = LivePull_Full::decide_request( $id, $yes );
+			wp_safe_redirect( self::url( array( 'msg' => $ok ? ( $yes ? 'copy_approved' : 'copy_declined' ) : 'copy_gone' ) ) );
+			exit;
 		} elseif ( 'push_scripts' === $do ) {
 			LivePull_Push::set_scripts_allowed( ! empty( $_POST['allow_scripts'] ) );
 			$msg = 'saved';
@@ -258,6 +264,9 @@ final class LivePull_Admin {
 			'pushcode'     => __( 'Push code saved.', 'livepull' ),
 			'stats_on'     => __( 'Thank you. Anonymous usage stats are on. You can switch them off any time under Settings.', 'livepull' ),
 			'stats_off'    => __( 'Anonymous usage stats are off. Nothing is sent.', 'livepull' ),
+			'copy_approved' => __( 'Approved. The other site starts copying in a few seconds; you can close this tab.', 'livepull' ),
+			'copy_declined' => __( 'Declined. Nothing was copied.', 'livepull' ),
+			'copy_gone'     => __( 'That request has expired or was already answered. Start Copy everything again on the other site if you still want it.', 'livepull' ),
 		);
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only picks which fixed message to show after a redirect.
 		$msg = isset( $_GET['msg'] ) ? sanitize_key( wp_unslash( $_GET['msg'] ) ) : ( isset( $_GET['restored'] ) ? 'restored' : '' );
@@ -286,7 +295,15 @@ final class LivePull_Admin {
 				</div>
 			<?php endif; ?>
 			<?php if ( isset( $msgs[ $msg ] ) ) : ?>
-				<div class="notice notice-<?php echo in_array( $msg, array( 'badcode', 'nourl' ), true ) ? 'error' : 'success'; ?> is-dismissible"><p><?php echo esc_html( $msgs[ $msg ] ); ?></p></div>
+				<div class="notice notice-<?php echo in_array( $msg, array( 'badcode', 'nourl', 'copy_gone' ), true ) ? 'error' : 'success'; ?> is-dismissible"><p><?php echo esc_html( $msgs[ $msg ] ); ?></p></div>
+			<?php endif; ?>
+			<?php self::approval_box(); ?>
+			<?php
+			$missing_plugins = get_option( 'livepull_copy_missing_plugins' );
+			if ( is_array( $missing_plugins ) && $missing_plugins ) :
+				delete_option( 'livepull_copy_missing_plugins' );
+				?>
+				<div class="notice notice-info is-dismissible"><p><?php echo esc_html( sprintf( /* translators: %s: plugin folder names */ __( 'Copy everything: live also runs plugins that aren\'t installed here, so they were left off: %s. Install them here if you need them.', 'livepull' ), implode( ', ', array_map( 'sanitize_text_field', $missing_plugins ) ) ) ); ?></p></div>
 			<?php endif; ?>
 			<?php
 			if ( ! function_exists( 'get_plugins' ) ) {
@@ -829,8 +846,11 @@ final class LivePull_Admin {
 				</ul>
 				<p><label><input type="checkbox" id="livepull-full-keep" checked> <?php self::kses_e( __( '<strong>Keep my changes on this site</strong> since the last pull (pages, posts, media, menus, categories and comments). They\'re put back after the copy; anything live also changed keeps your version and is listed under <em>Conflicts</em>. Settings (theme, plugin and site settings) come from live.', 'livepull' ) ); ?></label></p>
 				<p><label><input type="checkbox" id="livepull-full-files" checked> <?php esc_html_e( 'Also copy the uploads folder (images and other files; only missing or changed files are downloaded)', 'livepull' ); ?></label></p>
-				<p><label for="livepull-full-grant"><?php esc_html_e( 'Grant code from live', 'livepull' ); ?></label>
-					<input type="text" id="livepull-full-grant" class="regular-text code" autocomplete="off" value="<?php echo esc_attr( (string) get_option( 'livepull_full_copy_grant', '' ) ); ?>" placeholder="<?php esc_attr_e( 'Shown once on live after Allow for 1 hour', 'livepull' ); ?>"></p>
+				<p class="description"><?php esc_html_e( 'When you click the button, your live site\'s LivePull screen opens in a new tab: click "Approve this copy" there (log in to live first if it asks) and the copy starts here by itself.', 'livepull' ); ?></p>
+				<details class="livepull-more"><summary><?php esc_html_e( 'Use a grant code instead (for live sites on LivePull older than 1.6.0)', 'livepull' ); ?></summary>
+					<p><label for="livepull-full-grant"><?php esc_html_e( 'Grant code from live', 'livepull' ); ?></label>
+					<input type="text" id="livepull-full-grant" class="regular-text code" autocomplete="off" value="" placeholder="<?php esc_attr_e( 'Shown once on live after Allow for 1 hour', 'livepull' ); ?>"></p>
+				</details>
 				<p><button type="button" class="button" id="livepull-full-start"><?php esc_html_e( 'Copy everything from live…', 'livepull' ); ?></button>
 				<button type="button" class="button-link livepull-danger" id="livepull-full-cancel" hidden><?php esc_html_e( 'Cancel', 'livepull' ); ?></button></p>
 				<div id="livepull-full-progress" class="livepull-progress" hidden>
@@ -1261,7 +1281,7 @@ final class LivePull_Admin {
 				<?php else : ?>
 					<span class="livepull-pill is-on"><?php esc_html_e( 'Allowed for', 'livepull' ); ?> <?php echo esc_html( human_time_diff( time(), time() + (int) $perm ) ); ?></span>
 				<?php endif; ?>
-				<br><span class="description"><?php esc_html_e( 'Lets a site with the connection key and a one-hour grant code download this site\'s whole database (including users and plugin settings) and uploads. The grant can be used once. Normal pulls don\'t need this.', 'livepull' ); ?></span>
+				<br><span class="description"><?php esc_html_e( 'Lets a site with the connection key and a one-hour grant code download this site\'s whole database (including users and plugin settings) and uploads. The grant can be used once. Normal pulls don\'t need this, and from LivePull 1.6.0 neither does Copy everything: click it on the other site and approve it here in one click.', 'livepull' ); ?></span>
 				<?php if ( $grant ) : ?>
 					<p><strong><?php esc_html_e( 'Grant code', 'livepull' ); ?></strong> <?php esc_html_e( '(shown once: paste it into Copy everything on your local site)', 'livepull' ); ?></p>
 					<p class="livepull-copy livepull-copy-big"><input type="password" readonly class="large-text code" value="<?php echo esc_attr( $grant ); ?>" aria-label="<?php esc_attr_e( 'Grant code', 'livepull' ); ?>"><button type="button" class="button livepull-reveal"><?php esc_html_e( 'Show', 'livepull' ); ?></button><button type="button" class="button button-primary livepull-copy-btn"><?php esc_html_e( 'Copy', 'livepull' ); ?></button></p>
@@ -1314,6 +1334,45 @@ final class LivePull_Admin {
 		self::kses_e( __( 'Not seeing an edit here? Then LivePull doesn\'t track that kind of change (for example theme/Customizer options, widgets, or plugin settings; templates, forms and comments only when the local site has them switched on) – use <em>Copy everything from live</em> on your local site to bring those across.', 'livepull' ) );
 		echo '</p>';
 		echo '</details>';
+	}
+
+	/**
+	 * On live: the box shown when an administrator opens the approval link from Copy everything
+	 * on the other site. The request ID in the link is checked; nothing happens without a click.
+	 */
+	private static function approval_box() {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only decides whether to show the box; the buttons post with a nonce.
+		$id = isset( $_GET['livepull_approve'] ) ? sanitize_text_field( wp_unslash( $_GET['livepull_approve'] ) ) : '';
+		if ( '' === $id ) {
+			return;
+		}
+		$q = LivePull_Full::pending_request( $id );
+		if ( ! $q || 'waiting' !== $q['state'] || (int) $q['expires'] <= time() ) {
+			echo '<div class="notice notice-warning"><p>' . esc_html__( 'That Copy everything request has expired or was already answered. Start it again on the other site if you still want it.', 'livepull' ) . '</p></div>';
+			return;
+		}
+		?>
+		<div class="notice notice-warning livepull-approve">
+			<p><strong><?php esc_html_e( 'A connected site wants to copy everything from this site', 'livepull' ); ?></strong></p>
+			<p><?php
+			echo esc_html(
+				sprintf(
+					/* translators: 1: the asking site's address (as it reports it), 2: its IP address */
+					__( 'Asking site: %1$s (it says) from %2$s. It would get this site\'s whole database, including users and plugin settings, and the uploads folder. Approve only if you just started Copy everything there yourself.', 'livepull' ),
+					$q['site'] ? $q['site'] : __( 'unknown address', 'livepull' ),
+					$q['ip'] ? $q['ip'] : __( 'an unknown address', 'livepull' )
+				)
+			);
+			?></p>
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+				<?php wp_nonce_field( 'livepull_save' ); ?>
+				<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="copy_decide">
+				<input type="hidden" name="request" value="<?php echo esc_attr( $id ); ?>">
+				<p><button class="button button-primary" name="decision" value="approve"><?php esc_html_e( 'Approve this copy', 'livepull' ); ?></button>
+				<button class="button" name="decision" value="decline"><?php esc_html_e( 'Decline', 'livepull' ); ?></button></p>
+			</form>
+		</div>
+		<?php
 	}
 
 	/* ================================================================ AJAX */
@@ -1531,6 +1590,57 @@ final class LivePull_Admin {
 		wp_send_json_success( array( 'message' => __( 'Stopped. Everything up to the last finished batch is kept; pull again to continue.', 'livepull' ) ) );
 	}
 
+	/** Copy everything, one click: ask live for approval and get the link to approve it there. */
+	public static function ajax_full_request() {
+		check_ajax_referer( 'livepull' );
+		self::guard();
+		$res = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url() ) );
+		if ( is_wp_error( $res ) ) {
+			$msg = $res->get_error_message();
+			$data = $res->get_error_data();
+			if ( ( is_array( $data ) && isset( $data['status'] ) && 404 === (int) $data['status'] ) || 'rest_no_route' === $res->get_error_code() ) {
+				$msg = __( 'The live site\'s LivePull is older than 1.6.0, so it can\'t approve copies with one click. Update LivePull on live, or use a grant code instead (below).', 'livepull' );
+			}
+			wp_send_json_error( array( 'message' => $msg ) );
+		}
+		if ( empty( $res['id'] ) || empty( $res['approve_url'] ) ) {
+			wp_send_json_error( array( 'message' => __( 'The live site didn\'t answer as expected. Try again, or use a grant code instead (below).', 'livepull' ) ) );
+		}
+		set_transient( 'livepull_full_req_' . get_current_user_id(), (string) $res['id'], 20 * MINUTE_IN_SECONDS );
+		$url   = esc_url_raw( (string) $res['approve_url'] );
+		$strip = function ( $u ) {
+			$h = strtolower( (string) wp_parse_url( $u, PHP_URL_HOST ) );
+			return 0 === strpos( $h, 'www.' ) ? substr( $h, 4 ) : $h;
+		};
+		if ( ! $url || ! in_array( strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ), array( 'http', 'https' ), true ) || '' === $strip( $url ) || $strip( $url ) !== $strip( LivePull_Config::remote() ) ) {
+			wp_send_json_error( array( 'message' => __( 'The live site sent an approval link for a different address, so LivePull didn\'t open it.', 'livepull' ) ) );
+		}
+		wp_send_json_success( array( 'approve_url' => $url ) );
+	}
+
+	/** Copy everything, one click: has live approved yet? Once it has, keep the one-use grant code. */
+	public static function ajax_full_request_status() {
+		check_ajax_referer( 'livepull' );
+		self::guard();
+		$key = 'livepull_full_req_' . get_current_user_id();
+		$id  = (string) get_transient( $key );
+		if ( '' === $id ) {
+			wp_send_json_success( array( 'state' => 'gone' ) );
+		}
+		$res = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => $id ) );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
+		}
+		$state = isset( $res['state'] ) ? sanitize_key( $res['state'] ) : 'gone';
+		if ( 'approved' === $state && ! empty( $res['grant'] ) ) {
+			update_option( 'livepull_full_copy_grant', preg_replace( '/\s+/', '', (string) $res['grant'] ), false );
+		}
+		if ( 'waiting' !== $state ) {
+			delete_transient( $key );
+		}
+		wp_send_json_success( array( 'state' => $state ) );
+	}
+
 	public static function ajax_full() {
 		check_ajax_referer( 'livepull' );
 		self::guard();
@@ -1543,8 +1653,10 @@ final class LivePull_Admin {
 		}
 		if ( 'start' === $step ) {
 			delete_transient( $tkey );
-			if ( isset( $_POST['grant'] ) ) {
-				update_option( 'livepull_full_copy_grant', preg_replace( '/\s+/', '', sanitize_text_field( wp_unslash( $_POST['grant'] ) ) ), false );
+			// A pasted grant code; with one-click approval the code was already kept (left alone here).
+			$pasted = isset( $_POST['grant'] ) ? preg_replace( '/\s+/', '', sanitize_text_field( wp_unslash( $_POST['grant'] ) ) ) : '';
+			if ( '' !== $pasted ) {
+				update_option( 'livepull_full_copy_grant', $pasted, false );
 			}
 			$state = LivePull_Full::start( array( 'files' => ! empty( $_POST['files'] ), 'keep_local' => ! empty( $_POST['keep'] ) ) );
 		} else {

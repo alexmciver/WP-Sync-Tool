@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.5.0
+Stable tag: 1.6.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -29,7 +29,7 @@ When your work is ready, you can also **push it to live**: just what you changed
 * **Pull automatically.** Pull every hour, twice a day, daily or weekly, with an email when something came across or needs a decision.
 * **Fix it.** If the connection fails, one click checks each step (address, firewall, caching, key) and says how to fix what's wrong.
 * **Push to live.** Allow pushes on live, paste the push code into staging, tick what to send. The client's edits on live are never overwritten, anything that goes wrong is put back automatically, and every push can be undone.
-* **Copy everything.** One button copies live's whole database and uploads, while keeping the pages, posts, media and menus you've changed locally (anything live also changed is flagged as a conflict). Live has to allow this first.
+* **Copy everything.** One button copies live's whole database and uploads, while keeping the pages, posts, media and menus you've changed locally (anything live also changed is flagged as a conflict). Live has to approve each copy: one click on live's LivePull screen.
 * **Point and click or terminal.** Use Tools → LivePull, or `wp livepull pull` with WP-CLI.
 
 = Connections =
@@ -102,6 +102,10 @@ Not yet. WPML and Gravity Forms aren't supported yet either.
 Go to Tools → LivePull → Settings and click **Report a problem**. It gathers the details that help (your set-up and recent pulls, never passwords or keys) and opens a GitHub issue with them filled in.
 
 == Changelog ==
+
+= 1.6.0 =
+* New: Copy everything in one click. Approve the copy on live's LivePull screen; no grant code to copy and paste. The grant code still works for live sites on older versions.
+* Fix: deleting a second copy of LivePull from the Plugins screen no longer wipes the IDs, history and settings of the copy in use. If posts were duplicated after you deleted a copy, use Copy everything once on each local site.
 
 = 1.5.0 =
 * New: optional anonymous usage stats, off by default. Nothing is sent unless an administrator switches it on; see "Usage stats" in the description for exactly what is sent. LIVEPULL_DISABLE_STATS in wp-config.php forces it off.
@@ -203,6 +207,9 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 * First release.
 
 == Upgrade Notice ==
+
+= 1.6.0 =
+One-click Copy everything, and a fix for deleting a second copy of LivePull wiping the copy in use. Update both sites before deleting any extra copy.
 
 = 1.5.0 =
 Adds optional anonymous usage stats, off unless you switch them on. Nothing else changes.

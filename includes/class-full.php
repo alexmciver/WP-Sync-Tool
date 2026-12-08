@@ -251,6 +251,115 @@ final class LivePull_Full {
 		return array( 'ok' => true );
 	}
 
+	/* ------------------------------------------- One-click approval (1.6.0) */
+
+	/** How long a request waits for an administrator on live to approve it. */
+	const REQUEST_TTL = 15 * MINUTE_IN_SECONDS;
+
+	/**
+	 * A connected site asks to copy everything. Nothing is allowed yet: an administrator on live
+	 * has to approve it on the LivePull screen (the returned link). Only one request waits at a time.
+	 *
+	 * @param WP_REST_Request $r Incoming request (connection key already checked).
+	 * @return array|WP_Error
+	 */
+	public static function rest_request( WP_REST_Request $r ) {
+		if ( defined( 'LIVEPULL_ALLOW_FULL_COPY' ) && ! LIVEPULL_ALLOW_FULL_COPY ) {
+			return new WP_Error( 'livepull_full_off', 'Copy everything is switched off in this site\'s wp-config.php (LIVEPULL_ALLOW_FULL_COPY).', array( 'status' => 403 ) );
+		}
+		$id   = wp_generate_password( 32, false );
+		$site = esc_url_raw( substr( (string) $r['site'], 0, 200 ) );
+		$ip   = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
+		update_option(
+			'livepull_full_copy_request',
+			array(
+				'hash'    => hash( 'sha256', $id ),
+				'site'    => $site,
+				'ip'      => filter_var( $ip, FILTER_VALIDATE_IP ) ? $ip : '',
+				'expires' => time() + self::REQUEST_TTL,
+				'state'   => 'waiting',
+			),
+			false
+		);
+		return array(
+			'id'          => $id,
+			'approve_url' => add_query_arg( array( 'page' => 'livepull', 'livepull_approve' => $id ), admin_url( 'tools.php' ) ),
+			'expires_in'  => self::REQUEST_TTL,
+		);
+	}
+
+	/**
+	 * The asking site checks whether its request was approved. Once approved, it gets a fresh
+	 * one-hour, one-use grant code, once; the request is then finished.
+	 *
+	 * @param WP_REST_Request $r Incoming request (connection key already checked).
+	 * @return array
+	 */
+	public static function rest_request_status( WP_REST_Request $r ) {
+		$q = self::pending_request( (string) $r['id'] );
+		if ( ! $q ) {
+			return array( 'state' => 'gone' );
+		}
+		if ( (int) $q['expires'] <= time() ) { // Checked first: an approval can't be collected late.
+			delete_option( 'livepull_full_copy_request' );
+			return array( 'state' => 'expired' );
+		}
+		if ( 'declined' === $q['state'] ) {
+			delete_option( 'livepull_full_copy_request' );
+			return array( 'state' => 'declined' );
+		}
+		if ( 'approved' === $q['state'] ) {
+			delete_option( 'livepull_full_copy_request' );
+			return array( 'state' => 'approved', 'grant' => self::grant() );
+		}
+		return array( 'state' => 'waiting', 'expires_in' => (int) $q['expires'] - time() );
+	}
+
+	/**
+	 * The waiting request with this ID, if any (the ID is checked against its stored hash).
+	 *
+	 * @param string $id Request ID from the asking site or the approval link.
+	 * @return array|null
+	 */
+	public static function pending_request( $id ) {
+		$q  = get_option( 'livepull_full_copy_request' );
+		$id = preg_replace( '/[^A-Za-z0-9]/', '', (string) $id );
+		if ( ! is_array( $q ) || empty( $q['hash'] ) || '' === $id || ! hash_equals( (string) $q['hash'], hash( 'sha256', $id ) ) ) {
+			return null;
+		}
+		return $q;
+	}
+
+	/**
+	 * An administrator on live approves or declines the waiting request (caller checks capability
+	 * and nonce). Approval only lets the asking site collect one grant code, once.
+	 *
+	 * @param string $id      Request ID from the approval link.
+	 * @param bool   $approve True to approve, false to decline.
+	 * @return bool Whether the request was still waiting.
+	 */
+	public static function decide_request( $id, $approve ) {
+		$q = self::pending_request( $id );
+		if ( ! $q || 'waiting' !== $q['state'] || (int) $q['expires'] <= time() ) {
+			return false;
+		}
+		$q['state']   = $approve ? 'approved' : 'declined';
+		$q['by']      = get_current_user_id();
+		$q['expires'] = min( (int) $q['expires'], time() + 5 * MINUTE_IN_SECONDS ); // The asking site collects it within minutes, or not at all.
+		update_option( 'livepull_full_copy_request', $q, false );
+		if ( $approve ) {
+			LivePull_History::add(
+				'full-out',
+				array(),
+				array(
+					'source' => 'copy',
+					'note'   => sprintf( 'Copy everything approved for %s.', $q['site'] ? $q['site'] : 'a connected site' ),
+				)
+			);
+		}
+		return true;
+	}
+
 	/**
 	 * The current grant, or null if none has been issued (legacy "always"/timestamp values do not count).
 	 *
@@ -1086,14 +1195,34 @@ final class LivePull_Full {
 		if ( ! function_exists( 'get_plugins' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
-		if ( array_key_exists( plugin_basename( LIVEPULL_FILE ), get_plugins() ) ) {
-			$active = maybe_unserialize( $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', $wpdb->options, 'active_plugins' ) ) );
-			$active = is_array( $active ) ? $active : array();
-			$base   = plugin_basename( LIVEPULL_FILE );
-			if ( ! in_array( $base, $active, true ) ) {
-				$active[] = $base;
-				$wpdb->update( $wpdb->options, array( 'option_value' => maybe_serialize( array_values( $active ) ) ), array( 'option_name' => 'active_plugins' ) );
+		// Live's list of active plugins came across. Keep only plugins installed here (otherwise
+		// WordPress switches each missing one off with a warning), use this site's own LivePull
+		// folder instead of live's, and list what live runs that isn't installed here.
+		$installed = get_plugins();
+		$active    = maybe_unserialize( $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', $wpdb->options, 'active_plugins' ) ) );
+		$active    = is_array( $active ) ? $active : array();
+		$base      = plugin_basename( LIVEPULL_FILE );
+		$keep      = array();
+		$missing   = array();
+		foreach ( $active as $p ) {
+			$p = (string) $p;
+			if ( isset( $installed[ $p ] ) && ( empty( $installed[ $p ]['TextDomain'] ) || 'livepull' !== $installed[ $p ]['TextDomain'] ) ) {
+				$keep[] = $p;
+			} elseif ( ! isset( $installed[ $p ] ) && 'livepull.php' !== basename( $p ) ) {
+				$missing[] = '.' === dirname( $p ) ? basename( $p, '.php' ) : dirname( $p );
 			}
+		}
+		if ( isset( $installed[ $base ] ) ) {
+			$keep[] = $base; // LivePull stays on (whatever its folder is called on live).
+		}
+		$keep = array_values( array_unique( $keep ) );
+		if ( $keep !== $active ) {
+			$wpdb->update( $wpdb->options, array( 'option_value' => maybe_serialize( $keep ) ), array( 'option_name' => 'active_plugins' ) );
+		}
+		if ( $missing ) {
+			// Also shown on LivePull's screen after logging in again, in case this message is lost.
+			update_option( 'livepull_copy_missing_plugins', $missing, false );
+			$state['errors'][] = sprintf( 'Live also runs plugins that aren\'t installed here, so they were left off: %s. Install them here if you need them.', implode( ', ', $missing ) );
 		}
 
 		wp_cache_flush();

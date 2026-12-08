@@ -19,7 +19,7 @@ defined( 'ABSPATH' ) || exit;
  */
 final class LivePull_Config {
 
-	const VERSION  = '1.5.0';
+	const VERSION  = '1.6.0';
 	const META_KEY = '_livepull_id';
 	/** On a post a pull left in the Bin because live deleted it (emptying the Bin isn't a change here). */
 	const GONE_KEY = '_livepull_gone_on_live';
@@ -585,6 +585,82 @@ final class LivePull_Config {
 		self::mark_as_clone();
 		LivePull_Stats::forget(); // A copy of another site must not report as it, or inherit its choice.
 		return true;
+	}
+
+	/**
+	 * Runs just before WordPress deletes a plugin. If it is another copy of LivePull (any version,
+	 * any folder) while this copy stays active, that copy's clean-up must not run: it would remove
+	 * LivePull's IDs, history and settings, which this copy shares (same database).
+	 *
+	 * Two layers, because older copies' clean-up can't be changed:
+	 * 1. Its uninstall.php is deleted (WordPress deletes the folder straight after anyway).
+	 * 2. The database statements that clean-up runs are turned into harmless ones for the rest of
+	 *    this request. An active plugin can't be deleted in the same request, so this never blocks
+	 *    this copy's own uninstall.
+	 * If an older copy's uninstall.php can't be removed (e.g. WordPress edits files over FTP), the
+	 * delete is stopped with an explanation, because its clean-up also deletes LivePull's backups.
+	 *
+	 * @param string $plugin Plugin file being uninstalled, relative to the plugins folder.
+	 */
+	public static function protect_from_other_copy( $plugin ) {
+		$plugin = plugin_basename( (string) $plugin );
+		if ( '.' === dirname( $plugin ) ) {
+			return; // A single-file plugin: not LivePull.
+		}
+		$file = wp_normalize_path( WP_PLUGIN_DIR . '/' . $plugin );
+		if ( wp_normalize_path( LIVEPULL_FILE ) === $file ) {
+			return; // This copy itself (can't happen while it's active, but be sure).
+		}
+		if ( ! function_exists( 'get_plugin_data' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		}
+		$data = file_exists( $file ) ? get_plugin_data( $file, false, false ) : array();
+		if ( empty( $data['TextDomain'] ) || 'livepull' !== $data['TextDomain'] ) {
+			return; // Not LivePull.
+		}
+		self::$protecting = true;
+		add_filter( 'query', array( __CLASS__, 'block_other_copy_cleanup' ) );
+		$uninstall = dirname( $file ) . '/uninstall.php';
+		if ( file_exists( $uninstall ) && wp_is_writable( dirname( $file ) ) ) {
+			wp_delete_file( $uninstall );
+			clearstatcache( true, $uninstall );
+		}
+		if ( file_exists( $uninstall ) && version_compare( isset( $data['Version'] ) ? (string) $data['Version'] : '0', '1.6.0', '<' ) ) {
+			// An older copy's clean-up would also delete LivePull's backups folder, which no
+			// database filter can stop: don't go ahead. (1.6.0 and later leave everything alone
+			// while another copy is installed.)
+			wp_die(
+				esc_html(
+					sprintf(
+						/* translators: %s: the other copy's folder name */
+						__( 'LivePull: "%s" is another copy of LivePull. Deleting it here would run its clean-up, which removes the IDs, history, settings and backups that the copy you use shares. Delete that folder by FTP or your host\'s file manager instead (or update it to LivePull 1.6.0 or later first).', 'livepull' ),
+						dirname( $plugin )
+					)
+				),
+				esc_html__( 'LivePull', 'livepull' ),
+				array( 'back_link' => true )
+			);
+		}
+	}
+
+	/** @var bool Set while another copy of LivePull is being deleted in this request. */
+	private static $protecting = false;
+
+	/**
+	 * Turns another copy's clean-up statements into a harmless query (see protect_from_other_copy).
+	 *
+	 * @param string $sql Query about to run.
+	 * @return string
+	 */
+	public static function block_other_copy_cleanup( $sql ) {
+		if ( ! self::$protecting || ! is_string( $sql ) ) {
+			return $sql;
+		}
+		$q = strtolower( $sql );
+		$wipes = ( preg_match( '/^\s*delete\b/', $q ) && false !== strpos( $q, '_livepull_id' ) )
+			|| ( preg_match( '/^\s*drop\s+table\b/', $q ) && preg_match( '/livepull_log|lpulltmp_|lpullold_|lprst_/', $q ) )
+			|| ( 0 === strpos( ltrim( $q ), 'delete' ) && preg_match( "/option_name`?\s*(=|like)\s*'(_site)?(_transient_(timeout_)?)?livepull_/", $q ) );
+		return $wipes ? 'SELECT 1' : $sql;
 	}
 
 	public static function mark_as_clone() {

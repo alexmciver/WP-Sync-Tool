@@ -105,6 +105,19 @@ final class LivePull_Rest {
 				return call_user_func( $cb, $r );
 			};
 		};
+		// One-click Copy everything: ask, then wait for an administrator on live to approve.
+		register_rest_route( self::NS, '/full-request', array(
+			'methods'             => 'GET',
+			'callback'            => array( 'LivePull_Full', 'rest_request' ),
+			'permission_callback' => $auth,
+			'args'                => array( 'site' => array( 'type' => 'string', 'default' => '' ) ),
+		) );
+		register_rest_route( self::NS, '/full-request-status', array(
+			'methods'             => 'GET',
+			'callback'            => array( 'LivePull_Full', 'rest_request_status' ),
+			'permission_callback' => $auth,
+			'args'                => array( 'id' => array( 'type' => 'string', 'required' => true ) ),
+		) );
 		register_rest_route( self::NS, '/db-tables', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_tables' ) ), 'permission_callback' => $auth ) );
 		register_rest_route( self::NS, '/db-rows', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_rows' ) ), 'permission_callback' => $auth ) );
 		register_rest_route( self::NS, '/files', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_files' ) ), 'permission_callback' => $auth ) );

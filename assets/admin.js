@@ -741,6 +741,48 @@
 		fullBtn.addEventListener( 'click', function () {
 			if ( running ) { return; }
 			if ( ! window.confirm( __( 'Replace this site\'s WHOLE database with a copy of live?\n\nEverything here (content, settings, users) becomes what\'s on live. Your current database is backed up first and can be restored from the Backups tab.\n\nAfterwards, log in with your live site\'s username and password.', 'livepull' ) ) ) { return; }
+			var pasted = $( '#livepull-full-grant' );
+			if ( pasted && pasted.value.trim() ) { startCopy( pasted.value ); return; }
+			// One click: live's LivePull screen opens in a new tab with an "Approve this copy" button.
+			// The tab is opened now, while the click still counts, so pop-up blockers allow it.
+			var win = window.open( '', '_blank' );
+			running = true; fullStop = false;
+			fullBtn.disabled = btnPull.disabled = btnPreview.disabled = true;
+			fullCancel.hidden = false; fullProg.hidden = false; fullRes.innerHTML = '';
+			setFull( 1, __( 'Asking live for approval…', 'livepull' ) );
+			var giveUp = Date.now() + 15 * 60 * 1000;
+			var waitFor = function () {
+				return new Promise( function ( res ) { setTimeout( res, 3000 ); } ).then( function () {
+					if ( fullStop ) { var c = new Error( __( 'Cancelled. Nothing on this site was changed.', 'livepull' ) ); c.code = 'cancelled'; throw c; }
+					return post( 'livepull_full_request_status', {} );
+				} ).then( function ( d ) {
+					if ( d.state === 'approved' ) { return true; }
+					if ( d.state === 'waiting' && Date.now() < giveUp ) { return waitFor(); }
+					var e = new Error( d.state === 'declined' ? __( 'The copy was declined on live. Nothing on this site was changed.', 'livepull' ) : __( 'Nobody approved the copy on live in time. Nothing on this site was changed; click the button to try again.', 'livepull' ) );
+					e.code = 'cancelled'; throw e;
+				} );
+			};
+			post( 'livepull_full_request', {} ).then( function ( d ) {
+				if ( win ) { win.location.href = d.approve_url; } else {
+					var n = notice( fullRes, 'info', __( 'Your browser blocked the new tab. Open live\'s approval page here: ', 'livepull' ) );
+					var a = el( 'a', '', __( 'Approve on live', 'livepull' ) ); a.href = d.approve_url; a.target = '_blank'; a.rel = 'noopener';
+					n.querySelector( 'p' ).appendChild( a );
+				}
+				setFull( 1, __( 'Waiting for you to click "Approve this copy" on live (in the tab that just opened)…', 'livepull' ) );
+				return waitFor();
+			} ).then( function () {
+				if ( fullStop ) { var c = new Error( __( 'Cancelled. Nothing on this site was changed.', 'livepull' ) ); c.code = 'cancelled'; throw c; }
+				running = false;
+				startCopy( '' );
+			} ).catch( function ( e ) {
+				try { if ( win && ! win.closed && win.location.href === 'about:blank' ) { win.close(); } } catch ( ignore ) {} // Already on live: leave it.
+				notice( fullRes, e.code === 'cancelled' ? 'warning' : 'error', e.message );
+				fullBtn.disabled = btnPull.disabled = btnPreview.disabled = false;
+				running = false; fullCancel.hidden = true;
+				setTimeout( function () { fullProg.hidden = true; }, 600 );
+			} );
+		} );
+		var startCopy = function ( grant ) {
 			running = true; fullStop = false;
 			fullBtn.disabled = btnPull.disabled = btnPreview.disabled = true;
 			fullCancel.hidden = false; fullProg.hidden = false; fullRes.innerHTML = '';
@@ -759,8 +801,7 @@
 					return d.done ? d : next( { step: 'next' } );
 				} );
 			};
-			var grantEl = $( '#livepull-full-grant' );
-			next( { step: 'start', files: $( '#livepull-full-files' ).checked ? 1 : '', keep: $( '#livepull-full-keep' ).checked ? 1 : '', grant: grantEl ? grantEl.value : '' } ).then( function ( d ) {
+			next( { step: 'start', files: $( '#livepull-full-files' ).checked ? 1 : '', keep: $( '#livepull-full-keep' ).checked ? 1 : '', grant: grant } ).then( function ( d ) {
 				window.onbeforeunload = null;
 				var kept = d.kept ? d.kept + __( ' of your local changes were kept', 'livepull' ) + ( d.kept_conflicts ? ' (' + d.kept_conflicts + __( ' also changed on live: see Conflicts', 'livepull' ) + ')' : '' ) + '. ' : '';
 				var n = notice( fullRes, 'success', __( 'Done: this site is now a copy of live (', 'livepull' ) + d.tables + __( ' tables, ', 'livepull' ) + d.rows.toLocaleString() + __( ' rows', 'livepull' ) + ( d.files_got ? ', ' + d.files_got + __( ' files downloaded', 'livepull' ) : '' ) + __( '). ', 'livepull' ) + kept + __( 'From now on, normal pulls bring across only what changes on live. ', 'livepull' ) );
@@ -778,7 +819,7 @@
 				fullCancel.hidden = true;
 				setTimeout( function () { fullProg.hidden = true; }, 600 );
 			} );
-		} );
+		};
 	}
 
 	/* --------------------------------------------------------------- Restore */

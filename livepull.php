@@ -3,7 +3,7 @@
  * Plugin Name:       LivePull
  * Plugin URI:        https://github.com/alexmciver/WP-Sync-Tool
  * Description:       Pull the content your client adds or edits on the live site into your local copy, without overwriting your own work. Install on both sites, then go to Tools → LivePull (or run `wp livepull` in the terminal).
- * Version:           1.5.0
+ * Version:           1.6.0
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * Author:            Alex McIver
@@ -58,6 +58,9 @@ LivePull_Push::init();
 add_action( 'init', array( 'LivePull_Config', 'maybe_install' ), 1 );
 add_action( 'init', array( 'LivePull_Config', 'schedule' ), 20 );
 add_action( 'livepull_daily', array( 'LivePull_Config', 'daily' ) );
+// Deleting a second copy of LivePull from the Plugins screen must not run that copy's clean-up,
+// which would wipe this copy's IDs, history and settings (they share the same database).
+add_action( 'pre_uninstall_plugin', array( 'LivePull_Config', 'protect_from_other_copy' ), 10, 1 );
 LivePull_Schedule::init();
 LivePull_Stats::init();
 register_activation_hook( __FILE__, array( 'LivePull_Config', 'install' ) );

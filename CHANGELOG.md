@@ -2,6 +2,10 @@
 
 All notable changes to LivePull. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.6.0
+- **Copy everything in one click.** Click *Copy everything from live…* on the local site: live's LivePull screen opens in a new tab with **Approve this copy**, and the copy starts by itself once you approve it there. No grant code to find, copy and paste. Only an administrator logged in to live can approve, each approval is for one copy, and a request waits 15 minutes. `wp livepull clone` prints the approval link. The grant code still works for live sites on older versions (*Use a grant code instead*).
+- **Fix: deleting a second copy of LivePull wiped the copy in use.** With LivePull in two plugin folders, deleting the spare one from the Plugins screen ran its clean-up, which removes LivePull's IDs, history and settings from the shared database. Afterwards, posts edited on live could arrive as duplicates on local sites. Now the active copy stops another copy's clean-up (including older versions' clean-up), and the clean-up itself leaves everything alone while another copy is installed. If this happened to you, use *Copy everything* once on each local site to line the IDs up again.
+
 ## 1.5.0
 - **Optional anonymous usage stats (off by default).** *Tools → LivePull* (and `wp livepull stats on|off|status`) can share a small anonymous message once a week, so the author can see how many sites use which versions. It is sent only after an administrator switches it on, and never contains the site address, emails, content or settings. See *Usage stats* in the README for the exact list. `LIVEPULL_DISABLE_STATS` in wp-config.php forces it off. LivePull asks once, on its own screen, and "No thanks" is remembered.
 - Fix: the "LivePull is installed more than once" warning no longer counts other plugins whose names start with LivePull, such as the stats receiver.

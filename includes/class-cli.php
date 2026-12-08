@@ -470,8 +470,9 @@ class LivePull_CLI {
 	 * anything live also changed is listed as a conflict). Settings always come from live.
 	 *
 	 * [--grant=<code>]
-	 * : One-hour grant code from `wp livepull copy-allow` on live. You can also
-	 * save it first with `wp option update livepull_full_copy_grant <code>`.
+	 * : One-hour grant code from `wp livepull copy-allow` on live. Without it, LivePull
+	 * asks live for approval and prints a link: open it, click "Approve this copy", and
+	 * the copy starts (live needs LivePull 1.6.0 or later).
 	 *
 	 * [--yes]
 	 * : Don't ask for confirmation.
@@ -484,6 +485,26 @@ class LivePull_CLI {
 		}
 		$discard = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'discard-local', false );
 		WP_CLI::confirm( $discard ? "Replace this site's WHOLE database with a copy of live, discarding your local changes? (It's backed up first.)" : "Replace this site's database with a copy of live, keeping your local changes since the last pull? (It's backed up first.)", $assoc );
+		// No code given or saved (a finished copy clears it): ask live for approval instead.
+		if ( empty( $assoc['grant'] ) && '' === (string) get_option( 'livepull_full_copy_grant', '' ) && ! ( defined( 'LIVEPULL_ALLOW_FULL_COPY' ) && LIVEPULL_ALLOW_FULL_COPY ) ) {
+			$req = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url() ) );
+			if ( is_wp_error( $req ) || empty( $req['id'] ) || empty( $req['approve_url'] ) ) {
+				WP_CLI::error( ( is_wp_error( $req ) ? $req->get_error_message() . ' ' : '' ) . 'Couldn\'t ask live for approval (live needs LivePull 1.6.0 or later). Use --grant with a code from `wp livepull copy-allow` on live instead.' );
+			}
+			WP_CLI::log( 'Open this link, log in to live if asked, and click "Approve this copy" (it expires in 15 minutes):' );
+			WP_CLI::log( (string) $req['approve_url'] );
+			$until = time() + 15 * MINUTE_IN_SECONDS;
+			do {
+				sleep( 3 );
+				$st    = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => (string) $req['id'] ) );
+				$state = is_wp_error( $st ) || empty( $st['state'] ) ? 'error' : (string) $st['state'];
+			} while ( 'waiting' === $state && time() < $until );
+			if ( 'approved' !== $state || empty( $st['grant'] ) ) {
+				WP_CLI::error( 'declined' === $state ? 'The copy was declined on live. Nothing was changed.' : 'The copy wasn\'t approved on live in time. Nothing was changed.' );
+			}
+			update_option( 'livepull_full_copy_grant', preg_replace( '/\s+/', '', (string) $st['grant'] ), false );
+			WP_CLI::log( 'Approved on live.' );
+		}
 		$state = LivePull_Full::start( array( 'files' => ! \WP_CLI\Utils\get_flag_value( $assoc, 'skip-files', false ), 'keep_local' => ! $discard ) );
 		if ( is_wp_error( $state ) ) {
 			WP_CLI::error( $state->get_error_message() );
