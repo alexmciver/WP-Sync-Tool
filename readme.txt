@@ -105,6 +105,7 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 
 = 1.5.0 =
 * New: optional anonymous usage stats, off by default. Nothing is sent unless an administrator switches it on; see "Usage stats" in the description for exactly what is sent. LIVEPULL_DISABLE_STATS in wp-config.php forces it off.
+* Fix: the "installed more than once" warning no longer counts other plugins whose names start with LivePull.
 
 = 1.4.2 =
 * Security: stored PHP objects are no longer copied across by pulls or pushes; they are skipped and named in the report.
