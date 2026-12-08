@@ -24,6 +24,15 @@ final class LivePull_Config {
 	/** On a post a pull left in the Bin because live deleted it (emptying the Bin isn't a change here). */
 	const GONE_KEY = '_livepull_gone_on_live';
 
+	/** "live", "local" (a local or staging copy) or "" (not chosen yet). A site connected to live is always local. */
+	public static function role() {
+		if ( self::remote() ) {
+			return 'local';
+		}
+		$r = get_option( 'livepull_role', '' );
+		return in_array( $r, array( 'live', 'local' ), true ) ? $r : '';
+	}
+
 	/** Constants in wp-config.php win; otherwise the values saved on Tools → LivePull. */
 	public static function secret() {
 		return defined( 'LIVEPULL_SECRET' ) ? (string) LIVEPULL_SECRET : (string) get_option( 'livepull_secret', '' );
@@ -574,6 +583,7 @@ final class LivePull_Config {
 			}
 		}
 		self::mark_as_clone();
+		LivePull_Stats::forget(); // A copy of another site must not report as it, or inherit its choice.
 		return true;
 	}
 

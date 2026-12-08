@@ -34,6 +34,7 @@ $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->termmeta} WHERE meta_key = %s
 $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->commentmeta} WHERE meta_key = %s", '_livepull_id' ) );
 wp_clear_scheduled_hook( 'livepull_daily' );
 wp_clear_scheduled_hook( 'livepull_scheduled_pull' );
+wp_clear_scheduled_hook( 'livepull_stats_ping' );
 
 // LivePull's own folder in uploads: backups, Copy everything's staging, temporary lists.
 $livepull_uploads = wp_get_upload_dir();
