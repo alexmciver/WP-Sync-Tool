@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.4.2
+Stable tag: 1.5.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -103,6 +103,9 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 
 == Changelog ==
 
+= 1.5.0 =
+* New: optional anonymous usage stats, off by default. Nothing is sent unless an administrator switches it on; see "Usage stats" in the description for exactly what is sent. LIVEPULL_DISABLE_STATS in wp-config.php forces it off.
+
 = 1.4.2 =
 * Security: stored PHP objects are no longer copied across by pulls or pushes; they are skipped and named in the report.
 * Security: uploads only accept the file types WordPress allows in its media library. HTML, SVG, XML and JavaScript files are refused.
@@ -199,6 +202,9 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 * First release.
 
 == Upgrade Notice ==
+
+= 1.5.0 =
+Adds optional anonymous usage stats, off unless you switch them on. Nothing else changes.
 
 = 1.4.2 =
 Security hardening, page builder image fixes and a more accurate changes-waiting count. Update both sites. Push codes made with no expiry now stop after 7 days, and an old "Always allow" Copy everything setting needs a new code.
