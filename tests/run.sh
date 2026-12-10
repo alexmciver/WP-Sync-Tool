@@ -303,7 +303,8 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	{ [ "$other" = "403" ] || [ "$other" = "404" ] || [ "$other" = "500" ]; } && echo "  [push] PASS: X: other unknown Tools pages aren't redirected ($other)" || echo "  [push] FAIL: X: an unknown Tools page answered $other"
 	say "   V. Deleting a second copy of LivePull"
 	ids() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)postmeta WHERE meta_key='_livepull_id'" --skip-column-names 2>/dev/null; }
-	logrows() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)livepull_log" --skip-column-names 2>/dev/null || echo gone; }
+	# Content history only: the activity log rightly records the plugin being deleted.
+	logrows() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)livepull_log WHERE source <> 'event'" --skip-column-names 2>/dev/null || echo gone; }
 	PL="$LIVE/wp-content/plugins"
 	b_ids=$(ids); b_log=$(logrows)
 	# An older copy whose clean-up wipes everything, as LivePull's did up to 1.5.0.
