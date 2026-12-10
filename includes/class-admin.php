@@ -1409,13 +1409,13 @@ final class LivePull_Admin {
 				$item = 0 === strpos( $n, 'theme_mods_' ) ? __( 'Setting: menu locations / logo', 'livepull' ) : sprintf( /* translators: %s: option name */ __( 'Setting: %s', 'livepull' ), $n );
 			} elseif ( 'comment' === $r->object_type ) {
 				$cm   = get_comment( (int) $r->object_id );
-				$item = $cm ? sprintf( /* translators: 1: commenter, 2: post title */ __( 'comment by %1$s on "%2$s"', 'livepull' ), $cm->comment_author, get_the_title( $cm->comment_post_ID ) ) : sprintf( /* translators: %d: comment ID */ __( 'comment #%d (deleted)', 'livepull' ), $r->object_id );
+				$item = $cm ? sprintf( /* translators: 1: commenter, 2: post title */ __( 'comment by %1$s on "%2$s"', 'livepull' ), $cm->comment_author, get_the_title( $cm->comment_post_ID ) ) : ( (int) $r->object_id ? sprintf( /* translators: %d: comment ID */ __( 'comment #%d (no longer here)', 'livepull' ), $r->object_id ) : __( 'a comment that\'s no longer here', 'livepull' ) );
 			} elseif ( 'term' === $r->object_type ) {
 				$t    = get_term( (int) $r->object_id );
-				$item = ( $t && ! is_wp_error( $t ) ) ? $t->taxonomy . ' "' . $t->name . '"' : sprintf( /* translators: %d: term ID */ __( 'term #%d', 'livepull' ), $r->object_id );
+				$item = ( $t && ! is_wp_error( $t ) ) ? $t->taxonomy . ' "' . $t->name . '"' : ( (int) $r->object_id ? sprintf( /* translators: %d: term ID */ __( 'category or tag #%d (no longer here)', 'livepull' ), $r->object_id ) : __( 'a category or tag that\'s no longer here', 'livepull' ) );
 			} else {
 				$p    = get_post( (int) $r->object_id );
-				$item = $p ? ( 'nav_menu_item' === $p->post_type ? __( 'menu item', 'livepull' ) : $p->post_type ) . ' "' . ( '' !== $p->post_title ? $p->post_title : '#' . $p->ID ) . '"' : sprintf( /* translators: %d: post ID */ __( 'item #%d (deleted)', 'livepull' ), $r->object_id );
+				$item = $p ? ( 'nav_menu_item' === $p->post_type ? __( 'menu item', 'livepull' ) : $p->post_type ) . ' "' . ( '' !== $p->post_title ? $p->post_title : '#' . $p->ID ) . '"' : ( (int) $r->object_id ? sprintf( /* translators: %d: post ID */ __( 'item #%d (no longer here)', 'livepull' ), $r->object_id ) : __( 'an item that\'s no longer here', 'livepull' ) );
 				if ( $p && 'delete' !== $r->action ) {
 					$link = self::revision_link( (int) $p->ID, (string) $r->created_at );
 				}
