@@ -1776,6 +1776,19 @@ switch ( $phase ) {
 		$wpdb->query( "DROP TABLE IF EXISTS {$t}2" ); // phpcs:ignore
 		$wpdb->query( "DROP TABLE IF EXISTS {$t}" ); // phpcs:ignore
 		break;
+	case 'ac_bookkeeping': // either: plugins' background bookkeeping isn't counted as an edit; plugin history reads right
+		$pid = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'AC scanned' ) );
+		global $wpdb;
+		$before = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) );
+		wp_set_current_user( 0 );
+		update_post_meta( $pid, '_cmplz_scanned_post', 1 );         // Complianz cookie scanner
+		update_post_meta( $pid, 'rank_math_internal_links_processed', 1 ); // Rank Math link counter
+		$after = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) );
+		t_eq( $after, $before, 'AC: a cookie scanner or SEO link counter marking posts isn\'t counted as an edit' );
+		wp_delete_post( $pid, true );
+		t_eq( LivePull_History::summary( array( 'kind' => 'plugins', 'backup' => '' ) ), 'Installed', 'AC: a newly installed plugin reads "Installed" in History' );
+		t_ok( 0 === strpos( LivePull_History::summary( array( 'kind' => 'plugins', 'backup' => 'x.zip' ) ), 'Updated' ), 'AC: an updated plugin reads "Updated" in History' );
+		break;
 	case 'aa_old_table': // either: a log table from before 1.6.0 (no user column) is brought up to date
 		global $wpdb;
 		$t = LivePull_Config::table();

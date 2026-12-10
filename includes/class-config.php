@@ -473,6 +473,8 @@ final class LivePull_Config {
 			'/^_siteorigin_panels_(css|cache)/',               // SiteOrigin
 			'/^_themeisle_gutenberg_block_(styles|stylesheet|fonts)$/', // Otter: CSS rebuilt (and re-saved) when a page is viewed
 			'/^_wpsl_/', '/^_transient_/',
+			'/^_cmplz_scanned_post$/',                         // Complianz: its cookie scanner marks each post it has scanned
+			'/^rank_math_internal_links_processed$/', '/^rank_math_seo_score$/', // Rank Math: link counter and score, worked out in the background
 		) );
 		foreach ( $patterns as $re ) {
 			if ( preg_match( $re, $key ) ) {

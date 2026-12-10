@@ -95,6 +95,10 @@ class LivePull_History {
 		if ( ! $parts && isset( $e['kind'] ) && 'restore' === $e['kind'] ) {
 			return __( 'Put back as it was', 'livepull' );
 		}
+		if ( ! $parts && isset( $e['kind'] ) && 'plugins' === $e['kind'] ) {
+			// A plugin made to match live: replaced (its old version backed up first), or newly installed.
+			return ! empty( $e['backup'] ) ? __( 'Updated (the version that was here is backed up)', 'livepull' ) : __( 'Installed', 'livepull' );
+		}
 		if ( ! $parts && isset( $e['kind'] ) && 'full-out' === $e['kind'] ) {
 			return __( 'A connected site copied this database', 'livepull' );
 		}
