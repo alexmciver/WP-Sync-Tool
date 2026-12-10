@@ -55,7 +55,7 @@ class LivePull_Health {
 		$remote = LivePull_Config::remote();
 		$secret = LivePull_Config::remote_secret();
 		if ( ! $remote || ! $secret ) {
-			$add( 'warn', __( 'Not connected to a live site', 'livepull' ), '', __( 'This is fine on the live site itself. On your local or staging site, paste the connection code from Tools → LivePull on live.', 'livepull' ) );
+			$add( 'warn', __( 'Not connected to a live site', 'livepull' ), '', __( 'This is fine on the live site itself. On your local or staging site, paste the connection code from LivePull on live.', 'livepull' ) );
 			return $checks;
 		}
 
@@ -99,7 +99,7 @@ class LivePull_Health {
 		if ( is_wp_error( $status ) ) {
 			$msg = $status->get_error_message();
 			if ( false !== stripos( $msg, 'key' ) ) {
-				$add( 'fail', __( 'Live doesn\'t accept the key', 'livepull' ), $msg, __( 'The key was changed on live, or a different one was pasted. Copy the connection code again from Tools → LivePull on live and paste it here.', 'livepull' ) );
+				$add( 'fail', __( 'Live doesn\'t accept the key', 'livepull' ), $msg, __( 'The key was changed on live, or a different one was pasted. Copy the connection code again from LivePull on live and paste it here.', 'livepull' ) );
 			} else {
 				$add( 'fail', __( 'Live refused LivePull\'s request', 'livepull' ), $msg, self::blocked_fix( array( 'body' => $msg ), $via ) );
 			}
@@ -149,10 +149,10 @@ class LivePull_Health {
 		}
 		$sched = LivePull_Schedule::settings();
 		if ( 'off' !== $sched['every'] && ( empty( $sched['user'] ) || ! user_can( (int) $sched['user'], 'manage_options' ) ) ) {
-			$add( 'warn', __( 'Scheduled pulls don\'t know which administrator to run as', 'livepull' ), '', __( 'Open Tools → LivePull → Settings and press Save under "Pull automatically".', 'livepull' ) );
+			$add( 'warn', __( 'Scheduled pulls don\'t know which administrator to run as', 'livepull' ), '', __( 'Open LivePull → Settings and press Save under "Pull automatically".', 'livepull' ) );
 		}
 		if ( 'off' !== $sched['every'] && ! LivePull_Schedule::next() ) {
-			$add( 'warn', __( 'Scheduled pulls are on but not scheduled', 'livepull' ), '', __( 'Open Tools → LivePull → Settings and press Save under "Pull automatically".', 'livepull' ) );
+			$add( 'warn', __( 'Scheduled pulls are on but not scheduled', 'livepull' ), '', __( 'Open LivePull → Settings and press Save under "Pull automatically".', 'livepull' ) );
 		}
 		if ( 'off' !== $sched['every'] && defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) {
 			$add( 'warn', __( 'Scheduled pulls rely on a server cron job here', 'livepull' ), 'DISABLE_WP_CRON', __( 'WordPress\'s own scheduler is switched off on this site, so make sure a server cron job runs wp-cron.php (or `wp cron event run --due-now`) regularly, or scheduled pulls won\'t run.', 'livepull' ) );

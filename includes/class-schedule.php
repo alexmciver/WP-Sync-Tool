@@ -95,7 +95,7 @@ class LivePull_Schedule {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			// Pulls run with the permissions of the administrator who saved the schedule
 			// (including WordPress's HTML filter rule): without one, don't pull at all.
-			$msg              = __( 'Scheduled pulls need to know which administrator they run as. Open Tools → LivePull → Settings and press Save under "Pull automatically".', 'livepull' );
+			$msg              = __( 'Scheduled pulls need to know which administrator they run as. Open LivePull → Settings and press Save under "Pull automatically".', 'livepull' );
 			$failed_before    = ! empty( $s['failing'] );
 			$s['last_run']    = time();
 			$s['last_result'] = $msg;
@@ -185,7 +185,7 @@ class LivePull_Schedule {
 				$body .= sprintf( __( '%d item(s) were changed both on live and here, so they were left as they are. Choose what to keep:', 'livepull' ), count( $report['conflicts'] ) ) . "\n";
 			}
 		}
-		$body .= "\n" . admin_url( 'tools.php?page=livepull' ) . "\n\n" . __( 'You get this email because scheduled pulls are on in Tools → LivePull.', 'livepull' );
+		$body .= "\n" . admin_url( 'admin.php?page=livepull' ) . "\n\n" . __( 'You get this email because scheduled pulls are on in LivePull.', 'livepull' );
 		wp_mail( get_option( 'admin_email' ), $subject, LivePull_Config::scrub( $body ) );
 	}
 }

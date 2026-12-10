@@ -19,7 +19,7 @@ defined( 'ABSPATH' ) || exit;
  */
 final class LivePull_Config {
 
-	const VERSION  = '1.5.0';
+	const VERSION  = '1.6.0';
 	const META_KEY = '_livepull_id';
 	/** On a post a pull left in the Bin because live deleted it (emptying the Bin isn't a change here). */
 	const GONE_KEY = '_livepull_gone_on_live';
@@ -33,7 +33,7 @@ final class LivePull_Config {
 		return in_array( $r, array( 'live', 'local' ), true ) ? $r : '';
 	}
 
-	/** Constants in wp-config.php win; otherwise the values saved on Tools → LivePull. */
+	/** Constants in wp-config.php win; otherwise the values saved on LivePull. */
 	public static function secret() {
 		return defined( 'LIVEPULL_SECRET' ) ? (string) LIVEPULL_SECRET : (string) get_option( 'livepull_secret', '' );
 	}
@@ -44,7 +44,7 @@ final class LivePull_Config {
 	}
 
 	/**
-	 * Key used when pulling from live. A key pasted on Tools → LivePull wins, so an old
+	 * Key used when pulling from live. A key pasted on LivePull wins, so an old
 	 * LIVEPULL_SECRET line in wp-config.php can't silently override it.
 	 */
 	public static function remote_secret() {
@@ -58,7 +58,7 @@ final class LivePull_Config {
 		}
 		$pasted = trim( (string) get_option( 'livepull_remote_secret', '' ) );
 		if ( '' !== $pasted ) {
-			return array( $pasted, 'the key pasted on Tools → LivePull' );
+			return array( $pasted, 'the key pasted on the LivePull screen' );
 		}
 		if ( defined( 'LIVEPULL_SECRET' ) ) {
 			return array( (string) LIVEPULL_SECRET, 'LIVEPULL_SECRET in wp-config.php' );
@@ -136,7 +136,7 @@ final class LivePull_Config {
 
 	/**
 	 * Optional kinds of content. Live always records them; each local site chooses whether to
-	 * accept them (Tools → LivePull → Settings).
+	 * accept them (LivePull → Settings).
 	 */
 	public static function optional_groups() {
 		return array(
@@ -587,6 +587,82 @@ final class LivePull_Config {
 		return true;
 	}
 
+	/**
+	 * Runs just before WordPress deletes a plugin. If it is another copy of LivePull (any version,
+	 * any folder) while this copy stays active, that copy's clean-up must not run: it would remove
+	 * LivePull's IDs, history and settings, which this copy shares (same database).
+	 *
+	 * Two layers, because older copies' clean-up can't be changed:
+	 * 1. Its uninstall.php is deleted (WordPress deletes the folder straight after anyway).
+	 * 2. The database statements that clean-up runs are turned into harmless ones for the rest of
+	 *    this request. An active plugin can't be deleted in the same request, so this never blocks
+	 *    this copy's own uninstall.
+	 * If an older copy's uninstall.php can't be removed (e.g. WordPress edits files over FTP), the
+	 * delete is stopped with an explanation, because its clean-up also deletes LivePull's backups.
+	 *
+	 * @param string $plugin Plugin file being uninstalled, relative to the plugins folder.
+	 */
+	public static function protect_from_other_copy( $plugin ) {
+		$plugin = plugin_basename( (string) $plugin );
+		if ( '.' === dirname( $plugin ) ) {
+			return; // A single-file plugin: not LivePull.
+		}
+		$file = wp_normalize_path( WP_PLUGIN_DIR . '/' . $plugin );
+		if ( wp_normalize_path( LIVEPULL_FILE ) === $file ) {
+			return; // This copy itself (can't happen while it's active, but be sure).
+		}
+		if ( ! function_exists( 'get_plugin_data' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		}
+		$data = file_exists( $file ) ? get_plugin_data( $file, false, false ) : array();
+		if ( empty( $data['TextDomain'] ) || 'livepull' !== $data['TextDomain'] ) {
+			return; // Not LivePull.
+		}
+		self::$protecting = true;
+		add_filter( 'query', array( __CLASS__, 'block_other_copy_cleanup' ) );
+		$uninstall = dirname( $file ) . '/uninstall.php';
+		if ( file_exists( $uninstall ) && wp_is_writable( dirname( $file ) ) ) {
+			wp_delete_file( $uninstall );
+			clearstatcache( true, $uninstall );
+		}
+		if ( file_exists( $uninstall ) && version_compare( isset( $data['Version'] ) ? (string) $data['Version'] : '0', '1.6.0', '<' ) ) {
+			// An older copy's clean-up would also delete LivePull's backups folder, which no
+			// database filter can stop: don't go ahead. (1.6.0 and later leave everything alone
+			// while another copy is installed.)
+			wp_die(
+				esc_html(
+					sprintf(
+						/* translators: %s: the other copy's folder name */
+						__( 'LivePull: "%s" is another copy of LivePull. Deleting it here would run its clean-up, which removes the IDs, history, settings and backups that the copy you use shares. Delete that folder by FTP or your host\'s file manager instead (or update it to LivePull 1.6.0 or later first).', 'livepull' ),
+						dirname( $plugin )
+					)
+				),
+				esc_html__( 'LivePull', 'livepull' ),
+				array( 'back_link' => true )
+			);
+		}
+	}
+
+	/** @var bool Set while another copy of LivePull is being deleted in this request. */
+	private static $protecting = false;
+
+	/**
+	 * Turns another copy's clean-up statements into a harmless query (see protect_from_other_copy).
+	 *
+	 * @param string $sql Query about to run.
+	 * @return string
+	 */
+	public static function block_other_copy_cleanup( $sql ) {
+		if ( ! self::$protecting || ! is_string( $sql ) ) {
+			return $sql;
+		}
+		$q = strtolower( $sql );
+		$wipes = ( preg_match( '/^\s*delete\b/', $q ) && false !== strpos( $q, '_livepull_id' ) )
+			|| ( preg_match( '/^\s*drop\s+table\b/', $q ) && preg_match( '/livepull_log|lpulltmp_|lpullold_|lprst_/', $q ) )
+			|| ( 0 === strpos( ltrim( $q ), 'delete' ) && preg_match( "/option_name`?\s*(=|like)\s*'(_site)?(_transient_(timeout_)?)?livepull_/", $q ) );
+		return $wipes ? 'SELECT 1' : $sql;
+	}
+
 	public static function mark_as_clone() {
 		global $wpdb;
 		$floor = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', self::table() ) );
@@ -611,13 +687,19 @@ final class LivePull_Config {
 				object_id bigint(20) unsigned NOT NULL DEFAULT 0,
 				action varchar(10) NOT NULL,
 				source varchar(10) NOT NULL DEFAULT 'local',
+				user_id bigint(20) unsigned NOT NULL DEFAULT 0,
 				created_at datetime NOT NULL,
 				PRIMARY KEY  (id),
 				KEY sync_id (sync_id),
-				KEY source_id (source, id)
+				KEY source_id (source, id),
+				KEY source_user (source, user_id, id)
 			) {$charset};"
 		);
 		self::site_key();
+		if ( ! get_option( 'livepull_users_since' ) ) {
+			// From now on each change records who made it (changes before this say "not recorded").
+			update_option( 'livepull_users_since', gmdate( 'Y-m-d H:i:s' ), false );
+		}
 		if ( ! get_option( 'livepull_installed' ) ) {
 			global $wpdb;
 			$first = $wpdb->get_var( $wpdb->prepare( 'SELECT MIN(created_at) FROM %i', $table ) );

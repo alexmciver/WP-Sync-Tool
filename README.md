@@ -18,7 +18,7 @@ New in 1.4: when your work on staging is ready, **push it to live**: just the pa
 - **Copy everything from live**: a full database + uploads copy when you want to start fresh, with URLs rewritten safely.
 - **Undo**: a backup is taken before every pull and copy; restore from the dashboard.
 - **Push to live** (opt-in): send what you changed on staging up to live, with the client's own edits on live never overwritten, an exact backup on live first, and undo.
-- **Works from WordPress or the terminal**: *Tools → LivePull*, or `wp livepull` (WP-CLI).
+- **Works from WordPress or the terminal**: the *LivePull* screen in the admin sidebar, or `wp livepull` (WP-CLI).
 - **Pulls never change your live content or settings**: on live, LivePull only keeps its own small change log and ID tags. Only a push you've allowed changes live.
 
 > LivePull is tested end to end on every change (see [Tested with](#tested-with)), but every site is different. It backs up your local site before every pull, and it's worth trying it on a copy first. See [Limitations](#limitations).
@@ -39,12 +39,12 @@ New in 1.4: when your work on staging is ready, **push it to live**: just the pa
 1. Download **`livepull.zip`** from the [latest release](https://github.com/alexmciver/WP-Sync-Tool/releases/latest). Use this file, not GitHub's "Source code" zip.
 2. On **both** sites go to *Plugins → Add New → Upload Plugin*, choose the zip and click **Activate**.
 
-LivePull then tells you about new versions itself, on the Plugins screen and under *Tools → LivePull → Check for updates*, and installs them like any other plugin. Every update is checked against a signature before it's installed (see [Security](#security)). Keep both sites on the same version.
+LivePull then tells you about new versions itself, on the Plugins screen and under *LivePull → Check for updates*, and installs them like any other plugin. Every update is checked against a signature before it's installed (see [Security](#security)). Keep both sites on the same version.
 
 ## Set up (2 minutes)
 
-1. **On the live site:** *Tools → LivePull* → **This is the live site**, then **Copy** the connection code.
-2. **On your local site:** *Tools → LivePull* → **This is my copy** → paste the code → **Save and connect**.
+1. **On the live site:** *LivePull* → **This is the live site**, then **Copy** the connection code.
+2. **On your local site:** *LivePull* → **This is my copy** → paste the code → **Save and connect**.
 
 The status line now shows how many changes are waiting on live.
 
@@ -54,7 +54,7 @@ The status line now shows how many changes are waiting on live.
 
 ## Everyday use
 
-On your local site, *Tools → LivePull*:
+On your local site, open *LivePull* in the admin sidebar:
 
 The status line at the top says where things stand, e.g. *Connected to client.co.uk · last pulled 2 hours ago · 5 changes waiting · 1 conflict*. If live can't be reached, **Fix it** checks each step and says what to change.
 
@@ -104,11 +104,17 @@ Settings that look like credentials (API keys, including WordPress's AI connecto
 
 ## Copy everything from live
 
-*Tools → LivePull → Copy everything from live* replaces the local database with a copy of live and downloads missing or changed files from live's uploads folder.
+*LivePull → Copy everything from live* replaces the local database with a copy of live and downloads missing or changed files from live's uploads folder.
 
 **Your local work isn't overwritten.** Anything you've changed on this site since the last pull (pages, posts, media, menus, categories, comments, including things that only exist here) is saved before the copy and put back afterwards. If live changed the same item in the meantime, your version is kept and it's listed under *Conflicts*, where you can compare and choose, just like a pull. Settings (theme, plugin and site settings) always come from live. To get an exact copy of live instead, untick **Keep my changes on this site** (or use `wp livepull clone --discard-local`).
 
-- Off by default on live, because it shares the whole database: on live, *Tools → LivePull → Key, full copies and recent changes* → **Allow for 1 hour**, then paste the grant code (shown once) into Copy everything on the local site. The grant works once and then expires. There is no “always allow” setting; a site that must leave copies on can still set `LIVEPULL_ALLOW_FULL_COPY` in wp-config.php.
+- Off by default on live, because it shares the whole database, so live has to allow each copy with a grant code. The *Copy everything* tab on the local site walks you through it:
+  1. Click **Open LivePull on live** (log in to live if it asks).
+  2. Under *Copy everything from this site*, click **Allow for 1 hour**.
+  3. Click **Copy** next to the grant code (it's shown once).
+  4. Back on the local site, paste it into *Grant code from live* and click **Copy everything from live…**.
+
+  The grant works for one copy, within the hour. In the terminal: `wp livepull copy-allow` on live, then `wp livepull clone --grant=<code>` here. There is no “always allow” setting; a site that must leave copies on can still set `LIVEPULL_ALLOW_FULL_COPY` in wp-config.php.
 - Your local database is fully backed up first; everything loads into temporary tables and is switched in at the very end, so **Cancel** leaves your site untouched.
 - URLs and server paths are rewritten, including inside serialized and JSON data; a different table prefix is handled; a different WordPress version is reconciled automatically.
 - Kept from your local site: its URL, its LivePull connection, and "Discourage search engines".
@@ -118,7 +124,7 @@ Settings that look like credentials (API keys, including WordPress's AI connecto
 
 When the work on staging is ready, push it to live instead of redoing it by hand or copying the database up.
 
-**Allow it on live first.** On live: *Tools → LivePull* → **Allow pushes**, and choose how long for (1 hour, 1 day or 7 days; 1 hour is the default, and a code never lasts more than 7 days). Incoming scripts are filtered unless you tick **Allow scripts in the next push** on live. Live shows a **push code** once; paste it into staging under *Tools → LivePull → Push to live*. The push code is a separate key from the one used for pulls, and **Switch pushes off** on live stops it working straight away. After each accepted push, live emails the administrator who allowed it and shows when it arrived and from which address.
+**Allow it on live first.** On live: *LivePull* → **Allow pushes**, and choose how long for (1 hour, 1 day or 7 days; 1 hour is the default, and a code never lasts more than 7 days). Incoming scripts are filtered unless you tick **Allow scripts in the next push** on live. Live shows a **push code** once; paste it into staging under *LivePull → Push to live*. The push code is a separate key from the one used for pulls, and **Switch pushes off** on live stops it working straight away. After each accepted push, live emails the administrator who allowed it and shows when it arrived and from which address.
 
 **Choose what goes.** *Check what to push* lists everything changed on staging since your last pull (new, edited and deleted pages, posts, media, menus, categories and tags), with a tick box for each.
 
@@ -135,6 +141,23 @@ When the work on staging is ready, push it to live instead of redoing it by hand
 **Live is always put back if anything goes wrong.** Before changing anything, live saves an exact backup of every item the push will touch. It then applies the push in small steps; if any step fails, or the connection drops part-way, live is put back as it was. If the client edits one of the pushed items while the push is running, the push stops and their edit is kept. An unfinished push is put back automatically after 15 minutes. Changes made by the push run as the administrator who allowed pushes.
 
 **Undo.** Live's *Recent pushes* list shows the last 20 pushes. **Undo this push** puts back everything a push changed and removes what it added, including what other plugins added alongside it (Polylang translation groups, for example). Comments made since are kept. If the client has since edited anything undo would put back, commented on a page the push added, or used pushed media somewhere else, undo lists those and asks before going ahead. Undone items show up on staging as changes to push again.
+
+## Plugins in line with live
+
+The *Plugins* tab on your local site lists plugins whose version differs from live, and plugins live has that your site doesn't. Tick the ones that should match live and click **Match ticked plugins to live**: LivePull installs live's exact version, and switches it on if it's on at live.
+
+- The version on your site is zipped into LivePull's backups folder first (`wp-content/uploads/livepull-…/plugin-backups`, the last 5 per plugin). If installing fails, it's put back automatically. To go back later, download the zip by FTP or your host's file manager and upload it under *Plugins → Add New Plugin → Upload Plugin*.
+- Free plugins are downloaded from WordPress.org at live's version. Anything else (premium or custom plugins, or a version WordPress.org no longer has) comes from live's own files: live's LivePull screen opens with **Approve sending plugin files**, and for the next hour your site can download plugin files (not the database), over https only. Live always sends the plugin's code, and leaves out what holds data or secrets: `.git` and `node_modules` folders, logs, database dumps, backups, `.env` and key files, and anything that isn't PHP in a `backups`, `cache`, `logs`, `tmp`, `exports`, `storage` or `uploads` folder at the top of the plugin. To send nothing from live, add `define( 'LIVEPULL_ALLOW_PLUGIN_FILES', false );` to live's wp-config.php.
+- Plugins newer on your site than on live aren't ticked (that would be a downgrade), and plugins kept in Git on your site (the plugin folder, `wp-content` or the whole site) are left alone.
+- LivePull itself is never listed; it updates itself.
+- Terminal: `wp livepull plugins` lists the differences; `wp livepull plugins --update=all --yes` makes them match live.
+
+## Who changed what
+
+Each site records which logged-in editor made every change (from 1.6.0 on; earlier changes show "not recorded"). A change no editor made, such as a scheduled task, the terminal, or a shop order changing stock, shows as "automatic". People are told apart by their display name, which they can change themselves, so treat it as a guide rather than proof. Pulls send the display names of live's editors to your local site.
+
+- **Change log** (on live: its own section on the LivePull screen; on a local site: under *History*): when, who and what changed, newest first. Narrow it to one person. For pages and posts, **See what changed** opens WordPress's own before-and-after view of that edit (needs revisions switched on).
+- **Pull one person's edits**: the pull preview shows who changed each item on live ("by Steve"). Under *Changed by*, pick a person to tick only their changes; the rest are held back for a later pull. Terminal: `wp livepull pull --by="Steve Smith"`.
 
 ## Terminal (WP-CLI)
 
@@ -273,7 +296,7 @@ LivePull went through the WordPress.org plugin review. Their rules don't allow a
 
 **Something's not working.** *Settings → Report a problem* gathers your set-up and recent pulls (never keys) and opens a GitHub issue with them filled in. For connection trouble, press **Fix it** (or `wp livepull doctor`) first.
 
-**"You're up to date" but I changed something on live.** On live, *Tools → LivePull → Key, full copies and recent changes → Recent changes recorded on this site*. If your edit isn't listed, it's a kind of change normal pulls don't track (see the table above), so use *Copy everything*. If it is listed, check both sites run the same LivePull version.
+**"You're up to date" but I changed something on live.** On live, open *LivePull* and look at the *Change log*. If your edit isn't listed, it's a kind of change normal pulls don't track (see the table above), so use *Copy everything*. If it is listed, check both sites run the same LivePull version.
 
 **"Invalid sync key".** Copy the connection code from live again.
 
@@ -285,7 +308,7 @@ LivePull went through the WordPress.org plugin review. Their rules don't allow a
 
 ## Usage stats
 
-LivePull can send **anonymous usage stats**. It is **off by default** and sends nothing until an administrator switches it on, under *Tools → LivePull → Settings → Share anonymous usage stats*, in the one-time question on LivePull's own screen, or with `wp livepull stats on`.
+LivePull can send **anonymous usage stats**. It is **off by default** and sends nothing until an administrator switches it on, under *LivePull → Settings → Share anonymous usage stats*, in the one-time question on LivePull's own screen, or with `wp livepull stats on`.
 
 While it is on, WordPress sends one small message a week (a background request, which never slows a page down) to `https://alexmwebdesign.co.uk/wp-json/livepull-stats/v1/ping`. It contains exactly these fields and nothing else:
 

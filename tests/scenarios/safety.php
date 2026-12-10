@@ -74,7 +74,9 @@ if ( 'verify' === $phase ) {
 	$un  = unserialize( $ser );
 	t_ok( is_array( $un ) && '<p>Text</p>' === $un['field'] && 5 === $un['n'], 'custom fields (serialized) lose their code and keep their shape' );
 	t_eq( LivePull_Importer::clean_raw( 'a:1:{s:1:"k";s:5:"plain";}' ), 'a:1:{s:1:"k";s:5:"plain";}', 'values without HTML are stored byte for byte' );
-	t_eq( LivePull_Importer::clean( array( 'blogname' => 'Site <script>x</script>' ) ), array( 'blogname' => 'Site x' ), 'pulled settings lose code too' );
+	// WordPress 7.2's HTML filter also drops what was inside the script tag ("Site "); earlier ones kept it ("Site x").
+	$cl = LivePull_Importer::clean( array( 'blogname' => 'Site <script>x</script>' ) );
+	t_ok( isset( $cl['blogname'] ) && false === stripos( $cl['blogname'], '<script' ) && 0 === strpos( $cl['blogname'], 'Site' ), 'pulled settings lose code too' );
 	wp_set_current_user( 0 );
 	wp_delete_user( $author_id );
 

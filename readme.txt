@@ -2,9 +2,9 @@
 Contributors: physion1
 Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.5.0
+Stable tag: 1.6.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -29,12 +29,12 @@ When your work is ready, you can also **push it to live**: just what you changed
 * **Pull automatically.** Pull every hour, twice a day, daily or weekly, with an email when something came across or needs a decision.
 * **Fix it.** If the connection fails, one click checks each step (address, firewall, caching, key) and says how to fix what's wrong.
 * **Push to live.** Allow pushes on live, paste the push code into staging, tick what to send. The client's edits on live are never overwritten, anything that goes wrong is put back automatically, and every push can be undone.
-* **Copy everything.** One button copies live's whole database and uploads, while keeping the pages, posts, media and menus you've changed locally (anything live also changed is flagged as a conflict). Live has to allow this first.
-* **Point and click or terminal.** Use Tools → LivePull, or `wp livepull pull` with WP-CLI.
+* **Copy everything.** One button copies live's whole database and uploads, while keeping the pages, posts, media and menus you've changed locally (anything live also changed is flagged as a conflict). Live has to allow each copy with a one-hour grant code, and the local site walks you through getting it.
+* **Point and click or terminal.** Use the LivePull screen in the admin sidebar, or `wp livepull pull` with WP-CLI.
 
 = Connections =
 
-LivePull talks only to the live site you connect it to, and (in the GitHub download) to GitHub to check for plugin updates. The only other thing it can send is the optional anonymous usage stats described above, which are off unless an administrator switches them on. Email is only WordPress's own wp_mail() notices to the site administrator.
+LivePull talks only to the live site you connect it to, (in the GitHub download) to GitHub to check for plugin updates, and, when you use the Plugins tab, to WordPress.org to download plugins at live's versions. The only other thing it can send is the optional anonymous usage stats described above, which are off unless an administrator switches them on. Email is only WordPress's own wp_mail() notices to the site administrator.
 
 = What gets pulled =
 
@@ -44,7 +44,9 @@ You can also switch on, under Settings: page-builder templates (Divi Library and
 
 These are left to you, because they're usually part of your development work: theme and plugin settings, widgets, and users. *Copy everything* brings these over too when you want them.
 
-Never copied: WooCommerce orders, logged-in sessions, and theme or plugin files (keep those in version control).
+Never copied: WooCommerce orders and logged-in sessions. Pulls and Copy everything don't copy theme or plugin files (keep those in version control); the Plugins tab can make plugin versions match live when you ask it to.
+
+Each change is recorded with the logged-in editor who made it, and pulls show your local site the display names of live's editors, so you can see and pull one person's edits.
 
 = How it connects =
 
@@ -52,7 +54,7 @@ LivePull only talks to the live site you connect it to. Install it on both sites
 
 = Usage stats (optional, off by default) =
 
-LivePull can send anonymous usage stats. Nothing is sent unless an administrator switches it on (Tools → LivePull → Settings → Share anonymous usage stats, or `wp livepull stats on`). While it is on, once a week, in the background, it sends these fields to https://alexmwebdesign.co.uk/wp-json/livepull-stats/v1/ping, operated by the plugin's author: a random site ID (made once, never worked out from your site address), the LivePull, WordPress and PHP versions, which edition of the plugin it is, whether this is the live site or a copy, and whether pull, push and Copy everything are set up. It never sends your site address, email addresses, content or settings, and the receiving site does not store IP addresses. To turn it off, untick the setting or run `wp livepull stats off`; to make sure it can never be switched on, add `define( 'LIVEPULL_DISABLE_STATS', true );` to wp-config.php.
+LivePull can send anonymous usage stats. Nothing is sent unless an administrator switches it on (LivePull → Settings → Share anonymous usage stats, or `wp livepull stats on`). While it is on, once a week, in the background, it sends these fields to https://alexmwebdesign.co.uk/wp-json/livepull-stats/v1/ping, operated by the plugin's author: a random site ID (made once, never worked out from your site address), the LivePull, WordPress and PHP versions, which edition of the plugin it is, whether this is the live site or a copy, and whether pull, push and Copy everything are set up. It never sends your site address, email addresses, content or settings, and the receiving site does not store IP addresses. To turn it off, untick the setting or run `wp livepull stats off`; to make sure it can never be switched on, add `define( 'LIVEPULL_DISABLE_STATS', true );` to wp-config.php.
 
 = Testing =
 
@@ -61,8 +63,8 @@ Every release is tested end to end with real live and local sites (with differen
 == Installation ==
 
 1. Install and activate LivePull on **both** the live site and your local site.
-2. On the **live** site, go to Tools → LivePull, choose **This is the live site** and click **Copy** next to the connection code.
-3. On the **local** site, go to Tools → LivePull, choose **This is my copy**, paste the code and click **Save and connect**.
+2. On the **live** site, go to LivePull, choose **This is the live site** and click **Copy** next to the connection code.
+3. On the **local** site, go to LivePull, choose **This is my copy**, paste the code and click **Save and connect**.
 4. Click **Check for changes**, untick anything you don't want yet, and click **Pull selected**. That's it.
 
 If your local site started as a copy of live, LivePull recognises the content that's already there and doesn't duplicate it.
@@ -71,7 +73,7 @@ If your local site started as a copy of live, LivePull recognises the content th
 
 = Does it push my local changes up to live? =
 
-Yes, from 1.4.0, if you allow it on live (Tools → LivePull → Allow pushes). Staging lists what you changed; you tick what to send. Items the client also changed on live are flagged and left out unless you choose otherwise. Live backs up everything first, puts itself back if anything fails, and each push can be undone. Settings, comments, theme and plugin files aren't pushed.
+Yes, from 1.4.0, if you allow it on live (LivePull → Allow pushes). Staging lists what you changed; you tick what to send. Items the client also changed on live are flagged and left out unless you choose otherwise. Live backs up everything first, puts itself back if anything fails, and each push can be undone. Settings, comments, theme and plugin files aren't pushed.
 
 = What happens if the same page was changed in both places? =
 
@@ -83,7 +85,7 @@ Pulls never change your live content or settings. Only a push you've allowed doe
 
 = Something was edited on live but "Nothing to pull" =
 
-On the live site, open Tools → LivePull and look at *Recent changes recorded on this site*. If the change isn't listed, it's something normal pulls don't include (see "What gets pulled"). Use *Copy everything* instead.
+On the live site, open LivePull and look at the *Change log*. If the change isn't listed, it's something normal pulls don't include (see "What gets pulled"). Use *Copy everything* instead.
 
 = "The live site returned a web page instead of data" =
 
@@ -99,9 +101,19 @@ Not yet. WPML and Gravity Forms aren't supported yet either.
 
 = Something went wrong. How do I report it? =
 
-Go to Tools → LivePull → Settings and click **Report a problem**. It gathers the details that help (your set-up and recent pulls, never passwords or keys) and opens a GitHub issue with them filled in.
+Go to LivePull → Settings and click **Report a problem**. It gathers the details that help (your set-up and recent pulls, never passwords or keys) and opens a GitHub issue with them filled in.
 
 == Changelog ==
+
+= 1.6.0 =
+* New: Plugins tab. See which plugins differ from live and install live's exact versions (free plugins from WordPress.org, others from live after one click to approve there). The version here is backed up first.
+* New: change log on each site: when, who and what changed, with a link to WordPress's before-and-after view for pages and posts.
+* New: the pull preview shows who changed each item, and can pull just one person's changes (also `wp livepull pull --by`).
+* New: Push to live lists pages whose latest change was only autosaved (open the page and press Update first).
+* New: Copy everything explains, step by step, how to get the grant code from live, with a button that opens LivePull on live at the right place.
+* New: LivePull has its own item in the admin sidebar instead of being under Tools. Old Tools links still work.
+* Fix: Copy everything no longer stops with "Duplicate entry … for key PRIMARY" when the server cut a request short.
+* Fix: deleting a second copy of LivePull from the Plugins screen no longer wipes the IDs, history and settings of the copy in use. If posts were duplicated after you deleted a copy, use Copy everything once on each local site.
 
 = 1.5.0 =
 * New: optional anonymous usage stats, off by default. Nothing is sent unless an administrator switches it on; see "Usage stats" in the description for exactly what is sent. LIVEPULL_DISABLE_STATS in wp-config.php forces it off.
@@ -124,7 +136,7 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 
 = 1.4.0 =
 * Push to live: send pages, posts, media, menus and categories changed on staging up to live. Opt-in on live with an expiring push code; the client's edits on live are never overwritten; exact backup first, automatic rollback on any failure, and undo.
-* What's new: the changelog is now shown inside WordPress (Tools → LivePull → What's new, and on the Plugins screen).
+* What's new: the changelog is now shown inside WordPress (LivePull → What's new, and on the Plugins screen).
 * Fix: deleting media on live is now recorded, so local copies learn about it.
 
 = 1.3.7 =
@@ -203,6 +215,9 @@ Go to Tools → LivePull → Settings and click **Report a problem**. It gathers
 * First release.
 
 == Upgrade Notice ==
+
+= 1.6.0 =
+Plugins in line with live, a change log of who changed what, pulling one person's edits, clearer Copy everything steps, LivePull in its own menu, and a fix for deleting a second copy of LivePull wiping the copy in use. Update both sites before deleting any extra copy.
 
 = 1.5.0 =
 Adds optional anonymous usage stats, off unless you switch them on. Nothing else changes.

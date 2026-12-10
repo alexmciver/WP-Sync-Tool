@@ -45,6 +45,7 @@
 				if ( ! j || ! j.success ) {
 					var err = new Error( ( j && j.data && j.data.message ) || __( 'Request failed.', 'livepull' ) );
 					err.code = j && j.data && j.data.code;
+					err.data = j && j.data;
 					throw err;
 				}
 				return j.data;
@@ -94,6 +95,19 @@
 			var was = b.textContent;
 			b.textContent = __( 'Copied', 'livepull' ); setTimeout( function () { b.textContent = was; }, 1500 );
 		} );
+	} );
+
+	// Arriving at live's grant code (from the local site's link): open its section if folded away.
+	if ( window.location.hash === '#livepull-copy-code' ) {
+		var cc = document.getElementById( 'livepull-copy-code' );
+		var fold = cc && cc.closest( 'details' );
+		if ( fold ) { fold.open = true; }
+		if ( cc ) { cc.scrollIntoView(); }
+	}
+
+	// Change log: picking a person shows their changes.
+	$$( '.livepull-autosubmit' ).forEach( function ( x ) {
+		x.addEventListener( 'change', function () { if ( x.form ) { x.form.submit(); } } );
 	} );
 
 	if ( ! cfg.configured ) { return; }
@@ -333,6 +347,49 @@
 		} );
 		wrap.appendChild( filters );
 
+		// Changed by: tick only one person's changes (the rest are held back for a later pull).
+		// An item counts for everyone who edited it on live. Items held back earlier aren't touched.
+		var editors = function ( i ) {
+			var all = ( i.by_all || [] ).slice();
+			if ( i.by && all.indexOf( i.by ) < 0 ) { all.push( i.by ); }
+			return all;
+		};
+		var people = {};
+		items.forEach( function ( i ) {
+			if ( i.action === 'conflict' || i.held ) { return; }
+			var who = editors( i );
+			if ( ! who.length ) { who = [ '' ]; }
+			who.forEach( function ( b ) { people[ b ] = ( people[ b ] || 0 ) + 1; } );
+		} );
+		var names = Object.keys( people ).filter( function ( b ) { return b !== ''; } ).sort();
+		if ( names.length ) {
+			var byRow = el( 'p', 'livepull-picker-filters livepull-picker-by' );
+			byRow.appendChild( el( 'strong', '', __( 'Changed by:', 'livepull' ) + ' ' ) );
+			var pick = function ( who ) {
+				wrap.querySelectorAll( 'input[data-key]' ).forEach( function ( x ) {
+					if ( x.disabled || x.hasAttribute( 'data-held' ) ) { return; }
+					var list = x.getAttribute( 'data-by' ) ? x.getAttribute( 'data-by' ).split( '\n' ) : [ '' ];
+					x.checked = who === null ? true : list.indexOf( who ) >= 0;
+				} );
+				wrap.querySelectorAll( '.livepull-picker-filters:not(.livepull-picker-by) input' ).forEach( function ( c ) { c.checked = true; } );
+				count();
+			};
+			var opt = function ( label, who, checked ) {
+				var lab = el( 'label', 'livepull-chip' );
+				var r = el( 'input' );
+				r.type = 'radio'; r.name = 'livepull-by'; r.checked = checked;
+				r.addEventListener( 'change', function () { pick( who ); } );
+				lab.appendChild( r );
+				lab.appendChild( document.createTextNode( ' ' + label ) );
+				byRow.appendChild( lab );
+			};
+			opt( __( 'Everyone', 'livepull' ), null, true );
+			names.forEach( function ( b ) { opt( b + ' (' + people[ b ] + ')', b, false ); } );
+			if ( people[ '' ] ) { opt( __( 'Not recorded', 'livepull' ) + ' (' + people[ '' ] + ')', '', false ); }
+			byRow.appendChild( el( 'span', 'description', ' ' + __( 'Ticks only this person\'s changes. The rest are held back for a later pull.', 'livepull' ) ) );
+			wrap.appendChild( byRow );
+		}
+
 		function section( title, list, held, fixed ) {
 			if ( ! list.length ) { return; }
 			var det = el( 'details', 'livepull-list' + ( held || fixed ? ' is-warn' : '' ) );
@@ -342,7 +399,7 @@
 				sum.textContent = title + ' (' + list.length + ')';
 				det.appendChild( sum );
 				var ul0 = el( 'ul' );
-				list.forEach( function ( i ) { ul0.appendChild( el( 'li', '', i.label ) ); } );
+				list.forEach( function ( i ) { ul0.appendChild( el( 'li', '', i.label + ( i.by ? ' (' + __( 'by', 'livepull' ) + ' ' + i.by + ')' : '' ) ) ); } );
 				det.appendChild( ul0 );
 				var dec = el( 'button', 'button', __( 'Compare and decide now', 'livepull' ) );
 				dec.type = 'button';
@@ -371,6 +428,7 @@
 				cb.type = 'checkbox';
 				cb.setAttribute( 'data-key', i.key );
 				cb.setAttribute( 'data-group', i.group );
+				cb.setAttribute( 'data-by', editors( i ).join( '\n' ) );
 				if ( held ) { cb.setAttribute( 'data-held', '1' ); }
 				cb.checked = ! held && i.action !== 'conflict';
 				cb.disabled = i.action === 'conflict';
@@ -378,6 +436,7 @@
 				lab.appendChild( cb );
 				lab.appendChild( document.createTextNode( ' ' + i.label + ' ' ) );
 				lab.appendChild( el( 'span', 'livepull-tag', i.group ) );
+				if ( editors( i ).length ) { lab.appendChild( el( 'span', 'livepull-by', ' ' + __( 'by', 'livepull' ) + ' ' + editors( i ).join( ', ' ) ) ); }
 				li.appendChild( lab );
 				ul.appendChild( li );
 			} );
@@ -740,7 +799,13 @@
 		} );
 		fullBtn.addEventListener( 'click', function () {
 			if ( running ) { return; }
+			// No code pasted: still ask (live may allow copies in its wp-config.php). If it doesn't,
+			// the answer lists the steps to get a code.
+			var pasted = $( '#livepull-full-grant' );
 			if ( ! window.confirm( __( 'Replace this site\'s WHOLE database with a copy of live?\n\nEverything here (content, settings, users) becomes what\'s on live. Your current database is backed up first and can be restored from the Backups tab.\n\nAfterwards, log in with your live site\'s username and password.', 'livepull' ) ) ) { return; }
+			startCopy( pasted ? pasted.value : '' );
+		} );
+		var startCopy = function ( grant ) {
 			running = true; fullStop = false;
 			fullBtn.disabled = btnPull.disabled = btnPreview.disabled = true;
 			fullCancel.hidden = false; fullProg.hidden = false; fullRes.innerHTML = '';
@@ -759,8 +824,7 @@
 					return d.done ? d : next( { step: 'next' } );
 				} );
 			};
-			var grantEl = $( '#livepull-full-grant' );
-			next( { step: 'start', files: $( '#livepull-full-files' ).checked ? 1 : '', keep: $( '#livepull-full-keep' ).checked ? 1 : '', grant: grantEl ? grantEl.value : '' } ).then( function ( d ) {
+			next( { step: 'start', files: $( '#livepull-full-files' ).checked ? 1 : '', keep: $( '#livepull-full-keep' ).checked ? 1 : '', grant: grant } ).then( function ( d ) {
 				window.onbeforeunload = null;
 				var kept = d.kept ? d.kept + __( ' of your local changes were kept', 'livepull' ) + ( d.kept_conflicts ? ' (' + d.kept_conflicts + __( ' also changed on live: see Conflicts', 'livepull' ) + ')' : '' ) + '. ' : '';
 				var n = notice( fullRes, 'success', __( 'Done: this site is now a copy of live (', 'livepull' ) + d.tables + __( ' tables, ', 'livepull' ) + d.rows.toLocaleString() + __( ' rows', 'livepull' ) + ( d.files_got ? ', ' + d.files_got + __( ' files downloaded', 'livepull' ) : '' ) + __( '). ', 'livepull' ) + kept + __( 'From now on, normal pulls bring across only what changes on live. ', 'livepull' ) );
@@ -778,6 +842,175 @@
 				fullCancel.hidden = true;
 				setTimeout( function () { fullProg.hidden = true; }, 600 );
 			} );
+		};
+	}
+
+	/* --------------------------------------------------------------- Plugins */
+
+	/**
+	 * One-click approval on live. `win` is a tab opened during the click (so pop-up blockers allow
+	 * it); it's sent to live's approval page. Resolves once approved; rejects if declined, expired
+	 * or cancelled (stop() returns true).
+	 */
+	function askApproval( purpose, win, say, stop, box ) {
+		var giveUp = Date.now() + 15 * 60 * 1000;
+		var check = function () {
+			// A check that fails (a dropped connection, a busy server) is tried again until the deadline.
+			return post( 'livepull_full_request_status', { purpose: purpose } ).catch( function ( e ) {
+				if ( Date.now() >= giveUp || stop() ) { throw e; }
+				return { state: 'waiting' };
+			} );
+		};
+		var wait = function () {
+			return new Promise( function ( res ) { setTimeout( res, 3000 ); } ).then( function () {
+				if ( stop() ) { var c = new Error( __( 'Cancelled.', 'livepull' ) ); c.code = 'cancelled'; throw c; }
+				return check();
+			} ).then( function ( d ) {
+				if ( d.state === 'approved' ) { return true; }
+				if ( d.state === 'waiting' && Date.now() < giveUp ) { return wait(); }
+				var e = new Error( d.state === 'declined' ? __( 'It was declined on live.', 'livepull' ) : __( 'Nobody approved it on live in time.', 'livepull' ) );
+				e.code = 'cancelled'; throw e;
+			} );
+		};
+		say( __( 'Asking live for approval…', 'livepull' ) );
+		return post( 'livepull_full_request', { purpose: purpose } ).then( function ( d ) {
+			if ( win ) { win.location.href = d.approve_url; } else {
+				var nb = notice( box, 'info', __( 'Your browser blocked the new tab. ', 'livepull' ) );
+				var a = el( 'a', '', __( 'Open the approval page on live', 'livepull' ) ); a.href = d.approve_url; a.target = '_blank'; a.rel = 'noopener';
+				nb.querySelector( 'p' ).appendChild( a );
+			}
+			say( __( 'Waiting for you to approve it on live (in the tab that just opened)…', 'livepull' ) );
+			return wait();
+		} ).catch( function ( e ) {
+			try { if ( win && ! win.closed && win.location.href === 'about:blank' ) { win.close(); } } catch ( ignore ) {}
+			throw e;
+		} );
+	}
+
+	var plCheck = $( '#livepull-plugins-check' );
+	var plList = $( '#livepull-plugins-list' );
+	var plResult = $( '#livepull-plugins-result' );
+	var plGrant = false;
+	if ( plCheck ) {
+		var plBusy = false;
+		var plLoad = function ( keep ) {
+			plCheck.disabled = true;
+			if ( keep !== true ) { plResult.innerHTML = ''; }
+			plList.textContent = __( 'Checking with live…', 'livepull' );
+			return post( 'livepull_plugins_compare', {}, 120000 ).then( function ( d ) {
+				plList.innerHTML = d.html;
+				plGrant = !! d.have_grant;
+			} ).catch( function ( e ) {
+				plList.innerHTML = '';
+				notice( plList, 'error', e.message );
+			} ).then( function () { plCheck.disabled = false; } );
+		};
+		plCheck.addEventListener( 'click', function () { plLoad(); } );
+		plList.addEventListener( 'change', function ( ev ) {
+			if ( ev.target.classList.contains( 'livepull-plugins-all' ) ) {
+				$$( '.livepull-plugin-pick', plList ).forEach( function ( x ) { if ( ! x.disabled ) { x.checked = ev.target.checked; } } );
+			}
+		} );
+
+		// Install the given rows one by one, then switch on what's on at live. Rows that turn out
+		// to need live's files (e.g. WordPress.org no longer has that version) are handed back.
+		var plRun = function ( rows, say ) {
+			var done = [], failed = [], needApproval = [], turnOn = [], backups = [];
+			return rows.reduce( function ( p, r ) {
+				return p.then( function () {
+					var name = $( 'strong', r ).textContent;
+					say( __( 'Installing live\'s version of ', 'livepull' ) + name + '…' );
+					return post( 'livepull_plugins_update', { plugin: r.getAttribute( 'data-plugin' ) }, 300000 ).then( function ( d ) {
+						done.push( d.name + ' ' + ( d.from || __( 'not installed', 'livepull' ) ) + ' → ' + d.to + ( d.note ? ' (' + d.note + ')' : '' ) );
+						if ( d.activate ) { turnOn.push( d.file ); }
+						if ( d.backup ) { backups.push( d.backup ); }
+					} ).catch( function ( e ) {
+						if ( e.data && e.data.needs_approval ) { needApproval.push( r ); } else { failed.push( name + ': ' + e.message ); }
+					} );
+				} );
+			}, Promise.resolve() ).then( function () {
+				if ( ! turnOn.length ) { return; }
+				say( __( 'Switching on the plugins that are on at live…', 'livepull' ) );
+				return post( 'livepull_plugins_activate', { plugins: turnOn.join( ',' ) }, 120000 ).then( function ( d ) {
+					( d.failed || [] ).forEach( function ( f ) { failed.push( __( 'Installed but not switched on: ', 'livepull' ) + f ); } );
+				} ).catch( function ( e ) { failed.push( e.message ); } );
+			} ).then( function () {
+				return { done: done, failed: failed, needApproval: needApproval, backups: backups };
+			} );
+		};
+
+		var plReport = function ( r ) {
+			if ( r.done.length ) {
+				notice( plResult, 'success', __( 'Now matching live: ', 'livepull' ) + r.done.join( '; ' ) + ( r.backups.length ? ' ' + __( 'Previous versions backed up: ', 'livepull' ) + r.backups.join( ', ' ) : '' ) );
+			}
+			if ( r.failed.length ) { notice( plResult, 'error', __( 'Not done: ', 'livepull' ) + r.failed.join( '; ' ) ); }
+		};
+
+		// Ask for approval on live, with a Cancel button, then run `rows`.
+		var plApproveThenRun = function ( rows, win ) {
+			var status = el( 'p', 'description' ); plResult.appendChild( status );
+			var say = function ( t ) { status.textContent = t; };
+			var stop = false;
+			var cancel = el( 'button', 'button', __( 'Cancel', 'livepull' ) );
+			cancel.type = 'button';
+			cancel.addEventListener( 'click', function () { stop = true; cancel.disabled = true; } );
+			plResult.appendChild( cancel );
+			return askApproval( 'plugins', win, function ( t ) {
+				say( win ? t : __( 'Waiting for approval on live. Use the link above, and log in to live there if asked.', 'livepull' ) );
+			}, function () { return stop; }, plResult ).then( function () {
+				plGrant = true;
+				cancel.remove();
+				return plRun( rows, say );
+			} ).then( function ( r ) { status.remove(); return r; }, function ( e ) { status.remove(); cancel.remove(); throw e; } );
+		};
+
+		var plFinish = function ( r ) {
+			plReport( r );
+			if ( ! r.needApproval.length ) { return plLoad( true ); }
+			// These have to come from live's own files: one more click (the new tab needs a click).
+			var names = r.needApproval.map( function ( row ) { return $( 'strong', row ).textContent; } ).join( ', ' );
+			var nb = notice( plResult, 'warning', names + ': ' + __( 'WordPress.org doesn\'t have live\'s version, so these have to come from live\'s own files. ', 'livepull' ) );
+			var b = el( 'button', 'button button-primary', __( 'Approve on live and finish these', 'livepull' ) );
+			b.type = 'button';
+			b.addEventListener( 'click', function () {
+				b.disabled = true;
+				var w = window.open( '', '_blank' );
+				plApproveThenRun( r.needApproval, w ).then( function ( r2 ) {
+					// Still refused after approving (e.g. another site asked live in the meantime): say so.
+					r2.needApproval.forEach( function ( row ) { r2.failed.push( $( 'strong', row ).textContent + ': ' + __( 'live didn\'t accept the approval. Check plugins and try again.', 'livepull' ) ); } );
+					r2.needApproval = [];
+					return plFinish( r2 );
+				} ).catch( function ( e ) {
+					notice( plResult, e.code === 'cancelled' ? 'warning' : 'error', e.message + ' ' + __( 'Nothing else was changed.', 'livepull' ) );
+					b.disabled = false;
+				} );
+			} );
+			nb.querySelector( 'p' ).appendChild( b );
+			return plLoad( true );
+		};
+
+		plList.addEventListener( 'click', function ( ev ) {
+			var go = ev.target.closest( '#livepull-plugins-go' );
+			if ( ! go || plBusy ) { return; }
+			var rows = $$( '.livepull-plugins-table tr[data-plugin]' ).filter( function ( r ) { var c = $( '.livepull-plugin-pick', r ); return c && c.checked && ! c.disabled; } );
+			plResult.innerHTML = '';
+			if ( ! rows.length ) { notice( plResult, 'warning', __( 'Tick at least one plugin first.', 'livepull' ) ); return; }
+			if ( ! window.confirm( __( 'Install live\'s version of the ticked plugins on this site?\n\nPlugins not installed here are added, and plugins that are on at live are switched on here. Ticked plugins that are newer here go back to live\'s version. The current version of each is backed up first.', 'livepull' ) ) ) { return; }
+			var needLive = rows.some( function ( r ) { return r.getAttribute( 'data-source' ) === 'live'; } );
+			var win = needLive && ! plGrant ? window.open( '', '_blank' ) : null;
+			plBusy = true;
+			go.disabled = plCheck.disabled = true;
+			var work;
+			if ( needLive && ! plGrant ) {
+				work = plApproveThenRun( rows, win );
+			} else {
+				var status = el( 'p', 'description' ); plResult.appendChild( status );
+				work = plRun( rows, function ( t ) { status.textContent = t; } ).then( function ( r ) { status.remove(); return r; } );
+			}
+			work.then( plFinish ).catch( function ( e ) {
+				notice( plResult, e.code === 'cancelled' ? 'warning' : 'error', e.message + ' ' + __( 'Nothing was changed.', 'livepull' ) );
+				go.disabled = false;
+			} ).then( function () { plBusy = false; plCheck.disabled = false; } );
 		} );
 	}
 

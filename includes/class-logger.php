@@ -293,12 +293,13 @@ final class LivePull_Logger {
 		if ( ! $sid ) {
 			return;
 		}
-		// One "upsert" row per object per request is plenty.
+		// One "upsert" row per object per person per request is plenty.
 		$key = $type . ':' . $sid . ':' . $action;
-		if ( 'upsert' === $action && isset( self::$seen[ $key ] ) ) {
+		$uid = (int) get_current_user_id();
+		if ( 'upsert' === $action && isset( self::$seen[ $key ][ $uid ] ) ) {
 			return;
 		}
-		self::$seen[ $key ] = true;
+		self::$seen[ $key ][ $uid ] = true;
 		self::insert( $type, $sid, $object_id, $action, 'local' );
 	}
 
@@ -312,17 +313,24 @@ final class LivePull_Logger {
 		if ( get_option( 'livepull_version' ) !== LivePull_Config::VERSION ) {
 			LivePull_Config::install();
 		}
-		$wpdb->insert(
-			LivePull_Config::table(),
-			array(
-				'object_type' => $type,
-				'sync_id'     => $sid,
-				'object_id'   => (int) $object_id,
-				'action'      => $action,
-				'source'      => $source,
-				'created_at'  => current_time( 'mysql', true ),
-			),
-			array( '%s', '%s', '%d', '%s', '%s', '%s' )
+		$row = array(
+			'object_type' => $type,
+			'sync_id'     => $sid,
+			'object_id'   => (int) $object_id,
+			'action'      => $action,
+			'source'      => $source,
+			// Who made the change: someone who can edit (a visitor or customer whose action changed
+			// something, e.g. stock, isn't an "editor"). 0: automatic (scheduled tasks, the terminal without --user).
+			'user_id'     => current_user_can( 'edit_posts' ) ? (int) get_current_user_id() : 0,
+			'created_at'  => current_time( 'mysql', true ),
 		);
+		$quiet = $wpdb->suppress_errors( true ); // An older table is fixed below, not shown as an error.
+		$ok    = $wpdb->insert( LivePull_Config::table(), $row, array( '%s', '%s', '%d', '%s', '%s', '%d', '%s' ) );
+		$wpdb->suppress_errors( $quiet );
+		if ( false === $ok && false !== stripos( (string) $wpdb->last_error, 'user_id' ) ) {
+			// The table is from an older LivePull (e.g. copied from live): bring it up to date once.
+			LivePull_Config::install( false );
+			$wpdb->insert( LivePull_Config::table(), $row, array( '%s', '%s', '%d', '%s', '%s', '%d', '%s' ) );
+		}
 	}
 }

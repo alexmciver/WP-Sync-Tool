@@ -12,6 +12,23 @@ defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 
 global $wpdb;
 
+// Another copy of LivePull is still in use or installed (for example in a second folder): its IDs,
+// history and settings live in this same database, so leave everything as it is.
+if ( defined( 'LIVEPULL_FILE' ) && wp_normalize_path( dirname( LIVEPULL_FILE ) ) !== wp_normalize_path( __DIR__ ) ) {
+	return; // An active copy (including a must-use one) is loaded in this request.
+}
+if ( ! function_exists( 'get_plugins' ) ) {
+	require_once ABSPATH . 'wp-admin/includes/plugin.php';
+}
+foreach ( get_plugins() as $livepull_file => $livepull_data ) {
+	if ( dirname( $livepull_file ) === basename( __DIR__ ) || ! file_exists( WP_PLUGIN_DIR . '/' . $livepull_file ) ) {
+		continue; // This copy, or a folder already deleted earlier in the same request.
+	}
+	if ( isset( $livepull_data['TextDomain'] ) && 'livepull' === $livepull_data['TextDomain'] ) {
+		return;
+	}
+}
+
 $livepull_like    = array_map(
 	function ( $p ) use ( $wpdb ) {
 		return $wpdb->esc_like( $p ) . '%';

@@ -191,20 +191,20 @@ final class LivePull_Push {
 		$given = (string) $request->get_header( 'x-livepull-push-key' );
 		$s     = self::settings();
 		if ( empty( $s['hash'] ) ) {
-			return self::error( 'livepull_push_off', 'Pushes aren\'t allowed on the live site. Switch them on in Tools → LivePull on live.', 403 );
+			return self::error( 'livepull_push_off', 'Pushes aren\'t allowed on the live site. Switch them on in LivePull on live.', 403 );
 		}
 		if ( '' === $given || ! hash_equals( (string) $s['hash'], hash( 'sha256', $given ) ) ) {
-			return self::error( 'livepull_push_forbidden', 'The push key isn\'t valid (it may have been replaced). Copy a new push code from Tools → LivePull on live.', 403 );
+			return self::error( 'livepull_push_forbidden', 'The push key isn\'t valid (it may have been replaced). Copy a new push code from LivePull on live.', 403 );
 		}
 		if ( self::expires_at( $s ) <= time() ) {
-			return self::error( 'livepull_push_expired', 'Pushes to the live site have expired. Switch them on again in Tools → LivePull on live.', 403 );
+			return self::error( 'livepull_push_expired', 'Pushes to the live site have expired. Switch them on again in LivePull on live.', 403 );
 		}
 		if ( 'https' === wp_parse_url( home_url(), PHP_URL_SCHEME ) && ! is_ssl() ) {
 			return self::error( 'livepull_push_http', 'Pushes are only accepted over https.', 403 );
 		}
 		$user = get_userdata( (int) $s['user'] );
 		if ( ! $user || ! user_can( $user, 'manage_options' ) ) {
-			return self::error( 'livepull_push_user', 'The administrator who allowed pushes on live no longer is one. Switch pushes on again in Tools → LivePull on live.', 403 );
+			return self::error( 'livepull_push_user', 'The administrator who allowed pushes on live no longer is one. Switch pushes on again in LivePull on live.', 403 );
 		}
 		wp_set_current_user( $user->ID );
 		// If a push request ever fails badly, WordPress's "your site is having a technical issue"
@@ -895,7 +895,7 @@ Push: %5$s
 
 %6$s
 
-If you were not expecting this, switch pushes off in Tools → LivePull and undo the push.',
+If you were not expecting this, switch pushes off in LivePull and undo the push.',
 				'livepull'
 			),
 			home_url(),

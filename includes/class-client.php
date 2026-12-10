@@ -40,11 +40,63 @@ final class LivePull_Client {
 		return $this;
 	}
 
+	/** @var array Extra request headers (e.g. a plugin-files grant). */
+	private $extra = array();
+
+	/**
+	 * Send an extra LivePull header with requests from this client.
+	 *
+	 * @param string $name  Header name (X-LivePull-…).
+	 * @param string $value Value.
+	 * @return self
+	 */
+	public function with_header( $name, $value ) {
+		if ( 0 === stripos( (string) $name, 'X-LivePull-' ) ) {
+			$this->extra[ (string) $name ] = (string) $value;
+		}
+		return $this;
+	}
+
+	/**
+	 * GET one of live's endpoints that answers with a file, saving it to $dest.
+	 *
+	 * @param string $route  Endpoint.
+	 * @param array  $params Query.
+	 * @param string $dest   File to write.
+	 * @return true|WP_Error
+	 */
+	public function get_file( $route, array $params, $dest ) {
+		wp_mkdir_p( dirname( $dest ) );
+		$last = null;
+		foreach ( $this->urls( $route, $params ) as $style => $url ) {
+			$res = $this->fetch( $url, array( 'headers' => $this->headers(), 'timeout' => 300, 'stream' => true, 'filename' => $dest, 'sslverify' => self::sslverify() ), 'api' );
+			if ( is_wp_error( $res ) ) {
+				return new WP_Error( $res->get_error_code(), $res->get_error_message() . ' (' . $this->base . ')' );
+			}
+			$code = (int) wp_remote_retrieve_response_code( $res );
+			if ( 200 === $code && '' !== (string) wp_remote_retrieve_header( $res, 'x-livepull-plugin' ) ) {
+				update_option( 'livepull_remote_url_style', $style, false );
+				return true;
+			}
+			// An error answer is JSON, written to the file instead of a zip.
+			$body = wp_json_file_decode( $dest, array( 'associative' => true ) );
+			wp_delete_file( $dest );
+			if ( 404 === $code && isset( $body['code'] ) && 'rest_no_route' === $body['code'] ) {
+				$last = new WP_Error( 'livepull_http_404', 'Live\'s LivePull can\'t send plugin files (it\'s older than 1.6.0, or it\'s the WordPress.org version). Update LivePull on live, or update this plugin by hand.', array( 'status' => 404 ) );
+				continue;
+			}
+			$err = isset( $body['code'] ) && is_string( $body['code'] ) && preg_match( '/^livepull_[a-z0-9_]+$/', $body['code'] ) ? $body['code'] : 'livepull_http_' . $code;
+			return new WP_Error( $err, isset( $body['message'] ) ? (string) $body['message'] : sprintf( 'Live answered with an error (HTTP %d) instead of the plugin.', $code ), array( 'status' => $code ) );
+		}
+		return $last ? $last : new WP_Error( 'livepull_download', 'Couldn\'t download from live.' );
+	}
+
 	private function headers() {
 		$h = '' !== $this->push_key ? array( 'X-LivePull-Push-Key' => $this->push_key ) : array( 'X-LivePull-Key' => $this->secret );
 		if ( '' !== $this->full_grant ) {
 			$h['X-LivePull-Full-Copy'] = $this->full_grant;
 		}
+		$h += $this->extra;
 		$h += array(
 			'Accept'        => 'application/json',
 			'X-LivePull-Site' => substr( LivePull_Config::site_key(), 0, 8 ), // So live leaves out changes this site pushed itself.

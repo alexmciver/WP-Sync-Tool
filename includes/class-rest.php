@@ -100,11 +100,41 @@ final class LivePull_Rest {
 					return new WP_Error( 'livepull_full_off', 'Full copies are switched off on this site.', array( 'status' => 403 ) );
 				}
 				if ( ! LivePull_Full::accept_token( (string) $r->get_header( 'x-livepull-full-copy' ) ) ) {
-					return new WP_Error( 'livepull_full_token', 'Copy everything needs the one-hour grant code from Tools → LivePull on live, as well as the connection key.', array( 'status' => 403 ) );
+					return new WP_Error( 'livepull_full_token', 'Copy everything needs the one-hour grant code from LivePull on live, as well as the connection key.', array( 'status' => 403 ) );
 				}
 				return call_user_func( $cb, $r );
 			};
 		};
+		// Plugins: live's list (connection key), and one plugin's files (key + approved grant).
+		register_rest_route( self::NS, '/plugins', array(
+			'methods'             => 'GET',
+			'callback'            => array( 'LivePull_Plugins', 'rest_list' ),
+			'permission_callback' => $auth,
+		) );
+		if ( LivePull_Plugins::files_from_live() ) {
+			register_rest_route( self::NS, '/plugin-zip', array(
+				'methods'             => 'GET',
+				'callback'            => array( 'LivePull_Plugin_Files', 'rest_zip' ),
+				'permission_callback' => $auth,
+				'args'                => array( 'plugin' => array( 'type' => 'string', 'required' => true ) ),
+			) );
+		}
+		// One-click Copy everything: ask, then wait for an administrator on live to approve.
+		register_rest_route( self::NS, '/full-request', array(
+			'methods'             => 'GET',
+			'callback'            => array( 'LivePull_Full', 'rest_request' ),
+			'permission_callback' => $auth,
+			'args'                => array(
+				'site'    => array( 'type' => 'string', 'default' => '' ),
+				'purpose' => array( 'type' => 'string', 'default' => 'plugins', 'enum' => array( 'copy', 'plugins' ) ),
+			),
+		) );
+		register_rest_route( self::NS, '/full-request-status', array(
+			'methods'             => 'GET',
+			'callback'            => array( 'LivePull_Full', 'rest_request_status' ),
+			'permission_callback' => $auth,
+			'args'                => array( 'id' => array( 'type' => 'string', 'required' => true ) ),
+		) );
 		register_rest_route( self::NS, '/db-tables', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_tables' ) ), 'permission_callback' => $auth ) );
 		register_rest_route( self::NS, '/db-rows', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_rows' ) ), 'permission_callback' => $auth ) );
 		register_rest_route( self::NS, '/files', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_files' ) ), 'permission_callback' => $auth ) );
@@ -205,7 +235,7 @@ final class LivePull_Rest {
 		$own   = LivePull_Config::push_tag( (string) $r->get_header( 'X-LivePull-Site' ) );
 		$rows  = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id, object_type, sync_id, object_id, action FROM %i
+				"SELECT id, object_type, sync_id, object_id, action, source, user_id FROM %i
 				 WHERE id > %d AND ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s
 				 ORDER BY id ASC LIMIT %d",
 				LivePull_Config::table(),
@@ -220,21 +250,48 @@ final class LivePull_Rest {
 		$rows     = array_slice( $rows, 0, $limit );
 		$last_id  = $rows ? (int) end( $rows )->id : $after;
 
-		// Latest action per object wins within the page.
-		$latest = array();
+		// Latest action per object wins within the page; everyone who edited it is noted.
+		$latest  = array();
+		$editors = array();
 		foreach ( $rows as $row ) {
-			$latest[ $row->object_type . ':' . $row->sync_id ] = $row;
+			$k            = $row->object_type . ':' . $row->sync_id;
+			$latest[ $k ] = $row;
+			if ( 'local' === $row->source && (int) $row->user_id > 0 ) {
+				$editors[ $k ][ (int) $row->user_id ] = true;
+			}
 		}
 
 		$items = array();
 		foreach ( $latest as $row ) {
 			$item = self::payload_for_row( $row );
 			if ( $item ) {
-				$items[] = $item;
+				// Who made the change on this site (so the other site can show and pick by person).
+				$k              = $row->object_type . ':' . $row->sync_id;
+				$item['by']     = 'local' === $row->source ? self::user_name( (int) $row->user_id ) : '';
+				$item['by_all'] = isset( $editors[ $k ] ) ? array_values( array_filter( array_map( array( __CLASS__, 'user_name' ), array_keys( $editors[ $k ] ) ) ) ) : array();
+				$items[]        = $item;
 			}
 		}
 
 		return array( 'items' => $items, 'last_id' => $last_id, 'has_more' => $has_more );
+	}
+
+	/**
+	 * A user's display name, for "changed by" (empty if unknown or the user has gone).
+	 *
+	 * @param int $id User ID.
+	 * @return string
+	 */
+	public static function user_name( $id ) {
+		static $names = array();
+		if ( $id <= 0 ) {
+			return '';
+		}
+		if ( ! isset( $names[ $id ] ) ) {
+			$u            = get_userdata( $id );
+			$names[ $id ] = $u ? trim( html_entity_decode( wp_strip_all_tags( (string) $u->display_name ), ENT_QUOTES, 'UTF-8' ) ) : '';
+		}
+		return $names[ $id ];
 	}
 
 	/**

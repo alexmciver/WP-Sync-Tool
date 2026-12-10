@@ -83,7 +83,7 @@ final class LivePull_Puller {
 			if ( 'Invalid sync key.' === $remote->get_error_message() ) {
 				list( $k, $from ) = LivePull_Config::remote_secret_source();
 				return new WP_Error( 'livepull_bad_key', sprintf(
-					'Live rejected the key. This site is using the key ending %s, from %s. On live, open Tools → LivePull, click Show, and check it ends the same. If not, copy the connection code there and paste it into Settings → Change the live site or key here.',
+					'Live rejected the key. This site is using the key ending %s, from %s. On live, open LivePull, click Show, and check it ends the same. If not, copy the connection code there and paste it into Settings → Change the live site or key here.',
 					LivePull_Config::key_hint( $k ),
 					$from
 				) );
@@ -132,8 +132,8 @@ final class LivePull_Puller {
 	 * @return array|WP_Error state
 	 */
 	public static function start( array $opts ) {
-		$opts  = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'since' => '', 'from' => null, 'skip_backup' => false, 'redownload' => false, 'url_replace' => true, 'force' => false, 'exclude' => array(), 'include_held' => array(), 'source' => 'manual' ) );
-		$opts['exclude']      = array_values( array_filter( array_map( 'strval', (array) $opts['exclude'] ) ) );
+		$opts  = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'since' => '', 'from' => null, 'skip_backup' => false, 'redownload' => false, 'url_replace' => true, 'force' => false, 'exclude' => array(), 'include_held' => array(), 'source' => 'manual', 'only_by' => null ) ); // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_exclude -- LivePull's own pull option, not a get_posts() query.
+		$opts['exclude']      = array_values( array_filter( array_map( 'strval', (array) $opts['exclude'] ) ) ); // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_exclude -- LivePull's own pull option, not a get_posts() query.
 		$opts['include_held'] = array_values( array_filter( array_map( 'strval', (array) $opts['include_held'] ) ) );
 		$since = trim( (string) $opts['since'] );
 		if ( '' !== $since && ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $since ) ) {
@@ -409,7 +409,14 @@ final class LivePull_Puller {
 		// Optional kinds of content switched off on this site: skipped quietly.
 		$chunk = array_values( array_filter( $chunk, array( 'LivePull_Config', 'wanted' ) ) );
 		if ( $state['opts']['dry_run'] ) {
-			return $chunk; // A preview shows everything else, held-back items included.
+			// A preview shows everything else, held-back items included. With --by, it marks what
+			// the pull would hold back because someone else changed it.
+			if ( isset( $state['opts']['only_by'] ) ) {
+				foreach ( $chunk as $i => $item ) {
+					$chunk[ $i ]['_not_by'] = ! self::by_matches( $item, (string) $state['opts']['only_by'], $state );
+				}
+			}
+			return $chunk;
 		}
 		$held    = self::held();
 		$exclude = array_flip( $state['opts']['exclude'] );
@@ -418,7 +425,9 @@ final class LivePull_Puller {
 		$changed = false;
 		foreach ( $chunk as $item ) {
 			$key = ( isset( $item['type'] ) ? $item['type'] : '' ) . ':' . ( isset( $item['sync_id'] ) ? $item['sync_id'] : '' );
-			if ( isset( $exclude[ $key ] ) || ( isset( $held[ $key ] ) && ! isset( $include[ $key ] ) ) ) {
+			// Only one person's changes this time (wp livepull pull --by): the rest are held back.
+			$other = isset( $state['opts']['only_by'] ) && ! self::by_matches( $item, (string) $state['opts']['only_by'], $state ) && ! isset( $include[ $key ] );
+			if ( $other || isset( $exclude[ $key ] ) || ( isset( $held[ $key ] ) && ! isset( $include[ $key ] ) ) ) {
 				$d            = LivePull_Importer::describe( $item );
 				$held[ $key ] = array( 'label' => $d['label'], 'group' => $d['group'], 'time' => time() );
 				$changed      = true;
@@ -431,6 +440,33 @@ final class LivePull_Puller {
 			update_option( self::HELD, $held, false );
 		}
 		return $keep;
+	}
+
+	/**
+	 * Whether this person changed the item on live (any of its editors; letter case, spacing and
+	 * HTML entities ignored). Notes every name seen, so the terminal can say who there was.
+	 */
+	private static function by_matches( array $item, $who, array &$state ) {
+		$norm  = function ( $s ) {
+			return strtolower( preg_replace( '/\s+/', ' ', trim( html_entity_decode( (string) $s, ENT_QUOTES, 'UTF-8' ) ) ) );
+		};
+		$names = isset( $item['by_all'] ) && is_array( $item['by_all'] ) ? $item['by_all'] : array();
+		if ( ! empty( $item['by'] ) ) {
+			$names[] = $item['by'];
+		}
+		// An item this person edited counts as theirs for the whole pull, as in the pick list, even
+		// if someone else's later edit of it comes on a later page.
+		$key = ( isset( $item['type'] ) ? $item['type'] : '' ) . ':' . ( isset( $item['sync_id'] ) ? $item['sync_id'] : '' );
+		$hit = ! empty( $state['by_keys'][ $key ] );
+		foreach ( $names as $n ) {
+			$state['by_seen'][ (string) $n ] = true;
+			$hit = $hit || $norm( $n ) === $norm( $who );
+		}
+		if ( $hit ) {
+			$state['by_hit']          = true;
+			$state['by_keys'][ $key ] = true;
+		}
+		return $hit;
 	}
 
 	/** Pulled now: no longer held back. */
@@ -459,6 +495,17 @@ final class LivePull_Puller {
 		}
 		$d['action']     = $action;
 		$d['held']       = ! empty( $item['_held'] ) || isset( self::held()[ $d['key'] ] );
+		// Who changed it on live (live 1.6.0 and later; empty when unknown), and everyone who edited it.
+		$d['by']         = isset( $item['by'] ) && is_string( $item['by'] ) ? substr( sanitize_text_field( $item['by'] ), 0, 100 ) : '';
+		$d['not_by']     = ! empty( $item['_not_by'] );
+		// Everyone who edited it, including on earlier pages of this pull.
+		$d['by_all'] = isset( $state['preview'][ $d['key'] ]['by_all'] ) ? (array) $state['preview'][ $d['key'] ]['by_all'] : array();
+		foreach ( isset( $item['by_all'] ) && is_array( $item['by_all'] ) ? array_slice( $item['by_all'], 0, 20 ) : array() as $n ) {
+			if ( is_string( $n ) && '' !== $n && count( $d['by_all'] ) < 20 ) {
+				$d['by_all'][] = substr( sanitize_text_field( $n ), 0, 100 );
+			}
+		}
+		$d['by_all'] = array_values( array_unique( $d['by_all'] ) );
 		$state['preview'][ $d['key'] ] = $d;
 	}
 
