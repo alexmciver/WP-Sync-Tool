@@ -482,10 +482,22 @@ class LivePull_Plugins {
 		if ( is_wp_error( $fs ) ) {
 			return $fs;
 		}
-		if ( '.' !== dirname( $file ) && self::valid_file( $file ) ) {
-			$wp_filesystem->delete( WP_PLUGIN_DIR . '/' . dirname( $file ), true ); // No half-installed files left mixed in.
+		if ( ! self::valid_file( $file ) ) {
+			return new WP_Error( 'livepull_plugin_restore', 'Not a plugin file.' );
 		}
-		return unzip_file( $backup, WP_PLUGIN_DIR );
+		// Unpack next to LivePull's backups, then move it into place.
+		$tmp = LivePull_Config::work_dir( 'plugin-in' ) . '/' . wp_generate_password( 12, false );
+		$ok  = unzip_file( $backup, $tmp );
+		if ( is_wp_error( $ok ) ) {
+			$wp_filesystem->delete( $tmp, true );
+			return $ok;
+		}
+		$name = '.' === dirname( $file ) ? $file : dirname( $file );
+		$dest = trailingslashit( $wp_filesystem->wp_plugins_dir() ) . $name;
+		$wp_filesystem->delete( $dest, true ); // No half-installed files left mixed in.
+		$moved = $wp_filesystem->move( $tmp . '/' . $name, $dest, true );
+		$wp_filesystem->delete( $tmp, true );
+		return $moved ? true : new WP_Error( 'livepull_plugin_restore', 'Couldn\'t move the backup into place.' );
 	}
 
 	/** Keep the newest few backups of one plugin. */

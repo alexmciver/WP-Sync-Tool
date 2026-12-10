@@ -292,6 +292,7 @@ final class LivePull_Pusher {
 	 */
 	public static function unsaved_edits() {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- autosaves vs their pages, checked fresh before each push (no API joins the two).
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT p.ID, p.post_title, p.post_type FROM %i a JOIN %i p ON p.ID = a.post_parent
