@@ -716,6 +716,7 @@ final class LivePull_Config {
 				source varchar(10) NOT NULL DEFAULT 'local',
 				user_id bigint(20) unsigned NOT NULL DEFAULT 0,
 				created_at datetime NOT NULL,
+				detail varchar(255) NOT NULL DEFAULT '',
 				PRIMARY KEY  (id),
 				KEY sync_id (sync_id),
 				KEY source_id (source, id),

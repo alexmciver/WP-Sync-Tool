@@ -18,18 +18,24 @@ defined( 'ABSPATH' ) || exit;
 final class LivePull_Logger {
 
 	private static $suspended = 0;
-	private static $seen      = array();
+	private static $seen      = array(); // Rows written this request: key => user => [ row ID, notes ].
 	private static $deleting  = array(); // Objects being deleted: their meta clean-up isn't an "edit".
+	private static $fields    = array(); // Post ID => notes on what an update changed (from post_updated).
+
+	/** Longest note kept with a change (what changed); longer lists end in "…". */
+	const DETAIL_MAX = 250;
 
 	public static function init() {
 		// Make sure pre-existing content is stamped from its ORIGINAL data before an edit changes it.
 		add_action( 'pre_post_update', array( __CLASS__, 'stamp_post' ), 1 );
 		add_action( 'edit_terms', array( __CLASS__, 'stamp_term' ), 1 );
 
-		add_action( 'save_post', array( __CLASS__, 'touch_post' ), 999 );
-		add_action( 'add_attachment', array( __CLASS__, 'touch_post' ), 999 );
-		add_action( 'edit_attachment', array( __CLASS__, 'touch_post' ), 999 );
-		add_action( 'set_object_terms', array( __CLASS__, 'touch_post' ), 999 );
+		add_action( 'post_updated', array( __CLASS__, 'post_fields_changed' ), 999, 3 );
+		add_action( 'save_post', array( __CLASS__, 'saved_post' ), 999, 3 );
+		add_action( 'add_attachment', array( __CLASS__, 'added_post' ), 999 );
+		add_action( 'attachment_updated', array( __CLASS__, 'post_fields_changed' ), 999, 3 );
+		add_action( 'edit_attachment', array( __CLASS__, 'saved_post' ), 999 );
+		add_action( 'set_object_terms', array( __CLASS__, 'post_terms_changed' ), 999, 6 );
 		add_action( 'before_delete_post', array( __CLASS__, 'delete_post' ), 1 );
 		// Media is deleted through wp_delete_attachment(), which never fires before_delete_post.
 		add_action( 'delete_attachment', array( __CLASS__, 'delete_post' ), 1 );
@@ -90,7 +96,60 @@ final class LivePull_Logger {
 			&& LivePull_Config::recordable_post_type( $post->post_type );
 	}
 
-	public static function touch_post( $post_id ) {
+	/**
+	 * Which of a post's own fields an update changed (title, content…), noted for the change log.
+	 *
+	 * @param int     $post_id Post ID.
+	 * @param WP_Post $after   After the update.
+	 * @param WP_Post $before  Before it.
+	 */
+	public static function post_fields_changed( $post_id, $after, $before ) {
+		if ( self::$suspended || ! $after instanceof WP_Post || ! $before instanceof WP_Post ) {
+			return;
+		}
+		$map   = array( 'post_title' => 'title', 'post_content' => 'content', 'post_excerpt' => 'excerpt', 'post_name' => 'slug', 'post_date' => 'date', 'post_parent' => 'parent', 'menu_order' => 'order', 'post_author' => 'author', 'post_password' => 'password', 'comment_status' => 'comments' );
+		$notes = array();
+		foreach ( $map as $field => $note ) {
+			if ( (string) $after->$field !== (string) $before->$field ) {
+				$notes[] = $note;
+			}
+		}
+		if ( $after->post_status !== $before->post_status ) {
+			$notes[] = 'status:' . $after->post_status;
+		}
+		self::$fields[ (int) $post_id ] = isset( self::$fields[ (int) $post_id ] ) ? array_merge( self::$fields[ (int) $post_id ], $notes ) : $notes;
+	}
+
+	/** save_post: a new post is "added"; an update notes the fields post_updated saw change. */
+	public static function saved_post( $post_id, $post = null, $update = true ) {
+		$notes = $update ? ( isset( self::$fields[ (int) $post_id ] ) ? self::$fields[ (int) $post_id ] : array() ) : array( 'added' );
+		unset( self::$fields[ (int) $post_id ] );
+		self::touch_post( $post_id, $notes );
+	}
+
+	public static function added_post( $post_id ) {
+		self::touch_post( $post_id, array( 'added' ) );
+	}
+
+	/** Categories, tags or other terms set on a post: noted by taxonomy, only when they really changed. */
+	public static function post_terms_changed( $object_id, $terms = array(), $tt_ids = array(), $taxonomy = '', $append = false, $old_tt_ids = array() ) {
+		$a = array_map( 'intval', (array) $tt_ids );
+		$b = array_map( 'intval', (array) $old_tt_ids );
+		sort( $a );
+		sort( $b );
+		if ( $a === $b && func_num_args() >= 6 ) {
+			return; // Saved, but the same terms as before.
+		}
+		self::touch_post( $object_id, '' !== (string) $taxonomy ? array( 'terms:' . $taxonomy ) : array() );
+	}
+
+	/**
+	 * Record a change to a post.
+	 *
+	 * @param int      $post_id Post ID.
+	 * @param string[] $notes   What changed (for the change log).
+	 */
+	public static function touch_post( $post_id, $notes = array() ) {
 		if ( self::$suspended || isset( self::$deleting[ 'post:' . (int) $post_id ] ) ) {
 			return;
 		}
@@ -98,8 +157,11 @@ final class LivePull_Logger {
 		if ( ! self::post_loggable( $post ) ) {
 			return;
 		}
-		$sid = LivePull_Ids::for_post( $post->ID );
-		self::write( 'post', $sid, $post->ID, 'upsert' );
+		$sid   = LivePull_Ids::for_post( $post->ID );
+		$notes = is_array( $notes ) ? $notes : array();
+		// Its name too, so the change log can still say what it was after it's deleted.
+		$notes[] = 'was:' . $post->post_type . ':' . wp_strip_all_tags( $post->post_title );
+		self::write( 'post', $sid, $post->ID, 'upsert', $notes );
 	}
 
 	public static function delete_post( $post_id ) {
@@ -118,7 +180,8 @@ final class LivePull_Logger {
 		}
 		$sid = LivePull_Ids::for_post( $post->ID, false ) ?: LivePull_Ids::post_formula( $post->ID, $post->post_type, $post->post_date );
 		self::$deleting[ 'post:' . (int) $post->ID ] = true;
-		self::write( 'post', $sid, $post->ID, 'delete' );
+		// What it was, since it won't be there to look up afterwards.
+		self::write( 'post', $sid, $post->ID, 'delete', array( 'was:' . $post->post_type . ':' . wp_strip_all_tags( $post->post_title ) ) );
 	}
 
 	public static function untrashed_post( $post_id ) {
@@ -135,7 +198,7 @@ final class LivePull_Logger {
 		if ( self::$suspended || LivePull_Config::is_ignored_meta( $meta_key ) ) {
 			return;
 		}
-		self::touch_post( $object_id );
+		self::touch_post( $object_id, array( 'meta:' . $meta_key ) );
 	}
 
 	public static function dedupe_post_id( $meta_id, $object_id, $meta_key, $value ) {
@@ -264,7 +327,7 @@ final class LivePull_Logger {
 		if ( ! $term || is_wp_error( $term ) || ! LivePull_Config::recordable_taxonomy( $term->taxonomy ) ) {
 			return;
 		}
-		self::write( 'term', LivePull_Ids::for_term( $term->term_id ), $term->term_id, 'upsert' );
+		self::write( 'term', LivePull_Ids::for_term( $term->term_id ), $term->term_id, 'upsert', 'created_term' === current_filter() ? array( 'added' ) : array() );
 	}
 
 	public static function delete_term( $term_id ) {
@@ -277,34 +340,76 @@ final class LivePull_Logger {
 		}
 		$sid = LivePull_Ids::for_term( $term->term_id, false ) ?: LivePull_Ids::term_formula( $term->term_id, $term->taxonomy, $term->slug );
 		self::$deleting[ 'term:' . (int) $term->term_id ] = true;
-		self::write( 'term', $sid, $term->term_id, 'delete' );
+		self::write( 'term', $sid, $term->term_id, 'delete', array( 'was:' . $term->taxonomy . ':' . $term->name ) );
 	}
 
 	public static function term_meta_changed( $meta_id, $object_id, $meta_key ) {
 		if ( self::$suspended || LivePull_Config::is_ignored_meta( $meta_key ) ) {
 			return;
 		}
-		self::touch_term( $object_id );
+		if ( self::$suspended || isset( self::$deleting[ 'term:' . (int) $object_id ] ) ) {
+			return;
+		}
+		$term = get_term( $object_id );
+		if ( $term && ! is_wp_error( $term ) && LivePull_Config::recordable_taxonomy( $term->taxonomy ) ) {
+			self::write( 'term', LivePull_Ids::for_term( $term->term_id ), $term->term_id, 'upsert', array( 'meta:' . $meta_key ) );
+		}
 	}
 
 	/* ---------------------------------------------------------------- Storage */
 
-	private static function write( $type, $sid, $object_id, $action ) {
+	/**
+	 * Record a change. One "upsert" row per object per person per request is plenty: later
+	 * changes in the same request only add to its note of what changed.
+	 *
+	 * @param string   $type      Object type.
+	 * @param string   $sid       Sync ID.
+	 * @param int      $object_id Object ID.
+	 * @param string   $action    'upsert' or 'delete'.
+	 * @param string[] $notes     What changed (see LivePull_Admin::change_text()).
+	 */
+	private static function write( $type, $sid, $object_id, $action, array $notes = array() ) {
 		if ( ! $sid ) {
 			return;
 		}
-		// One "upsert" row per object per person per request is plenty.
 		$key = $type . ':' . $sid . ':' . $action;
 		$uid = (int) get_current_user_id();
 		if ( 'upsert' === $action && isset( self::$seen[ $key ][ $uid ] ) ) {
+			list( $row_id, $had ) = self::$seen[ $key ][ $uid ];
+			$all = array_values( array_unique( array_merge( $had, $notes ) ) );
+			if ( $row_id && $all !== $had ) {
+				global $wpdb;
+				$quiet = $wpdb->suppress_errors( true );
+				$wpdb->update( LivePull_Config::table(), array( 'detail' => self::detail( $all ) ), array( 'id' => $row_id ), array( '%s' ), array( '%d' ) );
+				$wpdb->suppress_errors( $quiet );
+			}
+			self::$seen[ $key ][ $uid ] = array( $row_id, $all );
 			return;
 		}
-		self::$seen[ $key ][ $uid ] = true;
-		self::insert( $type, $sid, $object_id, $action, 'local' );
+		$notes                      = array_values( array_unique( $notes ) );
+		self::$seen[ $key ][ $uid ] = array( self::insert( $type, $sid, $object_id, $action, 'local', $notes ), $notes );
 	}
 
-	/** Also used by the importer to record "synced" markers. */
-	public static function insert( $type, $sid, $object_id, $action, $source ) {
+	/** Notes joined for the detail column, cut to fit. */
+	private static function detail( array $notes ) {
+		$out = '';
+		foreach ( $notes as $n ) {
+			$n    = str_replace( array( "\n", "\r", '|' ), ' ', (string) $n );
+			$next = '' === $out ? $n : $out . '|' . $n;
+			if ( strlen( $next ) > self::DETAIL_MAX ) {
+				return $out . ( '' === $out ? substr( $n, 0, self::DETAIL_MAX - 3 ) : '' ) . '|…';
+			}
+			$out = $next;
+		}
+		return $out;
+	}
+
+	/**
+	 * Also used by the importer to record "synced" markers.
+	 *
+	 * @return int The new row's ID (0 if it couldn't be written).
+	 */
+	public static function insert( $type, $sid, $object_id, $action, $source, array $notes = array() ) {
 		global $wpdb;
 		if ( 'sync' === $source ) {
 			// After a sync marker, the next local change to this object must be recorded again.
@@ -323,14 +428,17 @@ final class LivePull_Logger {
 			// something, e.g. stock, isn't an "editor"). 0: automatic (scheduled tasks, the terminal without --user).
 			'user_id'     => current_user_can( 'edit_posts' ) ? (int) get_current_user_id() : 0,
 			'created_at'  => current_time( 'mysql', true ),
+			'detail'      => self::detail( $notes ),
 		);
+		$fmt   = array( '%s', '%s', '%d', '%s', '%s', '%d', '%s', '%s' );
 		$quiet = $wpdb->suppress_errors( true ); // An older table is fixed below, not shown as an error.
-		$ok    = $wpdb->insert( LivePull_Config::table(), $row, array( '%s', '%s', '%d', '%s', '%s', '%d', '%s' ) );
+		$ok    = $wpdb->insert( LivePull_Config::table(), $row, $fmt );
 		$wpdb->suppress_errors( $quiet );
-		if ( false === $ok && false !== stripos( (string) $wpdb->last_error, 'user_id' ) ) {
+		if ( false === $ok && false !== stripos( (string) $wpdb->last_error, 'Unknown column' ) ) {
 			// The table is from an older LivePull (e.g. copied from live): bring it up to date once.
 			LivePull_Config::install( false );
-			$wpdb->insert( LivePull_Config::table(), $row, array( '%s', '%s', '%d', '%s', '%s', '%d', '%s' ) );
+			$ok = $wpdb->insert( LivePull_Config::table(), $row, $fmt );
 		}
+		return false === $ok ? 0 : (int) $wpdb->insert_id;
 	}
 }

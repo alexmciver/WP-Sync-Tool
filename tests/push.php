@@ -234,6 +234,15 @@ function p_all() {
 	return $out;
 }
 
+/** Starts a new "request" for the logger (it notes one row per item per request). */
+class LivePull_Ad_Request {
+	public static function next() {
+		$r = new ReflectionProperty( 'LivePull_Logger', 'seen' );
+		$r->setAccessible( true );
+		$r->setValue( null, array() );
+	}
+}
+
 /** The pushed items on staging and live match field by field. */
 function p_match( array $keys, $msg ) {
 	$s   = t_load( 'all_staging' );
@@ -1793,6 +1802,46 @@ switch ( $phase ) {
 		t_ok( ! $wrong, 'AC: but their real content fields (SEO titles, builder data, prices, stock) still sync' . ( $wrong ? ': ' . implode( ', ', $wrong ) : '' ) );
 		t_eq( LivePull_History::summary( array( 'kind' => 'plugins', 'backup' => '' ) ), 'Installed', 'AC: a newly installed plugin reads "Installed" in History' );
 		t_ok( 0 === strpos( LivePull_History::summary( array( 'kind' => 'plugins', 'backup' => 'x.zip' ) ), 'Updated' ), 'AC: an updated plugin reads "Updated" in History' );
+		break;
+	case 'ad_detail': // either: the change log says what changed
+		global $wpdb;
+		require_once dirname( __DIR__ ) . '/includes/class-admin.php';
+		$t    = LivePull_Config::table();
+		$last = function ( $id, $action = 'upsert' ) use ( $wpdb, $t ) {
+			return $wpdb->get_row( $wpdb->prepare( 'SELECT action, detail FROM %i WHERE object_type = %s AND object_id = %d AND source = %s AND action = %s ORDER BY id DESC LIMIT 1', $t, 'post', $id, 'local', $action ) );
+		};
+		$say  = function ( $row ) {
+			return $row ? LivePull_Admin::change_text( $row->action, '' !== $row->detail ? explode( '|', $row->detail ) : array() ) : '(no row)';
+		};
+		wp_set_current_user( 1 );
+		$pid = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'AD post', 'post_content' => 'one' ) );
+		t_eq( $say( $last( $pid ) ), 'added', 'AD: a new post reads "added"' );
+		$img = (int) $wpdb->get_var( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'attachment' LIMIT 1" ); // phpcs:ignore
+		LivePull_Ad_Request::next();
+		wp_update_post( array( 'ID' => $pid, 'post_title' => 'AD post 2', 'post_content' => 'two' ) );
+		update_post_meta( $pid, '_thumbnail_id', $img );
+		update_post_meta( $pid, '_yoast_wpseo_title', 'SEO' );
+		update_post_meta( $pid, 'hero', 5 );
+		update_post_meta( $pid, '_hero', 'field_abc' );
+		update_post_meta( $pid, '_cmplz_scanned_post', 1 );
+		$cat = wp_insert_term( 'AD cat', 'category' );
+		wp_set_post_terms( $pid, array( (int) $cat['term_id'] ), 'category' );
+		t_eq( $say( $last( $pid ) ), 'edited: title, content, featured image, SEO title, field "hero", categories', 'AD: an edit lists what changed, in words (plugin bookkeeping and ACF\'s hidden twins left out)' );
+		LivePull_Ad_Request::next();
+		wp_update_post( array( 'ID' => $pid, 'post_status' => 'draft' ) );
+		t_eq( $say( $last( $pid ) ), 'edited: made a draft', 'AD: a status change says what it became' );
+		LivePull_Ad_Request::next();
+		wp_delete_post( $pid, true );
+		$gone = $last( $pid, 'delete' );
+		t_ok( $gone && false !== strpos( $gone->detail, 'was:post:AD post 2' ), 'AD: a deletion keeps what the item was, so the log can still name it' );
+		$long = array();
+		for ( $i = 0; $i < 60; $i++ ) {
+			$long[] = 'meta:some_long_custom_field_name_' . $i;
+		}
+		$r = new ReflectionMethod( 'LivePull_Logger', 'detail' );
+		$r->setAccessible( true );
+		t_ok( strlen( $r->invoke( null, $long ) ) <= 255, 'AD: a long list of changes still fits' );
+		wp_delete_term( (int) $cat['term_id'], 'category' );
 		break;
 	case 'aa_old_table': // either: a log table from before 1.6.0 (no user column) is brought up to date
 		global $wpdb;

@@ -1372,7 +1372,7 @@ final class LivePull_Admin {
 		$open  = $open_by_default || isset( $_GET['lp_by'] ) || isset( $_GET['lp_log'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only filters and paging.
 		$table = LivePull_Config::table();
 		$since = (string) get_option( 'livepull_users_since', '' );
-		$rows  = $wpdb->get_results( $wpdb->prepare( 'SELECT object_type, sync_id, object_id, action, user_id, created_at FROM %i WHERE source = %s AND ( %d = 0 OR user_id = %d ) ORDER BY id DESC LIMIT %d OFFSET %d', $table, 'local', $by, $by, $per + 1, ( $page - 1 ) * $per ) );
+		$rows  = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE source = %s AND ( %d = 0 OR user_id = %d ) ORDER BY id DESC LIMIT %d OFFSET %d', $table, 'local', $by, $by, $per + 1, ( $page - 1 ) * $per ) );
 		$more  = count( (array) $rows ) > $per;
 		$rows  = array_slice( (array) $rows, 0, $per );
 		$people = get_transient( 'livepull_log_people' );
@@ -1414,11 +1414,16 @@ final class LivePull_Admin {
 				$t    = get_term( (int) $r->object_id );
 				$item = ( $t && ! is_wp_error( $t ) ) ? $t->taxonomy . ' "' . $t->name . '"' : ( (int) $r->object_id ? sprintf( /* translators: %d: term ID */ __( 'category or tag #%d (no longer here)', 'livepull' ), $r->object_id ) : __( 'a category or tag that\'s no longer here', 'livepull' ) );
 			} else {
-				$p    = get_post( (int) $r->object_id );
+				$p    = (int) $r->object_id ? get_post( (int) $r->object_id ) : null;
 				$item = $p ? ( 'nav_menu_item' === $p->post_type ? __( 'menu item', 'livepull' ) : $p->post_type ) . ' "' . ( '' !== $p->post_title ? $p->post_title : '#' . $p->ID ) . '"' : ( (int) $r->object_id ? sprintf( /* translators: %d: post ID */ __( 'item #%d (no longer here)', 'livepull' ), $r->object_id ) : __( 'an item that\'s no longer here', 'livepull' ) );
 				if ( $p && 'delete' !== $r->action ) {
 					$link = self::revision_link( (int) $p->ID, (string) $r->created_at );
 				}
+			}
+			$notes = isset( $r->detail ) && '' !== (string) $r->detail ? explode( '|', (string) $r->detail ) : array();
+			$was   = self::was_label( $notes );
+			if ( '' !== $was && ( 'delete' === $r->action || false !== strpos( $item, __( 'no longer here', 'livepull' ) ) ) ) {
+				$item = $was; // What it was when it changed (it isn't here to look up any more).
 			}
 			$who  = (int) $r->user_id ? LivePull_Rest::user_name( (int) $r->user_id ) : '';
 			$when = strtotime( $r->created_at . ' UTC' );
@@ -1434,7 +1439,7 @@ final class LivePull_Admin {
 				esc_html( sprintf( /* translators: %s: time span, e.g. "5 mins" */ __( '%s ago', 'livepull' ), human_time_diff( $when ) ) ),
 				esc_html( $who ),
 				esc_html( $item ),
-				esc_html( 'delete' === $r->action ? __( 'deleted', 'livepull' ) : __( 'added/edited', 'livepull' ) ),
+				esc_html( self::change_text( (string) $r->action, $notes ) ),
 				$link ? '<a href="' . esc_url( $link ) . '">' . esc_html__( 'See what changed', 'livepull' ) . '</a>' : ''
 			);
 		}
@@ -1450,7 +1455,7 @@ final class LivePull_Admin {
 			echo '<p>' . wp_kses( implode( ' · ', $nav ), array( 'a' => array( 'href' => array() ) ) ) . '</p>';
 		}
 		echo '<p class="description">';
-		self::kses_e( __( 'Who made each change is recorded from LivePull 1.6.0 on: "not recorded" means it was made before that, "automatic" means no logged-in editor made it (a scheduled task, the terminal, or a visitor, for example an order changing stock). "See what changed" opens WordPress\'s own before-and-after view of that edit (pages and posts with revisions switched on).', 'livepull' ) );
+		self::kses_e( __( 'Who made each change is recorded from LivePull 1.6.0 on: "not recorded" means it was made before that, "automatic" means no logged-in editor made it (a scheduled task, the terminal, or a visitor, for example an order changing stock). What changed is listed from LivePull 1.6.1 on; older changes just say "added/edited". "See what changed" opens WordPress\'s own before-and-after view of that edit (pages and posts with revisions switched on).', 'livepull' ) );
 		if ( 'history' !== $tab ) {
 			echo ' ';
 			self::kses_e( __( 'Not seeing an edit here? Then LivePull doesn\'t track that kind of change (for example theme/Customizer options, widgets, or plugin settings; templates, forms and comments only when the local site has them switched on) – use <em>Copy everything from live</em> on your local site to bring those across.', 'livepull' ) );
@@ -1467,6 +1472,147 @@ final class LivePull_Admin {
 	 * @param string $at      When the change was recorded (UTC, Y-m-d H:i:s).
 	 * @return string
 	 */
+	/**
+	 * What an item was, from the note kept with its change ("was:type:title" or "label:…"), or ''.
+	 *
+	 * @param string[] $notes Notes from the change's detail column.
+	 * @return string
+	 */
+	private static function was_label( array $notes ) {
+		foreach ( array_reverse( $notes ) as $n ) {
+			if ( 0 === strpos( $n, 'label:' ) ) {
+				return substr( $n, 6 );
+			}
+			if ( 0 === strpos( $n, 'was:' ) ) {
+				$p = explode( ':', substr( $n, 4 ), 2 );
+				return ( 'nav_menu_item' === $p[0] ? __( 'menu item', 'livepull' ) : $p[0] ) . ' "' . ( isset( $p[1] ) && '' !== $p[1] ? $p[1] : __( '(no title)', 'livepull' ) ) . '"';
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * A change in words for the change log: "added", "deleted", or "edited: title, content, SEO title".
+	 *
+	 * @param string   $action 'upsert' or 'delete'.
+	 * @param string[] $notes  Notes recorded with the change (empty for changes before 1.6.1).
+	 * @return string
+	 */
+	public static function change_text( $action, array $notes ) {
+		if ( 'delete' === $action ) {
+			return in_array( 'kept', $notes, true ) ? __( 'deleted (your deletion, kept through Copy everything)', 'livepull' ) : __( 'deleted', 'livepull' );
+		}
+		$what = array();
+		foreach ( $notes as $n ) {
+			if ( 0 === strpos( $n, 'meta:_' ) && in_array( 'meta:' . substr( $n, 6 ), $notes, true ) ) {
+				continue; // ACF's hidden twin ("_hero" says which field "hero" is): "hero" is enough.
+			}
+			$t = self::note_text( $n );
+			if ( '' !== $t && ! in_array( $t, $what, true ) ) {
+				$what[] = $t;
+			}
+		}
+		if ( in_array( 'added', $notes, true ) ) {
+			return __( 'added', 'livepull' );
+		}
+		if ( in_array( 'status:trash', $notes, true ) ) {
+			return __( 'moved to the Bin', 'livepull' ); // WordPress's own Bin bookkeeping isn't worth listing.
+		}
+		if ( in_array( 'kept', $notes, true ) ) {
+			return __( 'edited (your change, kept through Copy everything)', 'livepull' );
+		}
+		if ( ! $notes ) {
+			return __( 'added/edited', 'livepull' ); // Recorded before LivePull noted what changed.
+		}
+		/* translators: %s: list of what changed, e.g. "title, content" */
+		return $what ? sprintf( __( 'edited: %s', 'livepull' ), implode( ', ', $what ) ) : __( 'edited', 'livepull' );
+	}
+
+	/** One note in words (custom fields by name; LivePull's own markers say nothing). */
+	private static function note_text( $n ) {
+		$core = array(
+			'title'    => __( 'title', 'livepull' ),
+			'content'  => __( 'content', 'livepull' ),
+			'excerpt'  => __( 'excerpt', 'livepull' ),
+			'slug'     => __( 'address (slug)', 'livepull' ),
+			'date'     => __( 'date', 'livepull' ),
+			'parent'   => __( 'parent page', 'livepull' ),
+			'order'    => __( 'order', 'livepull' ),
+			'author'   => __( 'author', 'livepull' ),
+			'password' => __( 'password', 'livepull' ),
+			'comments' => __( 'comments on/off', 'livepull' ),
+			'…'        => '…',
+		);
+		if ( isset( $core[ $n ] ) ) {
+			return $core[ $n ];
+		}
+		if ( 0 === strpos( $n, 'status:' ) ) {
+			$st = substr( $n, 7 );
+			$by = array( 'publish' => __( 'published', 'livepull' ), 'draft' => __( 'made a draft', 'livepull' ), 'pending' => __( 'sent for review', 'livepull' ), 'private' => __( 'made private', 'livepull' ), 'future' => __( 'scheduled', 'livepull' ), 'trash' => __( 'moved to the Bin', 'livepull' ) );
+			/* translators: %s: post status */
+			return isset( $by[ $st ] ) ? $by[ $st ] : sprintf( __( 'status: %s', 'livepull' ), $st );
+		}
+		if ( 0 === strpos( $n, 'terms:' ) ) {
+			$tax = get_taxonomy( substr( $n, 6 ) );
+			return $tax ? strtolower( $tax->labels->name ) : substr( $n, 6 );
+		}
+		if ( 0 === strpos( $n, 'meta:' ) ) {
+			return self::field_name( substr( $n, 5 ) );
+		}
+		return '';
+	}
+
+	/** A custom field's name in words where it's a well-known one, otherwise the field's own name. */
+	private static function field_name( $key ) {
+		$known = array(
+			'_thumbnail_id'            => __( 'featured image', 'livepull' ),
+			'_wp_page_template'        => __( 'page template', 'livepull' ),
+			'_wp_attachment_image_alt' => __( 'alt text', 'livepull' ),
+			'_wp_attached_file'        => __( 'file', 'livepull' ),
+			'_wp_attachment_metadata'  => __( 'image sizes', 'livepull' ),
+			'_elementor_data'          => __( 'Elementor layout', 'livepull' ),
+			'_elementor_page_settings' => __( 'Elementor page settings', 'livepull' ),
+			'_fl_builder_data'         => __( 'Beaver Builder layout', 'livepull' ),
+			'_fl_builder_draft'        => __( 'Beaver Builder draft', 'livepull' ),
+			'_et_pb_use_builder'       => __( 'Divi on/off', 'livepull' ),
+			'_et_pb_page_layout'       => __( 'Divi page layout', 'livepull' ),
+			'panels_data'              => __( 'SiteOrigin layout', 'livepull' ),
+			'_price'                   => __( 'price', 'livepull' ),
+			'_regular_price'           => __( 'price', 'livepull' ),
+			'_sale_price'              => __( 'sale price', 'livepull' ),
+			'_stock'                   => __( 'stock', 'livepull' ),
+			'_stock_status'            => __( 'stock status', 'livepull' ),
+			'_sku'                     => __( 'SKU', 'livepull' ),
+			'_product_image_gallery'   => __( 'product gallery', 'livepull' ),
+		);
+		if ( isset( $known[ $key ] ) ) {
+			return $known[ $key ];
+		}
+		if ( in_array( $key, array( '_wp_trash_meta_status', '_wp_trash_meta_time', '_wp_trash_meta_comments_status', '_wp_desired_post_slug', '_wp_old_slug', '_wp_old_date' ), true ) ) {
+			return ''; // WordPress's own records of an old address or a trip to the Bin.
+		}
+		if ( preg_match( '/^(_yoast_wpseo_title|rank_math_title|_aioseo_title|_seopress_titles_title)$/', $key ) ) {
+			return __( 'SEO title', 'livepull' );
+		}
+		if ( preg_match( '/^(_yoast_wpseo_metadesc|rank_math_description|_aioseo_description|_seopress_titles_desc)$/', $key ) ) {
+			return __( 'SEO description', 'livepull' );
+		}
+		if ( preg_match( '/^(_yoast_wpseo_|rank_math_|_aioseo_|_seopress_)/', $key ) ) {
+			return __( 'SEO settings', 'livepull' );
+		}
+		if ( 0 === strpos( $key, '_menu_item_' ) ) {
+			return __( 'menu link', 'livepull' );
+		}
+		if ( 0 === strpos( $key, '_et_pb_' ) ) {
+			return __( 'Divi settings', 'livepull' );
+		}
+		if ( 0 === strpos( $key, '_elementor_' ) ) {
+			return __( 'Elementor settings', 'livepull' );
+		}
+		/* translators: %s: custom field name */
+		return sprintf( __( 'field "%s"', 'livepull' ), $key );
+	}
+
 	private static function revision_link( $post_id, $at ) {
 		global $wpdb;
 		if ( ! wp_revisions_enabled( get_post( $post_id ) ) || ! current_user_can( 'edit_post', $post_id ) ) {

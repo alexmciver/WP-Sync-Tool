@@ -1408,7 +1408,8 @@ final class LivePull_Full {
 		foreach ( $items as $i ) {
 			$key = $i['type'] . ':' . $i['sync_id'];
 			$id  = isset( $maps[ $i['type'] ][ $i['sync_id'] ] ) ? $maps[ $i['type'] ][ $i['sync_id'] ] : 0;
-			LivePull_Logger::insert( $i['type'], $i['sync_id'], $id, empty( $i['deleted'] ) ? 'upsert' : 'delete', 'local' );
+			$what = LivePull_Importer::describe( $i );
+			LivePull_Logger::insert( $i['type'], $i['sync_id'], $id, empty( $i['deleted'] ) ? 'upsert' : 'delete', 'local', array( 'kept', 'label:' . $what['label'] ) );
 			if ( isset( $live_changed[ $key ] ) ) {
 				$d                 = LivePull_Importer::describe( $i );
 				$conflicts[ $key ] = array(
