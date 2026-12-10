@@ -14,3 +14,10 @@ new = (
 if old not in s:
     raise SystemExit('readme FAQ block not found in ' + str(p))
 p.write_text(s.replace(old, new, 1))
+
+old2 = "* New: Plugins tab. See which plugins differ from live and install live's exact versions (free plugins from WordPress.org, others from live after one click to approve there). The version here is backed up first."
+new2 = "* New: Plugins tab. See which plugins differ from live and install live's exact versions of WordPress.org plugins (others are listed to update by hand). The version here is backed up first."
+s = p.read_text()
+if old2 not in s:
+    raise SystemExit('readme Plugins changelog line not found in ' + str(p))
+p.write_text(s.replace(old2, new2, 1))

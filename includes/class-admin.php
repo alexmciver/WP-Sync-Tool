@@ -7,7 +7,7 @@ defined( 'ABSPATH' ) || exit;
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
 /**
- * Tools → LivePull screen.
+ * LivePull screen.
  *
  * Live site:  shows the URL + key to paste into the local site.
  * Local site: connect to live, preview, pull, resolve conflicts, see local changes.
@@ -24,7 +24,7 @@ final class LivePull_Admin {
 		add_action( 'admin_init', array( __CLASS__, 'resume_copy' ) );
 		add_action( 'admin_post_livepull_save', array( __CLASS__, 'save' ) );
 		add_action( 'admin_post_livepull_schedule', array( __CLASS__, 'save_schedule' ) );
-		foreach ( array( 'status', 'pull', 'resolve', 'local_changes', 'cancel', 'restore', 'full', 'forget_held', 'compare', 'health', 'diagnostics', 'push_plan', 'push', 'full_request', 'full_request_status' ) as $a ) {
+		foreach ( array( 'status', 'pull', 'resolve', 'local_changes', 'cancel', 'restore', 'full', 'forget_held', 'compare', 'health', 'diagnostics', 'push_plan', 'push', 'full_request', 'full_request_status', 'plugins_compare', 'plugins_update', 'plugins_activate' ) as $a ) {
 			add_action( 'wp_ajax_livepull_' . $a, array( __CLASS__, 'ajax_' . $a ) );
 		}
 	}
@@ -41,7 +41,26 @@ final class LivePull_Admin {
 	}
 
 	public static function menu() {
-		self::$hook = add_management_page( 'LivePull', 'LivePull', self::CAP, self::SLUG, array( __CLASS__, 'render' ) );
+		// Its own item in the admin sidebar (just below Tools), not tucked under Tools.
+		self::$hook = add_menu_page( 'LivePull', 'LivePull', self::CAP, self::SLUG, array( __CLASS__, 'render' ), 'dashicons-update', 76 );
+		if ( self::$hook ) {
+			add_action( 'load-' . self::$hook, array( __CLASS__, 'old_link' ) );
+		}
+	}
+
+	/**
+	 * Old links to Tools → LivePull (bookmarks, emails, other sites' links): WordPress would still
+	 * draw the screen at tools.php, under the Tools menu. Send them to the same screen in its new
+	 * place instead (runs before any output).
+	 */
+	public static function old_link() {
+		global $pagenow;
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only reads which screen was asked for.
+		if ( 'tools.php' === $pagenow && isset( $_GET['page'] ) && self::SLUG === $_GET['page'] ) {
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the same query, passed on unchanged.
+			wp_safe_redirect( add_query_arg( urlencode_deep( map_deep( wp_unslash( $_GET ), 'sanitize_text_field' ) ), admin_url( 'admin.php' ) ) );
+			exit;
+		}
 	}
 
 	/** Screen hook of the LivePull page, set when the menu is added. */
@@ -55,7 +74,7 @@ final class LivePull_Admin {
 	}
 
 	public static function url( $args = array() ) {
-		return add_query_arg( array_merge( array( 'page' => self::SLUG ), $args ), admin_url( 'tools.php' ) );
+		return add_query_arg( array_merge( array( 'page' => self::SLUG ), $args ), admin_url( 'admin.php' ) );
 	}
 
 	public static function assets() {
@@ -119,7 +138,8 @@ final class LivePull_Admin {
 			} else {
 				LivePull_Full::revoke();
 			}
-			$msg = 'saved';
+			wp_safe_redirect( self::url( array( 'msg' => 'saved' ) ) . '#livepull-copy-code' ); // Straight to the code.
+			exit;
 		} elseif ( 'role' === $do ) {
 			$role = isset( $_POST['role'] ) && 'live' === $_POST['role'] ? 'live' : 'local';
 			update_option( 'livepull_role', $role, false );
@@ -230,7 +250,7 @@ final class LivePull_Admin {
 	private static function current_tab() {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only picks which tab is open.
 		$tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : 'pull';
-		return in_array( $tab, array( 'pull', 'push', 'conflicts', 'history', 'copy', 'backups', 'settings' ), true ) ? $tab : 'pull';
+		return in_array( $tab, array( 'pull', 'push', 'conflicts', 'history', 'plugins', 'copy', 'backups', 'settings' ), true ) ? $tab : 'pull';
 	}
 
 	/** "live", "local" or "" (not chosen yet). A site connected to live is always local. */
@@ -256,7 +276,7 @@ final class LivePull_Admin {
 			'saved'        => __( 'Saved.', 'livepull' ),
 			'schedule'     => __( 'Schedule saved.', 'livepull' ),
 			'groups'       => __( 'Saved. From now on, pulls follow these choices. Anything you just switched on that already exists on live comes across with More options → "Compare all content with live" on your next pull.', 'livepull' ),
-			'badcode'      => __( 'That connection code isn\'t valid. Copy it again from Tools → LivePull on the live site (use the Copy button).', 'livepull' ),
+			'badcode'      => __( 'That connection code isn\'t valid. Copy it again from LivePull on the live site (use the Copy button).', 'livepull' ),
 			'nourl'        => __( 'Paste the connection code from the live site, or fill in its URL and key.', 'livepull' ),
 			'pushon'       => __( 'Pushes allowed. Copy the push code below into your staging site.', 'livepull' ),
 			'pushoff'      => __( 'Pushes switched off. The push key no longer works.', 'livepull' ),
@@ -264,9 +284,9 @@ final class LivePull_Admin {
 			'pushcode'     => __( 'Push code saved.', 'livepull' ),
 			'stats_on'     => __( 'Thank you. Anonymous usage stats are on. You can switch them off any time under Settings.', 'livepull' ),
 			'stats_off'    => __( 'Anonymous usage stats are off. Nothing is sent.', 'livepull' ),
-			'copy_approved' => __( 'Approved. The other site starts copying in a few seconds; you can close this tab.', 'livepull' ),
-			'copy_declined' => __( 'Declined. Nothing was copied.', 'livepull' ),
-			'copy_gone'     => __( 'That request has expired or was already answered. Start Copy everything again on the other site if you still want it.', 'livepull' ),
+			'copy_approved' => __( 'Approved. The other site carries on in a few seconds; you can close this tab.', 'livepull' ),
+			'copy_declined' => __( 'Declined. Nothing was copied or sent.', 'livepull' ),
+			'copy_gone'     => __( 'That request has expired or was already answered. Start again on the other site if you still want it.', 'livepull' ),
 		);
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only picks which fixed message to show after a redirect.
 		$msg = isset( $_GET['msg'] ) ? sanitize_key( wp_unslash( $_GET['msg'] ) ) : ( isset( $_GET['restored'] ) ? 'restored' : '' );
@@ -387,7 +407,7 @@ final class LivePull_Admin {
 			<h2><?php esc_html_e( 'Connect this copy to the live site', 'livepull' ); ?></h2>
 			<ol class="livepull-steps">
 				<li><?php self::kses_e( __( 'Install and activate LivePull on the <strong>live</strong> site.', 'livepull' ) ); ?></li>
-				<li><?php self::kses_e( __( 'There, open <strong>Tools → LivePull</strong>, choose <em>This is the live site</em> and press <strong>Copy</strong> next to the connection code.', 'livepull' ) ); ?></li>
+				<li><?php self::kses_e( __( 'There, open <strong>LivePull</strong>, choose <em>This is the live site</em> and press <strong>Copy</strong> next to the connection code.', 'livepull' ) ); ?></li>
 				<li><?php esc_html_e( 'Paste it here:', 'livepull' ); ?></li>
 			</ol>
 			<?php self::connect_form(); ?>
@@ -406,7 +426,7 @@ final class LivePull_Admin {
 			<h2><?php esc_html_e( 'This is the live site', 'livepull' ); ?></h2>
 			<p class="livepull-statusline is-ok"><span class="livepull-dot"></span> <?php echo esc_html( sprintf( /* translators: %d: number of changes */ _n( 'Noting changes as they happen: %d recorded so far.', 'Noting changes as they happen: %d recorded so far.', $count, 'livepull' ), $count ) ); ?></p>
 			<?php if ( strlen( $secret ) >= 32 ) : ?>
-				<p><?php self::kses_e( __( 'Copy this code into <strong>Tools → LivePull</strong> on your local or staging copy. That\'s all.', 'livepull' ) ); ?></p>
+				<p><?php self::kses_e( __( 'Copy this code into <strong>LivePull</strong> on your local or staging copy. That\'s all.', 'livepull' ) ); ?></p>
 				<p class="livepull-copy livepull-copy-big"><input type="password" readonly class="large-text code" value="<?php echo esc_attr( self::make_code() ); ?>" aria-label="<?php esc_attr_e( 'Connection code', 'livepull' ); ?>"><button type="button" class="button livepull-reveal"><?php esc_html_e( 'Show', 'livepull' ); ?></button><button type="button" class="button button-primary livepull-copy-btn"><?php esc_html_e( 'Copy', 'livepull' ); ?></button></p>
 				<p class="description"><?php esc_html_e( 'It contains this site\'s address and a key that only lets a site read content. Treat it like a password.', 'livepull' ); ?></p>
 			<?php else : ?>
@@ -416,8 +436,11 @@ final class LivePull_Admin {
 		</div>
 		<?php
 		self::render_push_live();
+		echo '<div class="livepull-card livepull-changelog">';
+		self::recent_changes( true );
+		echo '</div>';
 		self::render_stats_card();
-		self::render_source( true, __( 'Key, full copies and recent changes', 'livepull' ) );
+		self::render_source( true, __( 'Key and full copies', 'livepull' ) );
 	}
 
 	/** Live: allow pushes from staging, and the pushes received (with undo). */
@@ -546,7 +569,7 @@ final class LivePull_Admin {
 				<h2><?php esc_html_e( 'Push your changes up to live', 'livepull' ); ?></h2>
 				<p><?php esc_html_e( 'Send the pages, posts, media, menus and categories you\'ve changed here up to the live site, without touching anything the client changed there. Live checks every item first, backs up everything it changes, and can undo any push.', 'livepull' ); ?></p>
 				<ol class="livepull-steps">
-					<li><?php self::kses_e( __( 'On the <strong>live</strong> site, open <strong>Tools → LivePull</strong> and press <strong>Allow pushes</strong>.', 'livepull' ) ); ?></li>
+					<li><?php self::kses_e( __( 'On the <strong>live</strong> site, open <strong>LivePull</strong> and press <strong>Allow pushes</strong>.', 'livepull' ) ); ?></li>
 					<li><?php esc_html_e( 'Copy the push code it shows and paste it here:', 'livepull' ); ?></li>
 				</ol>
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
@@ -598,6 +621,15 @@ final class LivePull_Admin {
 	/** The pick list for a push. */
 	public static function push_plan_table( array $plan ) {
 		$rows = $plan['items'];
+		if ( ! empty( $plan['unsaved'] ) ) {
+			echo '<div class="notice notice-warning inline"><p>' . esc_html(
+				sprintf(
+					/* translators: %s: page titles */
+					__( 'Some pages have edits that were only autosaved, not saved: %s. Those edits won\'t be pushed. To include them, open each one, restore the autosave if WordPress asks, click Update (or Publish), then check again.', 'livepull' ),
+					implode( ', ', array_map( 'wp_strip_all_tags', (array) $plan['unsaved'] ) )
+				)
+			) . '</p></div>';
+		}
 		if ( ! $rows ) {
 			echo '<p class="livepull-empty">' . esc_html__( 'Nothing changed here since your last pull, so there\'s nothing to push.', 'livepull' ) . '</p>';
 			return;
@@ -740,6 +772,7 @@ final class LivePull_Admin {
 			'push'      => __( 'Push to live', 'livepull' ),
 			'conflicts' => __( 'Conflicts', 'livepull' ),
 			'history'   => __( 'History', 'livepull' ),
+			'plugins'   => __( 'Plugins', 'livepull' ),
 			'copy'      => __( 'Copy everything', 'livepull' ),
 			'backups'   => __( 'Backups', 'livepull' ),
 			'settings'  => __( 'Settings', 'livepull' ),
@@ -831,9 +864,19 @@ final class LivePull_Admin {
 		<?php // ------------------------------------------------------------- History ?>
 		<section class="livepull-panel" data-panel="history" <?php echo 'history' === $tab ? '' : 'hidden'; ?>>
 			<div id="livepull-history"><?php self::history_table( $history ); ?></div>
+			<?php self::recent_changes( false, 'history' ); ?>
 		</section>
 
 		<?php // ----------------------------------------------------- Copy everything ?>
+		<section class="livepull-panel" data-panel="plugins" <?php echo 'plugins' === $tab ? '' : 'hidden'; ?>>
+			<h2><?php esc_html_e( 'Plugins', 'livepull' ); ?></h2>
+			<p class="description"><?php esc_html_e( 'Plugins whose version here differs from live, and plugins live has that this site doesn\'t. Tick the ones that should match live and LivePull installs live\'s exact version, and switches it on if it\'s on at live (it never switches plugins off). Free plugins come from WordPress.org; others come from live\'s own files, which you approve on live with one click. Must-use plugins aren\'t included.', 'livepull' ); ?></p>
+			<p class="description"><?php esc_html_e( 'The version here is zipped first (the last 5 of each plugin are kept in LivePull\'s backups folder, wp-content/uploads/livepull-…/plugin-backups). If installing fails, it\'s put back automatically. To go back later, download that zip by FTP or your host\'s file manager and upload it under Plugins → Add New Plugin → Upload Plugin.', 'livepull' ); ?></p>
+			<p><button type="button" class="button" id="livepull-plugins-check"><?php esc_html_e( 'Check plugins', 'livepull' ); ?></button></p>
+			<div id="livepull-plugins-list"></div>
+			<div id="livepull-plugins-result"></div>
+		</section>
+
 		<section class="livepull-panel" data-panel="copy" <?php echo 'copy' === $tab ? '' : 'hidden'; ?>>
 			<h2><?php esc_html_e( 'Copy everything from live', 'livepull' ); ?></h2>
 			<p><?php self::kses_e( sprintf( /* translators: %s: this site's address */ __( 'Replaces this site\'s <strong>whole database</strong> with a copy of live: posts, pages, menus, settings, Divi Theme Builder and Library, widgets, users and plugin data. Live URLs are switched to <code>%s</code>. Use it to start fresh, or when this copy has drifted too far from live.', 'livepull' ), esc_html( home_url() ) ) ); ?></p>
@@ -846,11 +889,25 @@ final class LivePull_Admin {
 				</ul>
 				<p><label><input type="checkbox" id="livepull-full-keep" checked> <?php self::kses_e( __( '<strong>Keep my changes on this site</strong> since the last pull (pages, posts, media, menus, categories and comments). They\'re put back after the copy; anything live also changed keeps your version and is listed under <em>Conflicts</em>. Settings (theme, plugin and site settings) come from live.', 'livepull' ) ); ?></label></p>
 				<p><label><input type="checkbox" id="livepull-full-files" checked> <?php esc_html_e( 'Also copy the uploads folder (images and other files; only missing or changed files are downloaded)', 'livepull' ); ?></label></p>
-				<p class="description"><?php esc_html_e( 'When you click the button, your live site\'s LivePull screen opens in a new tab: click "Approve this copy" there (log in to live first if it asks) and the copy starts here by itself.', 'livepull' ); ?></p>
-				<details class="livepull-more"><summary><?php esc_html_e( 'Use a grant code instead (for live sites on LivePull older than 1.6.0)', 'livepull' ); ?></summary>
-					<p><label for="livepull-full-grant"><?php esc_html_e( 'Grant code from live', 'livepull' ); ?></label>
-					<input type="text" id="livepull-full-grant" class="regular-text code" autocomplete="off" value="" placeholder="<?php esc_attr_e( 'Shown once on live after Allow for 1 hour', 'livepull' ); ?>"></p>
-				</details>
+				<?php $live_admin = LivePull_Config::remote() ? trailingslashit( LivePull_Config::remote() ) . 'wp-admin/admin.php?page=livepull#livepull-copy-code' : ''; ?>
+				<h3><?php esc_html_e( 'Get a grant code from live', 'livepull' ); ?></h3>
+				<p class="description"><?php esc_html_e( 'Live has to allow each copy, so nobody can take a copy of its database with the connection key alone. A grant code lasts an hour and works for one copy.', 'livepull' ); ?></p>
+				<ol class="livepull-steps">
+					<li>
+						<?php if ( $live_admin ) : ?>
+							<a class="button" href="<?php echo esc_url( $live_admin ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'Open LivePull on live', 'livepull' ); ?></a>
+							<?php esc_html_e( '(opens in a new tab; log in to live if it asks).', 'livepull' ); ?>
+						<?php else : ?>
+							<?php esc_html_e( 'Log in to your live site and open LivePull in its admin sidebar.', 'livepull' ); ?>
+						<?php endif; ?>
+					</li>
+					<li><?php self::kses_e( __( 'Under <strong>Copy everything from this site</strong>, click <strong>Allow for 1 hour</strong>.', 'livepull' ) ); ?></li>
+					<li><?php self::kses_e( __( 'Click <strong>Copy</strong> next to the grant code that appears (it\'s only shown once).', 'livepull' ) ); ?></li>
+					<li><?php self::kses_e( __( 'Come back to this tab, paste it below, and click <strong>Copy everything from live</strong>.', 'livepull' ) ); ?></li>
+				</ol>
+				<p class="description"><?php self::kses_e( __( 'Terminal instead: on live run <code>wp livepull copy-allow</code>, then here run <code>wp livepull clone --grant=&lt;code&gt;</code>.', 'livepull' ) ); ?></p>
+				<p><label for="livepull-full-grant"><strong><?php esc_html_e( 'Grant code from live', 'livepull' ); ?></strong></label><br>
+				<input type="text" id="livepull-full-grant" class="regular-text code" autocomplete="off" value="<?php echo esc_attr( (string) get_option( 'livepull_full_copy_grant', '' ) ); ?>" placeholder="<?php esc_attr_e( 'Paste the code from live here', 'livepull' ); ?>"></p>
 				<p><button type="button" class="button" id="livepull-full-start"><?php esc_html_e( 'Copy everything from live…', 'livepull' ); ?></button>
 				<button type="button" class="button-link livepull-danger" id="livepull-full-cancel" hidden><?php esc_html_e( 'Cancel', 'livepull' ); ?></button></p>
 				<div id="livepull-full-progress" class="livepull-progress" hidden>
@@ -925,6 +982,7 @@ final class LivePull_Admin {
 			'push-in'   => __( 'Push received', 'livepull' ),
 			'push-undo' => __( 'Push undone', 'livepull' ),
 			'full-out'  => __( 'Copy everything issued', 'livepull' ),
+			'plugins'   => __( 'Plugin matched to live', 'livepull' ),
 		);
 		$sources = array(
 			'scheduled' => __( 'scheduled', 'livepull' ),
@@ -1127,7 +1185,7 @@ final class LivePull_Admin {
 			<?php if ( ! $remote_const && ! $key_const ) : ?>
 			<p>
 				<label for="livepull-code"><strong><?php esc_html_e( 'Connection code', 'livepull' ); ?></strong></label><br>
-				<input type="text" id="livepull-code" name="code" class="large-text code" autocomplete="off" placeholder="<?php esc_attr_e( 'livepull1:… – copy it from Tools → LivePull on the live site', 'livepull' ); ?>">
+				<input type="text" id="livepull-code" name="code" class="large-text code" autocomplete="off" placeholder="<?php esc_attr_e( 'livepull1:… – copy it from LivePull on the live site', 'livepull' ); ?>">
 				<br><span class="description"><?php esc_html_e( 'Paste this and you\'re done. Or fill in the two fields below instead.', 'livepull' ); ?></span>
 			</p>
 			<?php endif; ?>
@@ -1140,7 +1198,7 @@ final class LivePull_Admin {
 			<p>
 				<label for="livepull-key"><strong><?php esc_html_e( 'Live site\'s LivePull key', 'livepull' ); ?></strong></label><br>
 				<input type="password" id="livepull-key" name="remote_key" class="regular-text code" autocomplete="off"
-					placeholder="<?php echo esc_attr( $cur_key ? __( 'Paste a new key to replace it', 'livepull' ) : __( 'Paste from Tools → LivePull on the live site', 'livepull' ) ); ?>" <?php disabled( $key_const ); ?>>
+					placeholder="<?php echo esc_attr( $cur_key ? __( 'Paste a new key to replace it', 'livepull' ) : __( 'Paste from LivePull on the live site', 'livepull' ) ); ?>" <?php disabled( $key_const ); ?>>
 				<?php if ( $cur_key ) : ?><br><span class="description"><?php esc_html_e( 'Currently using the key ending', 'livepull' ); ?> <code><?php echo esc_html( LivePull_Config::key_hint( $cur_key ) ); ?></code> (<?php echo esc_html( $cur_from ); ?>).</span><?php endif; ?>
 			</p>
 			<?php if ( ! $remote_const || ! $key_const ) : ?>
@@ -1233,7 +1291,7 @@ final class LivePull_Admin {
 		<div class="livepull-card">
 			<?php if ( $collapsed ) : ?><details><summary><h2><?php echo esc_html( $title ? $title : __( 'Let other sites pull from this one', 'livepull' ) ); ?></h2></summary><?php else : ?>
 			<h2><?php esc_html_e( 'Is this the live site?', 'livepull' ); ?></h2>
-			<p><?php self::kses_e( __( 'Nothing else to set up here. Copy the connection code into <strong>Tools → LivePull</strong> on your local site.', 'livepull' ) ); ?></p>
+			<p><?php self::kses_e( __( 'Nothing else to set up here. Copy the connection code into <strong>LivePull</strong> on your local site.', 'livepull' ) ); ?></p>
 			<?php endif; ?>
 
 			<?php if ( strlen( $secret ) >= 32 ) : ?>
@@ -1272,7 +1330,7 @@ final class LivePull_Admin {
 				delete_transient( 'livepull_full_grant_' . get_current_user_id() );
 			}
 			?>
-			<div class="livepull-inline-form">
+			<div class="livepull-inline-form" id="livepull-copy-code">
 				<strong><?php esc_html_e( 'Copy everything from this site:', 'livepull' ); ?></strong>
 				<?php if ( 'always' === $perm ) : ?>
 					<span class="livepull-pill is-on"><?php esc_html_e( 'Allowed (wp-config.php)', 'livepull' ); ?></span>
@@ -1281,9 +1339,9 @@ final class LivePull_Admin {
 				<?php else : ?>
 					<span class="livepull-pill is-on"><?php esc_html_e( 'Allowed for', 'livepull' ); ?> <?php echo esc_html( human_time_diff( time(), time() + (int) $perm ) ); ?></span>
 				<?php endif; ?>
-				<br><span class="description"><?php esc_html_e( 'Lets a site with the connection key and a one-hour grant code download this site\'s whole database (including users and plugin settings) and uploads. The grant can be used once. Normal pulls don\'t need this, and from LivePull 1.6.0 neither does Copy everything: click it on the other site and approve it here in one click.', 'livepull' ); ?></span>
+				<br><span class="description"><?php esc_html_e( 'Lets a site with the connection key and a grant code download this site\'s whole database (including users and plugin settings) and uploads. Normal pulls don\'t need this. To copy everything to your local site: click Allow for 1 hour, click Copy next to the grant code, then paste it under Copy everything on your local site. The code works for one copy, within the hour.', 'livepull' ); ?></span>
 				<?php if ( $grant ) : ?>
-					<p><strong><?php esc_html_e( 'Grant code', 'livepull' ); ?></strong> <?php esc_html_e( '(shown once: paste it into Copy everything on your local site)', 'livepull' ); ?></p>
+					<div class="notice notice-success inline"><p><strong><?php esc_html_e( 'Your grant code is ready.', 'livepull' ); ?></strong> <?php esc_html_e( 'Click Copy, go back to your local site\'s LivePull (Copy everything tab), paste it into "Grant code from live" and click Copy everything from live. It\'s only shown once: if you lose it, click Allow for 1 hour again for a new one.', 'livepull' ); ?></p></div>
 					<p class="livepull-copy livepull-copy-big"><input type="password" readonly class="large-text code" value="<?php echo esc_attr( $grant ); ?>" aria-label="<?php esc_attr_e( 'Grant code', 'livepull' ); ?>"><button type="button" class="button livepull-reveal"><?php esc_html_e( 'Show', 'livepull' ); ?></button><button type="button" class="button button-primary livepull-copy-btn"><?php esc_html_e( 'Copy', 'livepull' ); ?></button></p>
 				<?php endif; ?>
 				<?php if ( ! defined( 'LIVEPULL_ALLOW_FULL_COPY' ) ) : ?>
@@ -1296,24 +1354,58 @@ final class LivePull_Admin {
 				</form>
 				<?php endif; ?>
 			</div>
-			<?php self::recent_changes(); ?>
 			<p class="description"><?php echo esc_html( sprintf( /* translators: %d: number of changes */ __( 'Changes recorded on this site: %d. Pulling never changes this site\'s content or settings; the key only allows reading.', 'livepull' ), (int) $count ) ); ?></p>
 			<?php if ( $collapsed ) : ?></details><?php endif; ?>
 		</div>
 		<?php
 	}
 
-	/** The last changes this site recorded: lets you check an edit was picked up. */
-	private static function recent_changes() {
+	/**
+	 * Change log: what changed on this site, when and by whom, newest first, with a link to
+	 * WordPress's own before/after view for pages and posts. Can be narrowed to one person.
+	 */
+	private static function recent_changes( $open_by_default = false, $tab = '' ) {
 		global $wpdb;
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT object_type, sync_id, object_id, action, created_at FROM %i WHERE source = 'local' ORDER BY id DESC LIMIT 15", LivePull_Config::table() ) );
-		echo '<details class="livepull-recent"><summary><strong>' . esc_html__( 'Recent changes recorded on this site', 'livepull' ) . '</strong></summary>';
+		$per   = 50;
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only filters and paging.
+		$by    = isset( $_GET['lp_by'] ) ? max( 0, (int) $_GET['lp_by'] ) : 0;
+		$page  = isset( $_GET['lp_log'] ) ? max( 1, (int) $_GET['lp_log'] ) : 1;
+		$open  = $open_by_default || isset( $_GET['lp_by'] ) || isset( $_GET['lp_log'] );
+		// phpcs:enable
+		$table = LivePull_Config::table();
+		$since = (string) get_option( 'livepull_users_since', '' );
+		$rows  = $wpdb->get_results( $wpdb->prepare( 'SELECT object_type, sync_id, object_id, action, user_id, created_at FROM %i WHERE source = %s AND ( %d = 0 OR user_id = %d ) ORDER BY id DESC LIMIT %d OFFSET %d', $table, 'local', $by, $by, $per + 1, ( $page - 1 ) * $per ) );
+		$more  = count( (array) $rows ) > $per;
+		$rows  = array_slice( (array) $rows, 0, $per );
+		$people = get_transient( 'livepull_log_people' );
+		if ( ! is_array( $people ) ) {
+			$people = $wpdb->get_col( $wpdb->prepare( 'SELECT DISTINCT user_id FROM %i WHERE source = %s AND user_id > 0 LIMIT 200', $table, 'local' ) );
+			set_transient( 'livepull_log_people', $people, 5 * MINUTE_IN_SECONDS );
+		}
+
+		echo '<details class="livepull-recent"' . ( $open ? ' open' : '' ) . '><summary><strong>' . esc_html__( 'Change log: what changed on this site, and who changed it', 'livepull' ) . '</strong></summary>';
+		if ( $people ) {
+			echo '<form method="get" action="' . esc_url( admin_url( 'admin.php' ) ) . '" class="livepull-log-filter"><input type="hidden" name="page" value="' . esc_attr( self::SLUG ) . '">' . ( $tab ? '<input type="hidden" name="tab" value="' . esc_attr( $tab ) . '">' : '' );
+			echo '<label>' . esc_html__( 'Show changes by', 'livepull' ) . ' <select name="lp_by" class="livepull-autosubmit"><option value="0">' . esc_html__( 'everyone', 'livepull' ) . '</option>';
+			foreach ( $people as $uid ) {
+				$name = LivePull_Rest::user_name( (int) $uid );
+				printf( '<option value="%d"%s>%s</option>', (int) $uid, selected( $by, (int) $uid, false ), esc_html( '' !== $name ? $name : __( '(user deleted)', 'livepull' ) . ' #' . (int) $uid ) );
+			}
+			echo '</select></label> <noscript><button class="button">' . esc_html__( 'Show', 'livepull' ) . '</button></noscript></form>';
+		}
 		if ( ! $rows ) {
-			echo '<p class="livepull-empty">' . esc_html__( 'None yet. Edit something and it will appear here.', 'livepull' ) . '</p></details>';
+			echo '<p class="livepull-empty">' . esc_html( $by ? __( 'Nothing recorded for this person.', 'livepull' ) : __( 'None yet. Edit something and it will appear here.', 'livepull' ) ) . '</p></details>';
 			return;
 		}
-		printf( '<table class="widefat striped livepull-table"><thead><tr><th>%s</th><th>%s</th><th>%s</th></tr></thead><tbody>', esc_html__( 'When', 'livepull' ), esc_html__( 'Item', 'livepull' ), esc_html__( 'Change', 'livepull' ) );
+		printf(
+			'<table class="widefat striped livepull-table"><thead><tr><th>%s</th><th>%s</th><th>%s</th><th>%s</th><th></th></tr></thead><tbody>',
+			esc_html__( 'When', 'livepull' ),
+			esc_html__( 'Who', 'livepull' ),
+			esc_html__( 'Item', 'livepull' ),
+			esc_html__( 'Change', 'livepull' )
+		);
 		foreach ( $rows as $r ) {
+			$link = '';
 			if ( 'option' === $r->object_type ) {
 				$n    = LivePull_Importer::option_name( $r->sync_id );
 				$item = 0 === strpos( $n, 'theme_mods_' ) ? __( 'Setting: menu locations / logo', 'livepull' ) : sprintf( /* translators: %s: option name */ __( 'Setting: %s', 'livepull' ), $n );
@@ -1326,14 +1418,76 @@ final class LivePull_Admin {
 			} else {
 				$p    = get_post( (int) $r->object_id );
 				$item = $p ? ( 'nav_menu_item' === $p->post_type ? __( 'menu item', 'livepull' ) : $p->post_type ) . ' "' . ( '' !== $p->post_title ? $p->post_title : '#' . $p->ID ) . '"' : sprintf( /* translators: %d: post ID */ __( 'item #%d (deleted)', 'livepull' ), $r->object_id );
+				if ( $p && 'delete' !== $r->action ) {
+					$link = self::revision_link( (int) $p->ID, (string) $r->created_at );
+				}
 			}
-			printf( '<tr><td>%s</td><td>%s</td><td>%s</td></tr>', esc_html( sprintf( /* translators: %s: time span, e.g. "5 mins" */ __( '%s ago', 'livepull' ), human_time_diff( strtotime( $r->created_at . ' UTC' ) ) ) ), esc_html( $item ), esc_html( 'delete' === $r->action ? __( 'deleted', 'livepull' ) : __( 'added/edited', 'livepull' ) ) );
+			$who  = (int) $r->user_id ? LivePull_Rest::user_name( (int) $r->user_id ) : '';
+			$when = strtotime( $r->created_at . ' UTC' );
+			if ( ! (int) $r->user_id ) {
+				// Before 1.6.0 nobody was recorded; since then, 0 means a scheduled task or the terminal.
+				$who = $since && $r->created_at >= $since ? __( 'automatic', 'livepull' ) : __( 'not recorded', 'livepull' );
+			} elseif ( '' === $who ) {
+				$who = __( '(user deleted)', 'livepull' );
+			}
+			printf(
+				'<tr><td title="%s">%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>',
+				esc_attr( wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $when ) ),
+				esc_html( sprintf( /* translators: %s: time span, e.g. "5 mins" */ __( '%s ago', 'livepull' ), human_time_diff( $when ) ) ),
+				esc_html( $who ),
+				esc_html( $item ),
+				esc_html( 'delete' === $r->action ? __( 'deleted', 'livepull' ) : __( 'added/edited', 'livepull' ) ),
+				$link ? '<a href="' . esc_url( $link ) . '">' . esc_html__( 'See what changed', 'livepull' ) . '</a>' : ''
+			);
 		}
 		echo '</tbody></table>';
+		$nav = array();
+		if ( $page > 1 ) {
+			$nav[] = '<a href="' . esc_url( self::url( array_filter( array( 'tab' => $tab, 'lp_by' => $by, 'lp_log' => $page - 1 ) ) ) ) . '">' . esc_html__( '← Newer', 'livepull' ) . '</a>';
+		}
+		if ( $more ) {
+			$nav[] = '<a href="' . esc_url( self::url( array_filter( array( 'tab' => $tab, 'lp_by' => $by, 'lp_log' => $page + 1 ) ) ) ) . '">' . esc_html__( 'Older →', 'livepull' ) . '</a>';
+		}
+		if ( $nav ) {
+			echo '<p>' . wp_kses( implode( ' · ', $nav ), array( 'a' => array( 'href' => array() ) ) ) . '</p>';
+		}
 		echo '<p class="description">';
-		self::kses_e( __( 'Not seeing an edit here? Then LivePull doesn\'t track that kind of change (for example theme/Customizer options, widgets, or plugin settings; templates, forms and comments only when the local site has them switched on) – use <em>Copy everything from live</em> on your local site to bring those across.', 'livepull' ) );
+		self::kses_e( __( 'Who made each change is recorded from LivePull 1.6.0 on: "not recorded" means it was made before that, "automatic" means no logged-in editor made it (a scheduled task, the terminal, or a visitor, for example an order changing stock). "See what changed" opens WordPress\'s own before-and-after view of that edit (pages and posts with revisions switched on).', 'livepull' ) );
+		if ( 'history' !== $tab ) {
+			echo ' ';
+			self::kses_e( __( 'Not seeing an edit here? Then LivePull doesn\'t track that kind of change (for example theme/Customizer options, widgets, or plugin settings; templates, forms and comments only when the local site has them switched on) – use <em>Copy everything from live</em> on your local site to bring those across.', 'livepull' ) );
+		}
 		echo '</p>';
 		echo '</details>';
+	}
+
+	/**
+	 * WordPress's revision comparison for the edit made at this time: the revision saved closest
+	 * to it (within two minutes). Empty if there's none (e.g. revisions are switched off).
+	 *
+	 * @param int    $post_id Post.
+	 * @param string $at      When the change was recorded (UTC, Y-m-d H:i:s).
+	 * @return string
+	 */
+	private static function revision_link( $post_id, $at ) {
+		global $wpdb;
+		if ( ! wp_revisions_enabled( get_post( $post_id ) ) || ! current_user_can( 'edit_post', $post_id ) ) {
+			return '';
+		}
+		$t   = strtotime( $at . ' UTC' );
+		$rev = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT ID FROM %i WHERE post_parent = %d AND post_type = 'revision' AND post_name NOT LIKE %s AND post_date_gmt BETWEEN %s AND %s
+				 ORDER BY ABS( TIMESTAMPDIFF( SECOND, post_date_gmt, %s ) ), ID DESC LIMIT 1",
+				$wpdb->posts,
+				$post_id,
+				'%' . $wpdb->esc_like( '-autosave-v1' ),
+				gmdate( 'Y-m-d H:i:s', $t - 2 * MINUTE_IN_SECONDS ),
+				gmdate( 'Y-m-d H:i:s', $t + 2 * MINUTE_IN_SECONDS ),
+				$at
+			)
+		);
+		return $rev ? admin_url( 'revision.php?revision=' . $rev ) : '';
 	}
 
 	/**
@@ -1348,19 +1502,19 @@ final class LivePull_Admin {
 		}
 		$q = LivePull_Full::pending_request( $id );
 		if ( ! $q || 'waiting' !== $q['state'] || (int) $q['expires'] <= time() ) {
-			echo '<div class="notice notice-warning"><p>' . esc_html__( 'That Copy everything request has expired or was already answered. Start it again on the other site if you still want it.', 'livepull' ) . '</p></div>';
+			echo '<div class="notice notice-warning"><p>' . esc_html__( 'That request has expired or was already answered. Start again on the other site if you still want it.', 'livepull' ) . '</p></div>';
 			return;
 		}
 		?>
 		<div class="notice notice-warning livepull-approve">
-			<p><strong><?php esc_html_e( 'A connected site wants to copy everything from this site', 'livepull' ); ?></strong></p>
+			<p><strong><?php esc_html_e( 'A connected site wants plugin files from this site', 'livepull' ); ?></strong></p>
 			<p><?php
 			echo esc_html(
 				sprintf(
-					/* translators: 1: the asking site's address (as it reports it), 2: its IP address */
-					__( 'Asking site: %1$s (it says) from %2$s. It would get this site\'s whole database, including users and plugin settings, and the uploads folder. Approve only if you just started Copy everything there yourself.', 'livepull' ),
-					$q['site'] ? $q['site'] : __( 'unknown address', 'livepull' ),
-					$q['ip'] ? $q['ip'] : __( 'an unknown address', 'livepull' )
+					/* translators: 1: the asking site's address (as it describes itself), 2: its IP address */
+					__( 'Request from %1$s (as it describes itself), IP address %2$s. For the next hour it could download the code of any plugin installed here (not the database, uploads, or data files such as logs, backups and keys), to make its plugins match this site. Approve only if you just asked for this there yourself.', 'livepull' ),
+					$q['site'] ? $q['site'] : __( 'an unknown site', 'livepull' ),
+					$q['ip'] ? $q['ip'] : __( 'unknown', 'livepull' )
 				)
 			);
 			?></p>
@@ -1368,7 +1522,7 @@ final class LivePull_Admin {
 				<?php wp_nonce_field( 'livepull_save' ); ?>
 				<input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="copy_decide">
 				<input type="hidden" name="request" value="<?php echo esc_attr( $id ); ?>">
-				<p><button class="button button-primary" name="decision" value="approve"><?php esc_html_e( 'Approve this copy', 'livepull' ); ?></button>
+				<p><button class="button button-primary" name="decision" value="approve"><?php esc_html_e( 'Approve sending plugin files', 'livepull' ); ?></button>
 				<button class="button" name="decision" value="decline"><?php esc_html_e( 'Decline', 'livepull' ); ?></button></p>
 			</form>
 		</div>
@@ -1590,23 +1744,125 @@ final class LivePull_Admin {
 		wp_send_json_success( array( 'message' => __( 'Stopped. Everything up to the last finished batch is kept; pull again to continue.', 'livepull' ) ) );
 	}
 
-	/** Copy everything, one click: ask live for approval and get the link to approve it there. */
+	/** Plugins tab: what differs from live. */
+	public static function ajax_plugins_compare() {
+		check_ajax_referer( 'livepull' );
+		self::guard();
+		$rows = LivePull_Plugins::compare();
+		if ( is_wp_error( $rows ) ) {
+			wp_send_json_error( array( 'message' => $rows->get_error_message() ) );
+		}
+		wp_send_json_success(
+			array(
+				'html'       => self::capture( array( __CLASS__, 'plugins_table' ), $rows ),
+				'have_grant' => '' !== (string) get_transient( 'livepull_plugin_grant_' . get_current_user_id() ),
+			)
+		);
+	}
+
+	/** Plugins tab: bring one plugin in line with live (switching on comes after, see below). */
+	public static function ajax_plugins_update() {
+		check_ajax_referer( 'livepull' );
+		self::guard();
+		if ( ! current_user_can( 'install_plugins' ) || ! current_user_can( 'activate_plugins' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Your account can\'t install plugins on this site.', 'livepull' ) ) );
+		}
+		$file = isset( $_POST['plugin'] ) ? sanitize_text_field( wp_unslash( $_POST['plugin'] ) ) : '';
+		if ( ! LivePull_Plugins::valid_file( $file ) ) {
+			wp_send_json_error( array( 'message' => __( 'That plugin isn\'t in the list any more. Click Check plugins and try again.', 'livepull' ) ) );
+		}
+		$res = LivePull_Plugins::update( $file, (string) get_transient( 'livepull_plugin_grant_' . get_current_user_id() ), false );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error(
+				array(
+					'message'        => $res->get_error_message(),
+					'needs_approval' => in_array( $res->get_error_code(), array( 'livepull_plugin_needs_approval', 'livepull_plugin_grant' ), true ),
+				)
+			);
+		}
+		wp_send_json_success( $res );
+	}
+
+	/** Plugins tab: switch on the updated plugins that are on at live, in an order that works. */
+	public static function ajax_plugins_activate() {
+		check_ajax_referer( 'livepull' );
+		self::guard();
+		if ( ! current_user_can( 'activate_plugins' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Your account can\'t switch plugins on here.', 'livepull' ) ) );
+		}
+		$raw   = isset( $_POST['plugins'] ) ? sanitize_text_field( wp_unslash( $_POST['plugins'] ) ) : '';
+		$files = array_filter( explode( ',', $raw ) );
+		$out   = array();
+		foreach ( LivePull_Plugins::activate( $files ) as $f => $r ) {
+			if ( true !== $r ) {
+				$out[] = $f . ': ' . $r;
+			}
+		}
+		wp_send_json_success( array( 'failed' => $out ) );
+	}
+
+	/**
+	 * Plugins tab table.
+	 *
+	 * @param array $rows From LivePull_Plugins::compare().
+	 */
+	public static function plugins_table( array $rows ) {
+		if ( ! $rows ) {
+			echo '<p class="livepull-empty">' . esc_html__( 'Every plugin live has is here at the same version.', 'livepull' ) . '</p>';
+			return;
+		}
+		?>
+		<table class="widefat striped livepull-plugins-table">
+			<thead><tr>
+				<td class="check-column"><input type="checkbox" class="livepull-plugins-all" aria-label="<?php esc_attr_e( 'Tick all', 'livepull' ); ?>"></td>
+				<th><?php esc_html_e( 'Plugin', 'livepull' ); ?></th><th><?php esc_html_e( 'This site', 'livepull' ); ?></th><th><?php esc_html_e( 'Live', 'livepull' ); ?></th><th><?php esc_html_e( 'Downloads from', 'livepull' ); ?></th>
+			</tr></thead>
+			<tbody>
+			<?php
+			foreach ( $rows as $r ) :
+				// Ticked by default only for an ordinary update; new plugins, plugins off on live and
+				// downgrades are left for you to tick.
+				$ticked = '' === $r['blocked'] && 'differs' === $r['state'] && $r['live_active'] && ! $r['newer_here'];
+				?>
+				<tr data-plugin="<?php echo esc_attr( $r['file'] ); ?>" data-source="<?php echo esc_attr( $r['source'] ); ?>">
+					<th class="check-column"><input type="checkbox" class="livepull-plugin-pick" <?php checked( $ticked ); ?> <?php disabled( '' !== $r['blocked'] ); ?> aria-label="<?php echo esc_attr( $r['name'] ); ?>"></th>
+					<td><strong><?php echo esc_html( $r['name'] ); ?></strong>
+						<?php if ( '' !== $r['blocked'] ) : ?>
+							<br><span class="description"><?php echo esc_html( $r['blocked'] ); ?></span>
+						<?php elseif ( $r['newer_here'] ) : ?>
+							<br><span class="description"><?php esc_html_e( 'Newer on this site: live\'s version would be a downgrade.', 'livepull' ); ?></span>
+						<?php elseif ( ! $r['live_active'] ) : ?>
+							<br><span class="description"><?php echo esc_html( 'missing' === $r['state'] ? __( 'Switched off on live, so it\'s installed but left off here.', 'livepull' ) : __( 'Switched off on live (LivePull doesn\'t switch it off here).', 'livepull' ) ); ?></span>
+						<?php endif; ?>
+					</td>
+					<td><?php echo '' !== $r['here'] ? esc_html( $r['here'] ) : esc_html__( 'not installed', 'livepull' ); ?></td>
+					<td><?php echo esc_html( $r['live'] ); ?></td>
+					<td><?php echo 'org' === $r['source'] ? esc_html__( 'WordPress.org', 'livepull' ) : esc_html__( 'Live (you approve it on live)', 'livepull' ); ?></td>
+				</tr>
+			<?php endforeach; ?>
+			</tbody>
+		</table>
+		<p><button type="button" class="button button-primary" id="livepull-plugins-go"><?php esc_html_e( 'Match ticked plugins to live', 'livepull' ); ?></button></p>
+		<?php
+	}
+
+	/** Plugins tab: ask live to approve sending plugin files, and get the link to approve it there. */
 	public static function ajax_full_request() {
 		check_ajax_referer( 'livepull' );
 		self::guard();
-		$res = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url() ) );
+		$res = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url(), 'purpose' => 'plugins' ) );
 		if ( is_wp_error( $res ) ) {
 			$msg = $res->get_error_message();
 			$data = $res->get_error_data();
 			if ( ( is_array( $data ) && isset( $data['status'] ) && 404 === (int) $data['status'] ) || 'rest_no_route' === $res->get_error_code() ) {
-				$msg = __( 'The live site\'s LivePull is older than 1.6.0, so it can\'t approve copies with one click. Update LivePull on live, or use a grant code instead (below).', 'livepull' );
+				$msg = __( 'Live has a LivePull older than 1.6.0, which can\'t send plugin files. Update LivePull on live first.', 'livepull' );
 			}
 			wp_send_json_error( array( 'message' => $msg ) );
 		}
 		if ( empty( $res['id'] ) || empty( $res['approve_url'] ) ) {
-			wp_send_json_error( array( 'message' => __( 'The live site didn\'t answer as expected. Try again, or use a grant code instead (below).', 'livepull' ) ) );
+			wp_send_json_error( array( 'message' => __( 'Live didn\'t answer as expected. Check live runs LivePull 1.6.0 or later, then try again.', 'livepull' ) ) );
 		}
-		set_transient( 'livepull_full_req_' . get_current_user_id(), (string) $res['id'], 20 * MINUTE_IN_SECONDS );
+		set_transient( 'livepull_plugin_req_' . get_current_user_id(), array( 'id' => (string) $res['id'] ), 20 * MINUTE_IN_SECONDS );
 		$url   = esc_url_raw( (string) $res['approve_url'] );
 		$strip = function ( $u ) {
 			$h = strtolower( (string) wp_parse_url( $u, PHP_URL_HOST ) );
@@ -1618,12 +1874,13 @@ final class LivePull_Admin {
 		wp_send_json_success( array( 'approve_url' => $url ) );
 	}
 
-	/** Copy everything, one click: has live approved yet? Once it has, keep the one-use grant code. */
+	/** Plugins tab: has live approved sending plugin files yet? Once it has, keep the grant for the hour. */
 	public static function ajax_full_request_status() {
 		check_ajax_referer( 'livepull' );
 		self::guard();
-		$key = 'livepull_full_req_' . get_current_user_id();
-		$id  = (string) get_transient( $key );
+		$key = 'livepull_plugin_req_' . get_current_user_id();
+		$req = get_transient( $key );
+		$id  = is_array( $req ) && isset( $req['id'] ) ? (string) $req['id'] : '';
 		if ( '' === $id ) {
 			wp_send_json_success( array( 'state' => 'gone' ) );
 		}
@@ -1633,7 +1890,8 @@ final class LivePull_Admin {
 		}
 		$state = isset( $res['state'] ) ? sanitize_key( $res['state'] ) : 'gone';
 		if ( 'approved' === $state && ! empty( $res['grant'] ) ) {
-			update_option( 'livepull_full_copy_grant', preg_replace( '/\s+/', '', (string) $res['grant'] ), false );
+			// Plugin files only, for the next hour; kept for this user's updates.
+			set_transient( 'livepull_plugin_grant_' . get_current_user_id(), preg_replace( '/\s+/', '', (string) $res['grant'] ), HOUR_IN_SECONDS - 60 );
 		}
 		if ( 'waiting' !== $state ) {
 			delete_transient( $key );
@@ -1653,7 +1911,7 @@ final class LivePull_Admin {
 		}
 		if ( 'start' === $step ) {
 			delete_transient( $tkey );
-			// A pasted grant code; with one-click approval the code was already kept (left alone here).
+			// The grant code pasted from live (kept until the copy uses it).
 			$pasted = isset( $_POST['grant'] ) ? preg_replace( '/\s+/', '', sanitize_text_field( wp_unslash( $_POST['grant'] ) ) ) : '';
 			if ( '' !== $pasted ) {
 				update_option( 'livepull_full_copy_grant', $pasted, false );

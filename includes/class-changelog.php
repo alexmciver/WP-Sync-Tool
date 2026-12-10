@@ -17,7 +17,7 @@ final class LivePull_Changelog {
 	}
 
 	public static function url() {
-		return admin_url( 'tools.php?page=livepull&view=changes' );
+		return admin_url( 'admin.php?page=livepull&view=changes' );
 	}
 
 	/** "What's new" next to "View details" on the Plugins screen. */
@@ -97,7 +97,7 @@ final class LivePull_Changelog {
 		?>
 		<div class="wrap livepull livepull-changes">
 			<h1><?php esc_html_e( 'What\'s new in LivePull', 'livepull' ); ?> <span class="livepull-version">v<?php echo esc_html( LivePull_Config::VERSION ); ?></span></h1>
-			<p><a href="<?php echo esc_url( admin_url( 'tools.php?page=livepull' ) ); ?>">&larr; <?php esc_html_e( 'Back to LivePull', 'livepull' ); ?></a></p>
+			<p><a href="<?php echo esc_url( admin_url( 'admin.php?page=livepull' ) ); ?>">&larr; <?php esc_html_e( 'Back to LivePull', 'livepull' ); ?></a></p>
 			<?php if ( ! $entries ) : ?>
 				<p><?php esc_html_e( 'The changelog isn\'t included in this copy of the plugin.', 'livepull' ); ?></p>
 			<?php endif; ?>

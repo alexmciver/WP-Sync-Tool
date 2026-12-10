@@ -2,7 +2,7 @@
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Optional, anonymous usage stats. Off until an administrator switches it on (Tools → LivePull
+ * Optional, anonymous usage stats. Off until an administrator switches it on (LivePull
  * → Settings, or `wp livepull stats on`). While it is on, WordPress sends one small message a
  * week to LivePull's author with a random site ID and a few version numbers, so he can see how
  * many sites use which versions. See the "Usage stats" section of the README for the exact list.

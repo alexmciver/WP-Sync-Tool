@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       LivePull
  * Plugin URI:        https://github.com/alexmciver/WP-Sync-Tool
- * Description:       Pull the content your client adds or edits on the live site into your local copy, without overwriting your own work. Install on both sites, then go to Tools → LivePull (or run `wp livepull` in the terminal).
+ * Description:       Pull the content your client adds or edits on the live site into your local copy, without overwriting your own work. Install on both sites, then open LivePull in the admin sidebar (or run `wp livepull` in the terminal).
  * Version:           1.6.0
  * Requires at least: 6.2
  * Requires PHP:      7.4
@@ -38,7 +38,7 @@ if ( LivePull_Migrate::old_plugin_active() ) {
 }
 LivePull_Migrate::maybe_run();
 
-foreach ( array( 'config', 'schema', 'ids', 'logger', 'refs', 'exporter', 'rest', 'client', 'importer', 'backup', 'history', 'puller', 'full', 'health', 'schedule', 'push', 'pusher', 'stats' ) as $livepull_file ) {
+foreach ( array( 'config', 'schema', 'ids', 'logger', 'refs', 'exporter', 'rest', 'client', 'importer', 'backup', 'history', 'puller', 'full', 'health', 'schedule', 'push', 'pusher', 'stats', 'plugins' ) as $livepull_file ) {
 	require_once $livepull_dir . 'class-' . $livepull_file . '.php';
 }
 // Self-updates from GitHub: only in the GitHub download (the WordPress.org version is updated by WordPress.org).
@@ -50,6 +50,11 @@ if ( file_exists( $livepull_dir . 'class-updater.php' ) ) {
 // file, so trusted() is always false and every save goes through wp_kses_post().
 if ( file_exists( $livepull_dir . 'class-unfiltered.php' ) ) {
 	require_once $livepull_dir . 'class-unfiltered.php';
+}
+// Plugin files from live (premium and custom plugins): only in the GitHub download. In the
+// WordPress.org version those plugins are listed on the Plugins tab but updated by hand.
+if ( file_exists( $livepull_dir . 'class-plugin-files.php' ) ) {
+	require_once $livepull_dir . 'class-plugin-files.php';
 }
 
 LivePull_Logger::init();
@@ -73,7 +78,7 @@ register_deactivation_hook(
 	}
 );
 add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), function ( $links ) {
-	array_unshift( $links, '<a href="' . esc_url( admin_url( 'tools.php?page=livepull' ) ) . '">Open LivePull</a>' );
+	array_unshift( $links, '<a href="' . esc_url( admin_url( 'admin.php?page=livepull' ) ) . '">Open LivePull</a>' );
 	return $links;
 } );
 

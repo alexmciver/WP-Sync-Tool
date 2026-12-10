@@ -33,7 +33,7 @@ final class LivePull_Config {
 		return in_array( $r, array( 'live', 'local' ), true ) ? $r : '';
 	}
 
-	/** Constants in wp-config.php win; otherwise the values saved on Tools → LivePull. */
+	/** Constants in wp-config.php win; otherwise the values saved on LivePull. */
 	public static function secret() {
 		return defined( 'LIVEPULL_SECRET' ) ? (string) LIVEPULL_SECRET : (string) get_option( 'livepull_secret', '' );
 	}
@@ -44,7 +44,7 @@ final class LivePull_Config {
 	}
 
 	/**
-	 * Key used when pulling from live. A key pasted on Tools → LivePull wins, so an old
+	 * Key used when pulling from live. A key pasted on LivePull wins, so an old
 	 * LIVEPULL_SECRET line in wp-config.php can't silently override it.
 	 */
 	public static function remote_secret() {
@@ -58,7 +58,7 @@ final class LivePull_Config {
 		}
 		$pasted = trim( (string) get_option( 'livepull_remote_secret', '' ) );
 		if ( '' !== $pasted ) {
-			return array( $pasted, 'the key pasted on Tools → LivePull' );
+			return array( $pasted, 'the key pasted on the LivePull screen' );
 		}
 		if ( defined( 'LIVEPULL_SECRET' ) ) {
 			return array( (string) LIVEPULL_SECRET, 'LIVEPULL_SECRET in wp-config.php' );
@@ -136,7 +136,7 @@ final class LivePull_Config {
 
 	/**
 	 * Optional kinds of content. Live always records them; each local site chooses whether to
-	 * accept them (Tools → LivePull → Settings).
+	 * accept them (LivePull → Settings).
 	 */
 	public static function optional_groups() {
 		return array(
@@ -687,13 +687,19 @@ final class LivePull_Config {
 				object_id bigint(20) unsigned NOT NULL DEFAULT 0,
 				action varchar(10) NOT NULL,
 				source varchar(10) NOT NULL DEFAULT 'local',
+				user_id bigint(20) unsigned NOT NULL DEFAULT 0,
 				created_at datetime NOT NULL,
 				PRIMARY KEY  (id),
 				KEY sync_id (sync_id),
-				KEY source_id (source, id)
+				KEY source_id (source, id),
+				KEY source_user (source, user_id, id)
 			) {$charset};"
 		);
 		self::site_key();
+		if ( ! get_option( 'livepull_users_since' ) ) {
+			// From now on each change records who made it (changes before this say "not recorded").
+			update_option( 'livepull_users_since', gmdate( 'Y-m-d H:i:s' ), false );
+		}
 		if ( ! get_option( 'livepull_installed' ) ) {
 			global $wpdb;
 			$first = $wpdb->get_var( $wpdb->prepare( 'SELECT MIN(created_at) FROM %i', $table ) );

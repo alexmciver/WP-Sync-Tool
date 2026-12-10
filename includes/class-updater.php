@@ -8,7 +8,7 @@ defined( 'ABSPATH' ) || exit;
  * Each release on github.com/alexmciver/WP-Sync-Tool carries a livepull.zip asset,
  * built automatically by the repo's GitHub Action when the version number changes.
  *
- * By default an update is announced (Tools → LivePull, Plugins, Dashboard → Updates) and
+ * By default an update is announced (LivePull, Plugins, Dashboard → Updates) and
  * installed when you click "Update now". WordPress's own "Enable auto-updates" link on the
  * Plugins screen still works if you want it hands-off for a particular site.
  *

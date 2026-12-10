@@ -1683,10 +1683,321 @@ switch ( $phase ) {
 		t_eq( $del, 0, 'and its comments aren\'t recorded as deleted here either' );
 		t_ok( ! isset( LivePull_Importer::locally_changed()[ 'post:' . t_load( 'push_u' )['sid'] ] ), 'emptying the Bin of something live deleted isn\'t a change here' );
 		break;
-	/* ---------------------------------- W. One-click approval of Copy everything */
-	case 'w_ask': // staging: ask live; the link must point at live's LivePull screen
+	/* ------------------------------------------- AA. Who changed what (live → staging) */
+	case 'aa_live': // live: Steve edits one page, the admin another; an old change has no user
+		$steve = username_exists( 'steve' ) ? (int) username_exists( 'steve' ) : wp_insert_user( array( 'user_login' => 'steve', 'user_pass' => wp_generate_password(), 'display_name' => 'Steve Smith', 'role' => 'editor', 'user_email' => 'steve@example.com' ) );
+		wp_set_current_user( $steve );
+		$a = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'AA Steve page', 'post_content' => 'v1' ) );
+		wp_update_post( array( 'ID' => $a, 'post_content' => 'v2 by Steve' ) );
+		wp_set_current_user( 1 );
+		$b = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'AA Admin page' ) );
+		wp_set_current_user( $steve );
+		$c = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'AA Both page' ) );
+		wp_set_current_user( 1 );
+		wp_update_post( array( 'ID' => $c, 'post_content' => 'admin touched it after' ) );
+		global $wpdb;
+		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT user_id FROM %i WHERE object_type = %s AND object_id = %d AND source = %s ORDER BY id DESC LIMIT 1', LivePull_Config::table(), 'post', $a, 'local' ) );
+		t_eq( $row ? (int) $row->user_id : -1, (int) $steve, 'AA: live records who made a change' );
+		t_save( 'aa', array( 'a' => LivePull_Ids::for_post( $a ), 'b' => LivePull_Ids::for_post( $b ), 'c' => LivePull_Ids::for_post( $c ), 'steve' => (int) $steve, 'a_id' => $a ) );
+		break;
+	case 'aa_preview': // staging: the preview says who changed each item
+		$st = LivePull_Puller::start( array( 'dry_run' => true ) );
+		while ( ! is_wp_error( $st ) && ! $st['done'] ) {
+			$st = LivePull_Puller::step( $st, 0 );
+		}
+		$aa = t_load( 'aa' );
+		$p  = is_wp_error( $st ) ? array() : $st['preview'];
+		t_eq( isset( $p[ 'post:' . $aa['a'] ]['by'] ) ? $p[ 'post:' . $aa['a'] ]['by'] : '(none)', 'Steve Smith', 'AA: the preview says Steve Smith changed his page' );
+		t_eq( isset( $p[ 'post:' . $aa['b'] ]['by'] ) ? $p[ 'post:' . $aa['b'] ]['by'] : '(none)', 'admin', 'AA: and that the admin changed the other' );
+		t_ok( isset( $p[ 'post:' . $aa['c'] ]['by_all'] ) && in_array( 'Steve Smith', $p[ 'post:' . $aa['c'] ]['by_all'], true ) && 'admin' === $p[ 'post:' . $aa['c'] ]['by'], 'AA: a page Steve edited and the admin touched after still counts as Steve\'s' );
+		break;
+	case 'aa_by_pulled': // staging, after `pull --by="Steve Smith"`: only Steve's change came across
+		$aa = t_load( 'aa' );
+		$ma = LivePull_Ids::map( 'post' );
+		t_ok( isset( $ma[ $aa['a'] ] ) && 'v2 by Steve' === get_post_field( 'post_content', $ma[ $aa['a'] ] ), 'AA: pulling only Steve\'s changes brings his page' );
+		t_ok( ! isset( $ma[ $aa['b'] ] ) && isset( LivePull_Puller::held()[ 'post:' . $aa['b'] ] ), 'AA: and holds back the admin\'s change for later' );
+		t_ok( isset( $ma[ $aa['c'] ] ), 'AA: and brings the page Steve and the admin both edited' );
+		break;
+	case 'aa_all_pulled': // staging, after a normal pull with --include-held=all: the rest came too
+		$aa = t_load( 'aa' );
+		$ma = LivePull_Ids::map( 'post' );
+		t_ok( isset( $ma[ $aa['b'] ] ) && ! isset( LivePull_Puller::held()[ 'post:' . $aa['b'] ] ), 'AA: the held-back change comes with the next pull' );
+		break;
+	case 'aa_log': // live: the change log shows who, and links to what changed
+		$aa = t_load( 'aa' );
+		if ( ! class_exists( 'LivePull_Admin' ) ) {
+			require_once WP_PLUGIN_DIR . '/livepull/includes/class-admin.php';
+		}
+		$m  = new ReflectionMethod( 'LivePull_Admin', 'recent_changes' );
+		$m->setAccessible( true );
+		$_GET['lp_by'] = (string) $aa['steve'];
+		ob_start();
+		$m->invoke( null );
+		$html = ob_get_clean();
+		unset( $_GET['lp_by'] );
+		t_ok( false !== strpos( $html, 'Steve Smith' ) && false !== strpos( $html, 'AA Steve page' ), 'AA: the change log shows Steve\'s change' );
+		t_ok( false === strpos( $html, 'AA Admin page' ), 'AA: filtered to Steve, it leaves out other people\'s changes' );
+		t_ok( (bool) preg_match( '#revision\.php\?revision=\d+#', $html ), 'AA: with a link to WordPress\'s before-and-after view' );
+		global $wpdb;
+		$wpdb->insert( LivePull_Config::table(), array( 'object_type' => 'post', 'sync_id' => $aa['a'], 'object_id' => $aa['a_id'], 'action' => 'upsert', 'source' => 'local', 'user_id' => 0, 'created_at' => current_time( 'mysql', true ) ) );
+		delete_transient( 'livepull_log_people' );
+		ob_start();
+		$m->invoke( null );
+		$all = ob_get_clean();
+		t_ok( false !== strpos( $all, 'AA Admin page' ) && false !== strpos( $all, '>automatic<' ), 'AA: unfiltered it lists everyone, and a change with no person since 1.6.0 says "automatic"' );
+		break;
+	case 'ab_replay': // either: a batch of copied rows written twice (after a timeout) isn't an error
+		global $wpdb;
+		$t = $wpdb->prefix . 'lpulltmp_replaytest';
+		$wpdb->query( "DROP TABLE IF EXISTS {$t}" ); // phpcs:ignore
+		$wpdb->query( "CREATE TABLE {$t} ( id bigint unsigned NOT NULL, v varchar(20), PRIMARY KEY (id) )" ); // phpcs:ignore
+		$rows = array( array( 4, 'a' ), array( 5, 'b' ) );
+		$put  = function ( $rows ) use ( $t ) {
+			$f = LivePull_Schema::forget( $t, array( 'id' ), array( 'id', 'v' ), $rows );
+			return true === $f ? LivePull_Schema::insert( $t, array( 'id', 'v' ), $rows ) : $f;
+		};
+		$one  = $put( $rows );
+		$two  = $put( array( array( 4, 'a2' ), array( 5, 'b' ) ) );
+		t_ok( true === $one && true === $two && 2 === (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$t}" ) && 'a2' === $wpdb->get_var( "SELECT v FROM {$t} WHERE id = 4" ), 'AB: Copy everything can write the same batch twice (after a timeout) without "Duplicate entry", keeping the latest' ); // phpcs:ignore
+		$wpdb->query( "CREATE TABLE {$t}2 ( a varchar(10) NOT NULL, b int NOT NULL, v varchar(20), PRIMARY KEY (a,b) )" ); // phpcs:ignore
+		$f2 = LivePull_Schema::forget( $t . '2', array( 'a', 'b' ), array( 'a', 'b', 'v' ), array( array( 'x', 1, 'q' ) ) );
+		$i2 = LivePull_Schema::insert( $t . '2', array( 'a', 'b', 'v' ), array( array( 'x', 1, 'q' ) ) );
+		$f3 = LivePull_Schema::forget( $t . '2', array( 'a', 'b' ), array( 'a', 'b', 'v' ), array( array( 'x', 1, 'q' ) ) );
+		$i3 = LivePull_Schema::insert( $t . '2', array( 'a', 'b', 'v' ), array( array( 'x', 1, 'q' ) ) );
+		t_ok( true === $f2 && true === $i2 && true === $f3 && true === $i3 && 1 === (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$t}2" ), 'AB: and for tables keyed on two columns' ); // phpcs:ignore
+		$wpdb->query( "DROP TABLE IF EXISTS {$t}2" ); // phpcs:ignore
+		$wpdb->query( "DROP TABLE IF EXISTS {$t}" ); // phpcs:ignore
+		break;
+	case 'aa_old_table': // either: a log table from before 1.6.0 (no user column) is brought up to date
+		global $wpdb;
+		$t = LivePull_Config::table();
+		$wpdb->query( "ALTER TABLE {$t} DROP COLUMN user_id" ); // phpcs:ignore
+		wp_set_current_user( 1 );
+		$id = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'draft', 'post_title' => 'AA after old table' ) );
+		$col = $wpdb->get_var( $wpdb->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $t, 'user_id' ) );
+		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT user_id FROM %i WHERE object_type = %s AND object_id = %d ORDER BY id DESC LIMIT 1', $t, 'post', $id ) );
+		t_ok( $col && $row && 1 === (int) $row->user_id, 'AA: an old log table gets the user column and the change is still recorded' );
+		wp_delete_post( $id, true );
+		break;
+
+	/* ------------------------------------------------ Y. Plugins in line with live */
+	case 'y_setup': // both sites: a custom plugin at different versions, one only on live, one "from WordPress.org"
+		$mk = function ( $folder, $ver, $extra = array() ) {
+			$dir = WP_PLUGIN_DIR . '/' . $folder;
+			wp_mkdir_p( $dir );
+			file_put_contents( $dir . '/' . $folder . '.php', "<?php\n/**\n * Plugin Name: " . ucwords( str_replace( '-', ' ', $folder ) ) . "\n * Version: $ver\n */\n" );
+			foreach ( $extra as $f => $c ) {
+				wp_mkdir_p( dirname( $dir . '/' . $f ) );
+				file_put_contents( $dir . '/' . $f, $c );
+			}
+		};
+		$single = function ( $ver ) {
+			file_put_contents( WP_PLUGIN_DIR . '/lp-single.php', "<?php\n/**\n * Plugin Name: Lp Single\n * Version: $ver\n */\n" );
+		};
+		if ( 'live' === $arg ) {
+			$mk( 'lp-test-plugin', '1.1', array( 'inc/new.php' => '<?php // added in 1.1', '.git/config' => 'secret', 'debug.log' => 'log', 'storage/export.sql' => 'DB', '.env' => 'KEY=1', 'backups/site.zip' => 'zip', 'error_log' => 'err', 'vendor/psr/log/Logger.php' => '<?php // code', 'src/Cache/Purge.php' => '<?php // code', 'cache/Boot.php' => '<?php // code', 'assets/data.csv' => 'a,b' ) );
+			$mk( 'lp-nover', '1.0' );
+			$mk( 'lp-restore', '2.0' );
+			$single( '2.0' );
+			$mk( 'lp-git-plugin', '2.0' );
+			$mk( 'lp-newer', '1.0' );
+			$mk( 'lp-only-live', '2.0' );
+			$mk( 'lp-org-plugin', '3.0' );
+			wp_clean_plugins_cache( true );
+			t_ok( null === activate_plugin( 'lp-test-plugin/lp-test-plugin.php' ), 'Y: test plugin switched on at live' );
+			$t = (object) array( 'response' => array(), 'no_update' => array( 'lp-org-plugin/lp-org-plugin.php' => (object) array( 'slug' => 'lp-org-plugin', 'url' => 'https://wordpress.org/plugins/lp-org-plugin/', 'package' => 'https://downloads.wordpress.org/plugin/lp-org-plugin.3.0.zip' ) ), 'last_checked' => time() );
+			set_site_transient( 'update_plugins', $t );
+		} else {
+			$mk( 'lp-test-plugin', '1.0', array( 'inc/old.php' => '<?php // only in 1.0' ) );
+			$mk( 'lp-org-plugin', '2.9' );
+			$single( '1.0' );
+			$mk( 'lp-git-plugin', '1.0', array( '.git/HEAD' => 'ref: refs/heads/main' ) );
+			$mk( 'lp-newer', '2.0' );
+			wp_mkdir_p( WP_PLUGIN_DIR . '/lp-nover' );
+			file_put_contents( WP_PLUGIN_DIR . '/lp-nover/lp-nover.php', "<?php\n/**\n * Plugin Name: Lp Nover\n */\n// custom, no version\n" );
+			$mk( 'lp-restore', '1.0', array( 'keep.php' => '<?php // only here' ) );
+		}
+		break;
+	case 'y_compare': // staging: the list shows exactly what differs
+		$rows = LivePull_Plugins::compare();
+		$by   = array();
+		foreach ( is_wp_error( $rows ) ? array() : $rows as $r ) {
+			$by[ $r['file'] ] = $r;
+		}
+		t_ok( ! is_wp_error( $rows ), 'Y: live lists its plugins' . ( is_wp_error( $rows ) ? ': ' . $rows->get_error_message() : '' ) );
+		$t = isset( $by['lp-test-plugin/lp-test-plugin.php'] ) ? $by['lp-test-plugin/lp-test-plugin.php'] : array();
+		t_ok( $t && '1.0' === $t['here'] && '1.1' === $t['live'] && 'live' === $t['source'] && $t['live_active'] && 'differs' === $t['state'], 'Y: a plugin at another version on live is listed (1.0 here, 1.1 on live, from live\'s files)' );
+		$o = isset( $by['lp-only-live/lp-only-live.php'] ) ? $by['lp-only-live/lp-only-live.php'] : array();
+		t_ok( $o && '' === $o['here'] && 'missing' === $o['state'] && ! $o['live_active'], 'Y: a plugin only on live is listed as not installed here' );
+		$g = isset( $by['lp-org-plugin/lp-org-plugin.php'] ) ? $by['lp-org-plugin/lp-org-plugin.php'] : array();
+		t_ok( $g && 'org' === $g['source'] && 'lp-org-plugin' === $g['org_slug'], 'Y: a plugin WordPress.org updates is marked as coming from WordPress.org' );
+		$lp = false;
+		foreach ( $by as $f => $r ) {
+			$lp = $lp || false !== strpos( $f, 'livepull' );
+		}
+		t_ok( ! $lp, 'Y: LivePull itself is never listed' );
+		t_ok( ! isset( $by['woocommerce/woocommerce.php'] ), 'Y: plugins at the same version aren\'t listed' );
+		$gi = isset( $by['lp-git-plugin/lp-git-plugin.php'] ) ? $by['lp-git-plugin/lp-git-plugin.php'] : array();
+		t_ok( $gi && '' !== $gi['blocked'] && $gi['git'], 'Y: a plugin kept in Git here is listed but can\'t be updated' );
+		$nw = isset( $by['lp-newer/lp-newer.php'] ) ? $by['lp-newer/lp-newer.php'] : array();
+		t_ok( $nw && $nw['newer_here'], 'Y: a plugin newer here is marked (live\'s would be a downgrade)' );
+		$sg = isset( $by['lp-single.php'] ) ? $by['lp-single.php'] : array();
+		t_ok( $sg && '1.0' === $sg['here'] && '2.0' === $sg['live'], 'Y: a single-file plugin is listed' );
+		t_ok( LivePull_Plugin_Files::left_out( 'storage/export.sql' ) && LivePull_Plugin_Files::left_out( '.env' ) && LivePull_Plugin_Files::left_out( 'error_log' ) && LivePull_Plugin_Files::left_out( 'backups/site.zip' ) && ! LivePull_Plugin_Files::left_out( 'backups/a.php' ) && ! LivePull_Plugin_Files::left_out( 'vendor/psr/log/LoggerInterface.php' ) && ! LivePull_Plugin_Files::left_out( 'inc/Engine/Cache/Purge.php' ) && ! LivePull_Plugin_Files::left_out( 'assets/cache/data.json' ) && LivePull_Plugin_Files::left_out( 'cache/page.html' ) && LivePull_Plugin_Files::left_out( 'keys/private.pem' ) && LivePull_Plugin_Files::left_out( 'vendor/x/.git/HEAD' ) && LivePull_Plugin_Files::left_out( 'x/debug.log' ) && ! LivePull_Plugin_Files::left_out( 'inc/new.php' ) && ! LivePull_Plugin_Files::left_out( 'assets/app.js' ), 'Y: data and secret files (dumps, logs, backups, .env, keys) are never sent; code, including in vendor/cache folders, is' );
+		t_eq( LivePull_Plugins::org_url( 'akismet', '5.3' ), 'https://downloads.wordpress.org/plugin/akismet.5.3.zip', 'Y: WordPress.org download address' );
+		break;
+	case 'y_refused': // staging: without approval nothing changes, and live refuses the files
+		$r = LivePull_Plugins::update( 'lp-test-plugin/lp-test-plugin.php', '' );
+		t_ok( is_wp_error( $r ) && 'livepull_plugin_needs_approval' === $r->get_error_code(), 'Y: a plugin from live\'s files needs approval first' );
+		$d = get_plugin_data( WP_PLUGIN_DIR . '/lp-test-plugin/lp-test-plugin.php', false, false );
+		t_eq( $d['Version'], '1.0', 'Y: and nothing was changed' );
+		$tmp = get_temp_dir() . 'lp-y.zip';
+		$z   = LivePull_Puller::client()->get_file( 'plugin-zip', array( 'plugin' => 'lp-test-plugin/lp-test-plugin.php' ), $tmp );
+		t_ok( is_wp_error( $z ) && ! file_exists( $tmp ), 'Y: live won\'t send plugin files with just the connection key' );
+		$z = LivePull_Puller::client()->with_header( 'X-LivePull-Plugin-Files', 'wrongwrongwrongwrong' )->get_file( 'plugin-zip', array( 'plugin' => 'lp-test-plugin/lp-test-plugin.php' ), $tmp );
+		t_ok( is_wp_error( $z ), 'Y: or with a wrong grant code' );
+		t_ok( ! LivePull_Plugins::valid_file( '../wp-config.php' ) && ! LivePull_Plugins::valid_file( 'a/../../b.php' ) && ! LivePull_Plugins::valid_file( 'x/y/z.php' ) && LivePull_Plugins::valid_file( 'akismet/akismet.php' ), 'Y: only real plugin file names are accepted' );
+		break;
+	case 'y_ask': // staging: ask for plugin-files approval
+		$r = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url(), 'purpose' => 'plugins' ) );
+		t_ok( ! is_wp_error( $r ) && ! empty( $r['id'] ), 'Y: live takes a request for plugin files' );
+		t_save( 'w_req', array( 'id' => is_wp_error( $r ) ? '' : $r['id'] ) );
+		break;
+	case 'y_live_box': // live: the approval box says plugin files, not a full copy
+		$q = get_option( 'livepull_full_copy_request' );
+		t_eq( is_array( $q ) ? $q['purpose'] : '', 'plugins', 'Y: the request on live is for plugin files' );
+		break;
+	case 'y_collect': // staging: the approved grant is for plugin files only
+		$st = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => t_load( 'w_req' )['id'] ) );
+		t_ok( ! is_wp_error( $st ) && 'approved' === $st['state'] && ! empty( $st['grant'] ), 'Y: once approved, staging gets a plugin-files grant' );
+		$grant = is_wp_error( $st ) ? '' : (string) $st['grant'];
+		$c     = new LivePull_Client( LivePull_Config::remote(), LivePull_Config::remote_secret() );
+		$c->with_full_grant( $grant );
+		t_ok( is_wp_error( $c->get( 'db-tables' ) ), 'Y: a plugin-files grant can\'t copy the database' );
+		$tmp = get_temp_dir() . 'lp-y2.zip';
+		$bad = LivePull_Puller::client()->with_header( 'X-LivePull-Plugin-Files', $grant )->get_file( 'plugin-zip', array( 'plugin' => '../wp-config.php' ), $tmp );
+		t_ok( is_wp_error( $bad ) && ! file_exists( $tmp ), 'Y: live refuses anything that isn\'t an installed plugin' );
+		t_save( 'y_grant', array( 'grant' => $grant ) );
+		break;
+	case 'y_update': // staging: bring them in line
+		$grant = t_load( 'y_grant' )['grant'];
+		$r     = LivePull_Plugins::update( 'lp-test-plugin/lp-test-plugin.php', $grant );
+		t_ok( ! is_wp_error( $r ), 'Y: updated from live\'s files' . ( is_wp_error( $r ) ? ': ' . $r->get_error_message() : '' ) );
+		wp_clean_plugins_cache( true );
+		$d   = get_plugin_data( WP_PLUGIN_DIR . '/lp-test-plugin/lp-test-plugin.php', false, false );
+		$dir = WP_PLUGIN_DIR . '/lp-test-plugin';
+		t_eq( $d['Version'], '1.1', 'Y: the plugin here is now live\'s version' );
+		t_ok( file_exists( $dir . '/inc/new.php' ) && ! file_exists( $dir . '/inc/old.php' ), 'Y: with exactly live\'s files (old ones gone)' );
+		t_ok( ! file_exists( $dir . '/.git/config' ) && ! file_exists( $dir . '/debug.log' ) && ! file_exists( $dir . '/storage/export.sql' ) && ! file_exists( $dir . '/.env' ) && ! file_exists( $dir . '/backups/site.zip' ) && ! file_exists( $dir . '/error_log' ), 'Y: but none of live\'s data files (.git, logs, dumps, backups, .env)' );
+		t_ok( file_exists( $dir . '/vendor/psr/log/Logger.php' ) && file_exists( $dir . '/src/Cache/Purge.php' ) && file_exists( $dir . '/cache/Boot.php' ) && file_exists( $dir . '/assets/data.csv' ), 'Y: all of the plugin\'s code arrives, even in folders called log or cache' );
+		t_ok( is_plugin_active( 'lp-test-plugin/lp-test-plugin.php' ), 'Y: and it\'s switched on, as on live' );
+		$bk = is_wp_error( $r ) ? '' : LivePull_Config::work_dir( 'plugin-backups' ) . '/' . $r['backup'];
+		$ok = false;
+		if ( $bk && file_exists( $bk ) ) {
+			$z = new ZipArchive();
+			$z->open( $bk );
+			$ok = false !== $z->locateName( 'lp-test-plugin/inc/old.php' ) && false !== strpos( (string) $z->getFromName( 'lp-test-plugin/lp-test-plugin.php' ), 'Version: 1.0' );
+			$z->close();
+		}
+		t_ok( $ok, 'Y: the version that was here (1.0) is backed up' );
+		$r2 = LivePull_Plugins::update( 'lp-only-live/lp-only-live.php', $grant );
+		wp_clean_plugins_cache( true );
+		t_ok( ! is_wp_error( $r2 ) && file_exists( WP_PLUGIN_DIR . '/lp-only-live/lp-only-live.php' ) && ! is_plugin_active( 'lp-only-live/lp-only-live.php' ), 'Y: a plugin only on live is installed, and left off as on live' );
+		$r3 = LivePull_Plugins::update( 'lp-org-plugin/lp-org-plugin.php', $grant );
+		wp_clean_plugins_cache( true );
+		$d3 = get_plugin_data( WP_PLUGIN_DIR . '/lp-org-plugin/lp-org-plugin.php', false, false );
+		t_ok( ! is_wp_error( $r3 ) && '3.0' === $d3['Version'], 'Y: a version WordPress.org doesn\'t have comes from live\'s files instead' . ( is_wp_error( $r3 ) ? ': ' . $r3->get_error_message() : '' ) );
+		$r4 = LivePull_Plugins::update( 'lp-single.php', $grant );
+		wp_clean_plugins_cache( true );
+		$d4 = get_plugin_data( WP_PLUGIN_DIR . '/lp-single.php', false, false );
+		$dup = array_filter( array_keys( get_plugins() ), function ( $f ) { return 'lp-single.php' === basename( $f ) && 'lp-single.php' !== $f; } );
+		t_ok( ! is_wp_error( $r4 ) && '2.0' === $d4['Version'] && ! $dup, 'Y: a single-file plugin is replaced in place (no second copy)' . ( is_wp_error( $r4 ) ? ': ' . $r4->get_error_message() : '' ) );
+		$r6 = LivePull_Plugins::update( 'lp-nover/lp-nover.php', $grant );
+		t_ok( ! is_wp_error( $r6 ) && '' !== $r6['backup'] && file_exists( LivePull_Config::work_dir( 'plugin-backups' ) . '/' . $r6['backup'] ), 'Y: a plugin here with no version number is still backed up first' );
+		$fail = function () {
+			return new WP_Error( 'lp_test_fail', 'Simulated failure after copying.' );
+		};
+		add_filter( 'upgrader_post_install', $fail );
+		$r7 = LivePull_Plugins::update( 'lp-restore/lp-restore.php', $grant );
+		remove_filter( 'upgrader_post_install', $fail );
+		wp_clean_plugins_cache( true );
+		$d7 = get_plugin_data( WP_PLUGIN_DIR . '/lp-restore/lp-restore.php', false, false );
+		t_ok( is_wp_error( $r7 ) && '1.0' === $d7['Version'] && file_exists( WP_PLUGIN_DIR . '/lp-restore/keep.php' ) && false !== strpos( $r7->get_error_message(), 'put back' ), 'Y: if installing fails, the version that was here is put back' . ( is_wp_error( $r7 ) ? ' (' . $r7->get_error_message() . ')' : '' ) );
+		$r5 = LivePull_Plugins::update( 'lp-git-plugin/lp-git-plugin.php', $grant );
+		$d5 = get_plugin_data( WP_PLUGIN_DIR . '/lp-git-plugin/lp-git-plugin.php', false, false );
+		t_ok( is_wp_error( $r5 ) && '1.0' === $d5['Version'] && file_exists( WP_PLUGIN_DIR . '/lp-git-plugin/.git/HEAD' ), 'Y: a plugin kept in Git here is left alone' );
+		$rows = LivePull_Plugins::compare();
+		$left = is_wp_error( $rows ) ? array( 'error' ) : array_diff( wp_list_pluck( $rows, 'file' ), array( 'lp-git-plugin/lp-git-plugin.php', 'lp-newer/lp-newer.php', 'lp-restore/lp-restore.php' ) );
+		t_eq( count( $left ), 0, 'Y: afterwards only the Git, newer-here and failed plugins differ from live' );
+		$h = LivePull_History::all();
+		t_ok( $h && 'plugins' === $h[0]['kind'], 'Y: each update is in History' );
+		$again = LivePull_Plugins::update( 'lp-test-plugin/lp-test-plugin.php', $grant );
+		t_ok( is_wp_error( $again ) && 'livepull_plugin_same' === $again->get_error_code(), 'Y: a plugin that already matches isn\'t reinstalled' );
+		break;
+	case 'y_bad_zip': // staging: a zip that would unpack somewhere else is refused
+		$tmp = get_temp_dir() . 'lp-y3.zip';
+		$z   = new ZipArchive();
+		$z->open( $tmp, ZipArchive::CREATE | ZipArchive::OVERWRITE );
+		$z->addFromString( 'other-folder/other-folder.php', '<?php' );
+		$z->close();
+		$m = new ReflectionMethod( 'LivePull_Plugins', 'check_zip' );
+		$m->setAccessible( true );
+		t_ok( is_wp_error( $m->invoke( null, $tmp, 'lp-test-plugin/lp-test-plugin.php' ) ), 'Y: a download that unpacks to another folder isn\'t installed' );
+		$z->open( $tmp, ZipArchive::CREATE | ZipArchive::OVERWRITE );
+		$z->addFromString( 'lp-test-plugin/../../evil.php', '<?php' );
+		$z->close();
+		t_ok( is_wp_error( $m->invoke( null, $tmp, 'lp-test-plugin/lp-test-plugin.php' ) ), 'Y: nor one with ../ paths' );
+		wp_delete_file( $tmp );
+		break;
+	case 'y_git_above': // staging: the whole site in Git leaves every plugin alone
+		$g = untrailingslashit( ABSPATH ) . '/.git';
+		wp_mkdir_p( $g );
+		$rows = LivePull_Plugins::compare();
+		$open = is_wp_error( $rows ) ? array( 'error' ) : array_filter( $rows, function ( $x ) { return '' === $x['blocked']; } );
+		t_ok( ! is_wp_error( $rows ) && $rows && ! $open, 'Y: with the whole site kept in Git, no plugin can be updated here' );
+		file_put_contents( untrailingslashit( ABSPATH ) . '/.gitignore', "# site repo\n/wp-content/plugins/*\n!/wp-content/plugins/lp-test-plugin/\n" );
+		$rows = LivePull_Plugins::compare();
+		$by   = is_wp_error( $rows ) ? array() : array_column( $rows, 'blocked', 'file' );
+		t_ok( isset( $by['lp-restore/lp-restore.php'] ) && '' === $by['lp-restore/lp-restore.php'] && isset( $by['lp-git-plugin/lp-git-plugin.php'] ) && '' !== $by['lp-git-plugin/lp-git-plugin.php'], 'Y: but plugins the site\'s .gitignore leaves out can still be updated (a plugin with its own Git folder still can\'t)' );
+		wp_delete_file( untrailingslashit( ABSPATH ) . '/.gitignore' );
+		LivePull_Config::fs()->delete( $g, true );
+		break;
+	case 'y_revoke': // live: switching approvals off cancels a plugin-files approval too
+		$g = LivePull_Plugin_Files::grant();
+		t_ok( LivePull_Plugin_Files::accept_grant( $g ), 'Y: a fresh plugin-files grant works' );
 		LivePull_Full::revoke();
-		$r = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url() ) );
+		t_ok( ! LivePull_Plugin_Files::accept_grant( $g ), 'Y: "Switch off" on live cancels it' );
+		break;
+	case 'y_cleanup': // both: remove the test plugins
+		foreach ( array( 'lp-test-plugin', 'lp-only-live', 'lp-org-plugin', 'lp-git-plugin', 'lp-newer', 'lp-nover', 'lp-restore' ) as $f ) {
+			deactivate_plugins( $f . '/' . $f . '.php', true );
+			LivePull_Config::fs()->delete( WP_PLUGIN_DIR . '/' . $f, true );
+		}
+		deactivate_plugins( 'lp-single.php', true );
+		wp_delete_file( WP_PLUGIN_DIR . '/lp-single.php' );
+		delete_site_transient( 'update_plugins' );
+		break;
+	case 'z_unsaved': // staging: an Elementor autosave newer than its page is flagged in the push list
+		$id = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Z autosaved page' ) );
+		wp_set_current_user( 1 );
+		$doc = \Elementor\Plugin::$instance->documents->get( $id );
+		$doc->save( array( 'elements' => array() ) );
+		$before = LivePull_Pusher::unsaved_edits();
+		sleep( 1 );
+		$doc->get_autosave( 0, true )->save( array( 'elements' => array( array( 'id' => 'z1', 'elType' => 'container', 'elements' => array() ) ) ) );
+		$after = LivePull_Pusher::unsaved_edits();
+		t_ok( ! in_array( 'Z autosaved page', $before, true ) && in_array( 'Z autosaved page', $after, true ), 'Z: a page with only an autosaved Elementor change is flagged in Push to live' );
+		$doc->save( array( 'elements' => array( array( 'id' => 'z1', 'elType' => 'container', 'elements' => array() ) ) ) );
+		t_ok( ! in_array( 'Z autosaved page', LivePull_Pusher::unsaved_edits(), true ), 'Z: and not once it\'s saved with Update' );
+		t_ok( isset( LivePull_Importer::locally_changed()[ 'post:' . LivePull_Ids::for_post( $id ) ] ), 'Z: a saved Elementor change is in the push list' );
+		break;
+
+	/* ---------------------------------- W. One-click approval of Copy everything */
+	case 'w_ask': // staging: ask live (plugin files); the link must point at live's LivePull screen
+		LivePull_Full::revoke();
+		$cp = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url(), 'purpose' => 'copy' ) );
+		t_ok( is_wp_error( $cp ) && false !== strpos( $cp->get_error_message(), 'grant code' ), 'W: Copy everything can\'t be approved by request: it needs a grant code made on live' );
+		$r = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url(), 'purpose' => 'plugins' ) );
 		t_ok( ! is_wp_error( $r ) && ! empty( $r['id'] ) && false !== strpos( (string) $r['approve_url'], 'page=livepull' ) && false !== strpos( (string) $r['approve_url'], 'livepull_approve=' ), 'W: live gives a request and an approval link' );
 		$st = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => is_wp_error( $r ) ? '' : $r['id'] ) );
 		t_eq( is_wp_error( $st ) ? 'error' : $st['state'], 'waiting', 'W: until someone approves it, the request is waiting' );
@@ -1707,13 +2018,13 @@ switch ( $phase ) {
 	case 'w_collect': // staging: collect the grant once, and use it
 		$id = t_load( 'w_req' )['id'];
 		$st = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => $id ) );
-		t_ok( ! is_wp_error( $st ) && 'approved' === $st['state'] && ! empty( $st['grant'] ), 'W: once approved, staging gets a grant code' );
+		t_ok( ! is_wp_error( $st ) && 'approved' === $st['state'] && ! empty( $st['grant'] ), 'W: once approved, staging gets a plugin-files grant' );
 		$again = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => $id ) );
 		t_ok( ! is_wp_error( $again ) && 'gone' === $again['state'] && empty( $again['grant'] ), 'W: and only once' );
 		$c = new LivePull_Client( LivePull_Config::remote(), LivePull_Config::remote_secret() );
 		$c->with_full_grant( is_wp_error( $st ) ? '' : (string) $st['grant'] );
 		$tables = $c->get( 'db-tables' );
-		t_ok( ! is_wp_error( $tables ), 'W: the grant code lets the copy start' . ( is_wp_error( $tables ) ? ': ' . $tables->get_error_message() : '' ) );
+		t_ok( is_wp_error( $tables ), 'W: an approval never lets a site copy the database' );
 		break;
 	case 'w_late': // live: the approval is older than the collection window
 		$q = get_option( 'livepull_full_copy_request' );

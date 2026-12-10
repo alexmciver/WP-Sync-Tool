@@ -283,6 +283,48 @@ final class LivePull_Schema {
 	}
 
 	/**
+	 * Remove rows that have the same key as any of these rows, so writing them again (a page
+	 * repeated after a timeout) replaces them instead of failing with "Duplicate entry".
+	 *
+	 * @param string   $table Table.
+	 * @param string[] $keys  Primary key columns.
+	 * @param string[] $cols  Columns, in the order of each row's values.
+	 * @param array[]  $rows  Rows (lists of values).
+	 * @return true|WP_Error
+	 */
+	public static function forget( $table, array $keys, array $cols, array $rows ) {
+		global $wpdb;
+		$at = array();
+		foreach ( $keys as $k ) {
+			$i = array_search( $k, $cols, true );
+			if ( false === $i ) {
+				return true; // Key not in the rows: nothing to match on.
+			}
+			$at[] = $i;
+		}
+		if ( ! $at || ! $rows ) {
+			return true;
+		}
+		$one = '(' . implode( ',', array_fill( 0, count( $at ), '%s' ) ) . ')';
+		foreach ( array_chunk( $rows, 500 ) as $chunk ) {
+			$args = array_merge( array( $table ), $keys );
+			foreach ( $chunk as $row ) {
+				$row = array_values( $row );
+				foreach ( $at as $i ) {
+					$args[] = (string) $row[ $i ];
+				}
+			}
+			$sql = 'DELETE FROM %i WHERE (' . implode( ',', array_fill( 0, count( $keys ), '%i' ) ) . ') IN (' . implode( ',', array_fill( 0, count( $chunk ), $one ) ) . ')';
+			// $sql is placeholders only (%i, %s); every name and value is in the arguments.
+			$ok = $wpdb->query( $wpdb->prepare( $sql, $args ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+			if ( false === $ok ) {
+				return new WP_Error( 'livepull_insert', 'Writing ' . $table . ' failed: ' . $wpdb->last_error );
+			}
+		}
+		return true;
+	}
+
+	/**
 	 * Add rows to $table. Each value is a %s placeholder (NULL stays NULL), sent in batches.
 	 *
 	 * @param string[] $cols Column names.

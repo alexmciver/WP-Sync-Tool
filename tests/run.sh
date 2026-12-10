@@ -281,8 +281,25 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	[ -z "$(wp --path="$LIVE" post list --title='Pushed from the terminal' --format=ids)" ] && echo "  [push] PASS: the terminal undo removed it" || echo "  [push] FAIL: the terminal undo left it"
 	say "   U. Restoring and emptying the Bin"
 	S u_push; P u_undo; S u_bin; wp --path="$LOCAL" --user=1 livepull pull --skip-backup >/dev/null 2>&1; S u_back; S u_empty; S u_restore
-	say "   W. One-click approval of Copy everything"
+	say "   W. Copy everything needs a grant code; plugin files are approved on live"
+	wp --path="$LOCAL" option delete livepull_full_copy_grant >/dev/null 2>&1
+	out=$(wp --path="$LOCAL" livepull clone --yes 2>&1)
+	echo "$out" | grep -q "needs a grant code from live" && echo "  [push] PASS: W: clone without a code says how to get one, and changes nothing" || echo "  [push] FAIL: W: clone without a code didn't explain how to get one: $(echo "$out" | tail -2)"
 	S w_ask; P w_approve; S w_collect; S w_ask; P w_approve decline; S w_declined; S w_ask; P w_approve; P w_late; S w_too_late; P w_revoke
+	say "   AA. Who changed what"
+	PULL; P aa_live; S aa_preview; wp --path="$LOCAL" --user=1 livepull pull --skip-backup --by="Steve Smith" >/dev/null 2>&1; S aa_by_pulled; wp --path="$LOCAL" --user=1 livepull pull --skip-backup --include-held=all >/dev/null 2>&1; S aa_all_pulled; P aa_log; S ab_replay; P aa_old_table
+	say "   Y. Plugins in line with live"
+	P y_setup live; S y_setup local; S y_compare; S y_refused; S y_ask; P w_approve; P y_live_box; S y_collect; S y_update; S y_bad_zip; S y_git_above; P y_revoke; P y_cleanup; S y_cleanup
+	say "   Z. Elementor changes and Push to live"
+	S z_unsaved
+	say "   X. LivePull has its own place in the admin menu"
+	CK=$(wp --path="$LOCAL" eval '$e = time() + 3600; echo AUTH_COOKIE . "=" . rawurlencode( wp_generate_auth_cookie( 1, $e, "auth" ) ) . "; " . LOGGED_IN_COOKIE . "=" . rawurlencode( wp_generate_auth_cookie( 1, $e, "logged_in" ) );')
+	code=$(curl -s -L -o "$WORK/out-menu.html" -w '%{http_code}' --cookie "$CK" "http://localhost:$LOCAL_PORT/wp-admin/admin.php?page=livepull")
+	grep -q 'id="toplevel_page_livepull"' "$WORK/out-menu.html" && echo "  [push] PASS: X: LivePull opens from its own item in the admin menu" || echo "  [push] FAIL: X: LivePull isn't a top-level admin menu item (HTTP $code, $(grep -o '<title>[^<]*' "$WORK/out-menu.html" | head -1))"
+	old=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --cookie "$CK" "http://localhost:$LOCAL_PORT/wp-admin/tools.php?page=livepull&tab=history")
+	case "$old" in 302*'/wp-admin/admin.php?page=livepull&tab=history') echo "  [push] PASS: X: old Tools → LivePull links still open it ($old)";; *) echo "  [push] FAIL: X: old Tools → LivePull link: $old";; esac
+	other=$(curl -s -o /dev/null -w '%{http_code}' --cookie "$CK" "http://localhost:$LOCAL_PORT/wp-admin/tools.php?page=not-livepull")
+	[ "$other" = "403" ] || [ "$other" = "500" ] && echo "  [push] PASS: X: other unknown Tools pages aren't redirected ($other)" || echo "  [push] FAIL: X: an unknown Tools page answered $other"
 	say "   V. Deleting a second copy of LivePull"
 	ids() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)postmeta WHERE meta_key='_livepull_id'" --skip-column-names 2>/dev/null; }
 	logrows() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)livepull_log" --skip-column-names 2>/dev/null || echo gone; }

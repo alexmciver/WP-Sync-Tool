@@ -8,7 +8,7 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * Pull content changes from the live site into this local copy.
- * Same engine as Tools → LivePull in WP admin.
+ * Same engine as LivePull in WP admin.
  *
  * ## EXAMPLES
  *
@@ -37,7 +37,7 @@ class LivePull_CLI {
 	 * ## OPTIONS
 	 *
 	 * <code-or-url>
-	 * : The connection code from the live site's Tools → LivePull screen (or its URL).
+	 * : The connection code from the live site's LivePull screen (or its URL).
 	 *
 	 * [<key>]
 	 * : The key, if you gave a URL instead of a connection code.
@@ -119,6 +119,10 @@ class LivePull_CLI {
 	 * [--include-held=<keys>]
 	 * : Comma-separated held-back item keys to pull now, or "all".
 	 *
+	 * [--by=<name>]
+	 * : Only changes made on live by this person (their display name, as --dry-run shows it).
+	 * Everything else is held back for a later pull.
+	 *
 	 * ## EXAMPLES
 	 *
 	 *     wp livepull pull --dry-run
@@ -146,6 +150,7 @@ class LivePull_CLI {
 			'exclude'     => isset( $assoc['exclude'] ) ? array_map( 'trim', explode( ',', $assoc['exclude'] ) ) : array(),
 			'include_held' => isset( $assoc['include-held'] ) ? ( 'all' === $assoc['include-held'] ? array_keys( LivePull_Puller::held() ) : array_map( 'trim', explode( ',', $assoc['include-held'] ) ) ) : array(),
 			'source'      => 'cli',
+			'only_by'     => isset( $assoc['by'] ) ? (string) $assoc['by'] : null,
 		) );
 		if ( is_wp_error( $state ) ) {
 			WP_CLI::error( $state->get_error_message() );
@@ -173,8 +178,17 @@ class LivePull_CLI {
 			WP_CLI::log( 'Item keys (use with --exclude or --include-held):' );
 			\WP_CLI\Utils\format_items( 'table', array_map( function ( $p ) {
 				$action = 'match' === $p['action'] ? 'already here: link' : $p['action'];
-				return array( 'key' => $p['key'], 'action' => $action . ( $p['held'] ? ' (held)' : '' ), 'item' => $p['label'] );
-			}, array_values( $state['preview'] ) ), array( 'key', 'action', 'item' ) );
+				$hold   = $p['held'] || ! empty( $p['not_by'] ) ? ' (held)' : '';
+				return array( 'key' => $p['key'], 'action' => $action . $hold, 'item' => $p['label'], 'by' => isset( $p['by'] ) ? $p['by'] : '' );
+			}, array_values( $state['preview'] ) ), array( 'key', 'action', 'item', 'by' ) );
+		}
+		if ( isset( $assoc['by'] ) && empty( $state['by_hit'] ) ) {
+			$seen = ! empty( $state['by_seen'] ) ? implode( ', ', array_keys( $state['by_seen'] ) ) : 'none recorded';
+			if ( $state['opts']['dry_run'] ) {
+				WP_CLI::warning( sprintf( 'Nothing on live was changed by "%s", so a pull with --by would hold everything back. People who made changes: %s.', $assoc['by'], $seen ) );
+			} else {
+				WP_CLI::warning( sprintf( 'Nothing on live was changed by "%s", so nothing was pulled and every change was held back. People who made changes: %s. Pull them later with `wp livepull pull --include-held=all`.', $assoc['by'], $seen ) );
+			}
 		}
 		if ( ! empty( $state['report']['held'] ) ) {
 			WP_CLI::log( sprintf( 'Held back for later: %d item(s). See `wp livepull held`.', count( $state['report']['held'] ) ) );
@@ -202,6 +216,110 @@ class LivePull_CLI {
 	 */
 	public function report( $args, $assoc ) {
 		WP_CLI::log( LivePull_Health::diagnostics() );
+	}
+
+	/**
+	 * Plugins that differ from live, and bring chosen ones in line (installs live's version).
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--update=<plugins>]
+	 * : Comma-separated plugin files (as listed), or "all". Without it, only lists.
+	 *
+	 * [--yes]
+	 * : Don't ask for confirmation.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp livepull plugins
+	 *     wp livepull plugins --update=all --yes
+	 *
+	 * @when after_wp_load
+	 */
+	public function plugins( $args, $assoc ) {
+		$rows = LivePull_Plugins::compare();
+		if ( is_wp_error( $rows ) ) {
+			WP_CLI::error( $rows->get_error_message() );
+		}
+		if ( ! $rows ) {
+			WP_CLI::success( 'Every plugin live has is here at the same version.' );
+			return;
+		}
+		$table = array();
+		foreach ( $rows as $r ) {
+			$table[] = array(
+				'plugin' => $r['file'],
+				'name'   => $r['name'],
+				'here'   => '' !== $r['here'] ? $r['here'] : 'not installed',
+				'live'   => $r['live'] . ( $r['live_active'] ? '' : ' (off)' ),
+				'from'   => 'org' === $r['source'] ? 'WordPress.org' : 'live (you approve it on live)',
+				'note'   => '' !== $r['blocked'] ? $r['blocked'] : ( $r['newer_here'] ? 'newer here: live\'s would be a downgrade' : '' ),
+			);
+		}
+		\WP_CLI\Utils\format_items( 'table', $table, array( 'plugin', 'name', 'here', 'live', 'from', 'note' ) );
+		if ( empty( $assoc['update'] ) ) {
+			return;
+		}
+		$want = 'all' === $assoc['update'] ? wp_list_pluck( $rows, 'file' ) : array_map( 'trim', explode( ',', (string) $assoc['update'] ) );
+		$all  = 'all' === $assoc['update'];
+		$pick = array_values( array_filter( $rows, function ( $r ) use ( $want, $all ) {
+			// "all" leaves out plugins that can't be done here and downgrades (name them to include a downgrade).
+			return in_array( $r['file'], $want, true ) && '' === $r['blocked'] && ! ( $all && $r['newer_here'] );
+		} ) );
+		if ( ! $pick ) {
+			WP_CLI::error( 'None of those plugins differ from live.' );
+		}
+		WP_CLI::confirm( sprintf( 'Install live\'s version of %d plugin(s) here? Plugins not installed here are added; the current versions are backed up first.', count( $pick ) ), $assoc );
+		$grant   = '';
+		$approve = function () {
+			$req = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url(), 'purpose' => 'plugins' ) );
+			if ( is_wp_error( $req ) || empty( $req['id'] ) || empty( $req['approve_url'] ) ) {
+				WP_CLI::error( ( is_wp_error( $req ) ? $req->get_error_message() . ' ' : '' ) . 'Couldn\'t ask live for approval (live needs LivePull 1.6.0 or later).' );
+			}
+			WP_CLI::log( 'Some of these come from live\'s own files. Open this link, log in to live if asked, and click "Approve sending plugin files" (it expires in 15 minutes):' );
+			WP_CLI::log( (string) $req['approve_url'] );
+			$until = time() + 15 * MINUTE_IN_SECONDS;
+			do {
+				sleep( 3 );
+				$st    = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => (string) $req['id'] ) );
+				$state = is_wp_error( $st ) || empty( $st['state'] ) ? 'error' : (string) $st['state'];
+			} while ( 'waiting' === $state && time() < $until );
+			if ( 'approved' !== $state || empty( $st['grant'] ) ) {
+				WP_CLI::error( 'declined' === $state ? 'It was declined on live. Nothing more was changed.' : 'It wasn\'t approved on live in time. Nothing more was changed.' );
+			}
+			return (string) $st['grant'];
+		};
+		if ( in_array( 'live', wp_list_pluck( $pick, 'source' ), true ) ) {
+			$grant = $approve();
+		}
+		$failed  = 0;
+		$turn_on = array();
+		foreach ( $pick as $r ) {
+			$res = LivePull_Plugins::update( $r['file'], $grant, false );
+			if ( is_wp_error( $res ) && 'livepull_plugin_needs_approval' === $res->get_error_code() && '' === $grant ) {
+				$grant = $approve(); // WordPress.org didn't have live's version after all.
+				$res   = LivePull_Plugins::update( $r['file'], $grant, false );
+			}
+			if ( is_wp_error( $res ) ) {
+				WP_CLI::warning( $r['name'] . ': ' . $res->get_error_message() );
+				++$failed;
+				continue;
+			}
+			WP_CLI::log( sprintf( '%s: %s → %s%s', $res['name'], '' !== $res['from'] ? $res['from'] : 'not installed', $res['to'], $res['backup'] ? ' (previous version backed up: ' . $res['backup'] . ')' : '' ) );
+			if ( $res['activate'] ) {
+				$turn_on[] = $res['file'];
+			}
+		}
+		foreach ( LivePull_Plugins::activate( $turn_on ) as $f => $ok ) {
+			if ( true !== $ok ) {
+				WP_CLI::warning( 'Installed but not switched on: ' . $f . ': ' . $ok );
+				++$failed;
+			}
+		}
+		if ( $failed ) {
+			WP_CLI::error( sprintf( '%d plugin(s) weren\'t fully done (see above).', $failed ) );
+		}
+		WP_CLI::success( 'The chosen plugins now match live.' );
 	}
 
 	/**
@@ -470,9 +588,9 @@ class LivePull_CLI {
 	 * anything live also changed is listed as a conflict). Settings always come from live.
 	 *
 	 * [--grant=<code>]
-	 * : One-hour grant code from `wp livepull copy-allow` on live. Without it, LivePull
-	 * asks live for approval and prints a link: open it, click "Approve this copy", and
-	 * the copy starts (live needs LivePull 1.6.0 or later).
+	 * : One-hour grant code from `wp livepull copy-allow` on live (or LivePull → Copy everything
+	 * from this site → Allow for 1 hour). You can also save it first with
+	 * `wp option update livepull_full_copy_grant <code>`.
 	 *
 	 * [--yes]
 	 * : Don't ask for confirmation.
@@ -483,28 +601,19 @@ class LivePull_CLI {
 		if ( ! empty( $assoc['grant'] ) ) {
 			update_option( 'livepull_full_copy_grant', preg_replace( '/\s+/', '', (string) $assoc['grant'] ), false );
 		}
+		if ( empty( $assoc['grant'] ) && '' === (string) get_option( 'livepull_full_copy_grant', '' ) ) {
+			// No code: fine only if live allows copies anyway (LIVEPULL_ALLOW_FULL_COPY on live).
+			$notices = array();
+			$remote  = LivePull_Puller::connect( $notices, true );
+			if ( is_wp_error( $remote ) ) {
+				WP_CLI::error( $remote->get_error_message() );
+			}
+			if ( empty( $remote['full_copy'] ) ) {
+				WP_CLI::error( 'Copy everything needs a grant code from live. On live, run `wp livepull copy-allow` (or open LivePull and click "Allow for 1 hour" under "Copy everything from this site"), then run this again with --grant=<code>.' );
+			}
+		}
 		$discard = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'discard-local', false );
 		WP_CLI::confirm( $discard ? "Replace this site's WHOLE database with a copy of live, discarding your local changes? (It's backed up first.)" : "Replace this site's database with a copy of live, keeping your local changes since the last pull? (It's backed up first.)", $assoc );
-		// No code given or saved (a finished copy clears it): ask live for approval instead.
-		if ( empty( $assoc['grant'] ) && '' === (string) get_option( 'livepull_full_copy_grant', '' ) && ! ( defined( 'LIVEPULL_ALLOW_FULL_COPY' ) && LIVEPULL_ALLOW_FULL_COPY ) ) {
-			$req = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url() ) );
-			if ( is_wp_error( $req ) || empty( $req['id'] ) || empty( $req['approve_url'] ) ) {
-				WP_CLI::error( ( is_wp_error( $req ) ? $req->get_error_message() . ' ' : '' ) . 'Couldn\'t ask live for approval (live needs LivePull 1.6.0 or later). Use --grant with a code from `wp livepull copy-allow` on live instead.' );
-			}
-			WP_CLI::log( 'Open this link, log in to live if asked, and click "Approve this copy" (it expires in 15 minutes):' );
-			WP_CLI::log( (string) $req['approve_url'] );
-			$until = time() + 15 * MINUTE_IN_SECONDS;
-			do {
-				sleep( 3 );
-				$st    = LivePull_Puller::client()->get( 'full-request-status', array( 'id' => (string) $req['id'] ) );
-				$state = is_wp_error( $st ) || empty( $st['state'] ) ? 'error' : (string) $st['state'];
-			} while ( 'waiting' === $state && time() < $until );
-			if ( 'approved' !== $state || empty( $st['grant'] ) ) {
-				WP_CLI::error( 'declined' === $state ? 'The copy was declined on live. Nothing was changed.' : 'The copy wasn\'t approved on live in time. Nothing was changed.' );
-			}
-			update_option( 'livepull_full_copy_grant', preg_replace( '/\s+/', '', (string) $st['grant'] ), false );
-			WP_CLI::log( 'Approved on live.' );
-		}
 		$state = LivePull_Full::start( array( 'files' => ! \WP_CLI\Utils\get_flag_value( $assoc, 'skip-files', false ), 'keep_local' => ! $discard ) );
 		if ( is_wp_error( $state ) ) {
 			WP_CLI::error( $state->get_error_message() );
@@ -798,7 +907,7 @@ class LivePull_CLI {
 	 * ## OPTIONS
 	 *
 	 * <code>
-	 * : From `wp livepull push-allow` or Tools → LivePull on live.
+	 * : From `wp livepull push-allow` or LivePull on live.
 	 *
 	 * @subcommand push-connect
 	 */
@@ -887,6 +996,6 @@ class LivePull_CLI {
 				WP_CLI::log( $title . ': ' . implode( '; ', array_slice( (array) $r[ $k ], 0, 20 ) ) . ( count( (array) $r[ $k ] ) > 20 ? '; …' : '' ) );
 			}
 		}
-		WP_CLI::success( sprintf( 'Pushed (push %s). To undo it, use Tools → LivePull on live, or `wp livepull push-undo %s` there.', $state['id'], $state['id'] ) );
+		WP_CLI::success( sprintf( 'Pushed (push %s). To undo it, use LivePull on live, or `wp livepull push-undo %s` there.', $state['id'], $state['id'] ) );
 	}
 }

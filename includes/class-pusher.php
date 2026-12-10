@@ -50,7 +50,7 @@ final class LivePull_Pusher {
 	public static function connect( $code ) {
 		$p = LivePull_Push::parse_code( $code );
 		if ( ! $p ) {
-			return new WP_Error( 'livepull_push_code', 'That push code isn\'t valid. Copy it again from Tools → LivePull on the live site.' );
+			return new WP_Error( 'livepull_push_code', 'That push code isn\'t valid. Copy it again from LivePull on the live site.' );
 		}
 		list( $url, $key, $expires ) = $p;
 		$pull = LivePull_Config::remote();
@@ -278,8 +278,37 @@ final class LivePull_Pusher {
 			'items'   => $rows,
 			'menus'   => $menus,
 			'skipped' => array_values( array_unique( $skipped ) ),
+			'unsaved' => self::unsaved_edits(),
 			'expires' => isset( $res['expires'] ) ? (int) $res['expires'] : 0,
 		);
+	}
+
+	/**
+	 * Pages and posts with changes that were only autosaved (an Elementor or block editor
+	 * autosave newer than the page itself). Those changes aren't on the page yet, so they can't be
+	 * pushed until someone presses Update or Publish.
+	 *
+	 * @return array Titles, at most 20.
+	 */
+	public static function unsaved_edits() {
+		global $wpdb;
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT p.ID, p.post_title, p.post_type FROM %i a JOIN %i p ON p.ID = a.post_parent
+				 WHERE a.post_type = 'revision' AND a.post_name LIKE %s AND a.post_modified_gmt > p.post_modified_gmt
+				 AND p.post_status NOT IN ('auto-draft','trash','inherit') ORDER BY a.post_modified_gmt DESC LIMIT 50",
+				$wpdb->posts,
+				$wpdb->posts,
+				'%' . $wpdb->esc_like( '-autosave-v1' )
+			)
+		);
+		$out = array();
+		foreach ( (array) $rows as $r ) {
+			if ( LivePull_Config::post_type_ok( $r->post_type ) && LivePull_Push::post_type_pushable( $r->post_type ) && count( $out ) < 20 ) {
+				$out[ (int) $r->ID ] = '' !== $r->post_title ? html_entity_decode( $r->post_title, ENT_QUOTES, 'UTF-8' ) : '#' . (int) $r->ID;
+			}
+		}
+		return array_values( $out );
 	}
 
 	private static function ask_plan() {

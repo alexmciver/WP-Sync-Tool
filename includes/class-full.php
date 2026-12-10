@@ -191,6 +191,11 @@ final class LivePull_Full {
 	/** Stop accepting Copy everything (the current grant stops working at once). */
 	public static function revoke() {
 		update_option( 'livepull_allow_full_copy', 'no', false );
+		if ( class_exists( 'LivePull_Plugins' ) ) {
+			if ( LivePull_Plugins::files_from_live() ) {
+				LivePull_Plugin_Files::revoke(); // "Switch off" stops plugin files too.
+			}
+		}
 	}
 
 	/**
@@ -257,15 +262,20 @@ final class LivePull_Full {
 	const REQUEST_TTL = 15 * MINUTE_IN_SECONDS;
 
 	/**
-	 * A connected site asks to copy everything. Nothing is allowed yet: an administrator on live
-	 * has to approve it on the LivePull screen (the returned link). Only one request waits at a time.
+	 * A connected site asks for plugin files (Plugins tab). Nothing is allowed yet: an administrator
+	 * on live has to approve it on the LivePull screen (the returned link). Only one request waits at
+	 * a time. Copy everything doesn't use this: it needs a grant code made on live.
 	 *
 	 * @param WP_REST_Request $r Incoming request (connection key already checked).
 	 * @return array|WP_Error
 	 */
 	public static function rest_request( WP_REST_Request $r ) {
-		if ( defined( 'LIVEPULL_ALLOW_FULL_COPY' ) && ! LIVEPULL_ALLOW_FULL_COPY ) {
-			return new WP_Error( 'livepull_full_off', 'Copy everything is switched off in this site\'s wp-config.php (LIVEPULL_ALLOW_FULL_COPY).', array( 'status' => 403 ) );
+		$purpose = 'plugins';
+		if ( 'plugins' !== (string) $r['purpose'] ) {
+			return new WP_Error( 'livepull_full_request', 'Copy everything needs a grant code: on live, open LivePull and click "Allow for 1 hour" under "Copy everything from this site", then paste the code on your local site.', array( 'status' => 400 ) );
+		}
+		if ( ! LivePull_Plugins::files_from_live() || ! LivePull_Plugin_Files::allowed() ) {
+			return new WP_Error( 'livepull_plugin_files_off', 'Live can\'t send plugin files (switched off with LIVEPULL_ALLOW_PLUGIN_FILES in its wp-config.php, or it\'s the WordPress.org version of LivePull).', array( 'status' => 403 ) );
 		}
 		$id   = wp_generate_password( 32, false );
 		$site = esc_url_raw( substr( (string) $r['site'], 0, 200 ) );
@@ -278,12 +288,13 @@ final class LivePull_Full {
 				'ip'      => filter_var( $ip, FILTER_VALIDATE_IP ) ? $ip : '',
 				'expires' => time() + self::REQUEST_TTL,
 				'state'   => 'waiting',
+				'purpose' => $purpose,
 			),
 			false
 		);
 		return array(
 			'id'          => $id,
-			'approve_url' => add_query_arg( array( 'page' => 'livepull', 'livepull_approve' => $id ), admin_url( 'tools.php' ) ),
+			'approve_url' => add_query_arg( array( 'page' => 'livepull', 'livepull_approve' => $id ), admin_url( 'admin.php' ) ),
 			'expires_in'  => self::REQUEST_TTL,
 		);
 	}
@@ -310,7 +321,11 @@ final class LivePull_Full {
 		}
 		if ( 'approved' === $q['state'] ) {
 			delete_option( 'livepull_full_copy_request' );
-			return array( 'state' => 'approved', 'grant' => self::grant() );
+			// Only ever plugin files (never a full copy, which needs a grant code made on live).
+			if ( empty( $q['purpose'] ) || 'plugins' !== $q['purpose'] || ! LivePull_Plugins::files_from_live() ) {
+				return array( 'state' => 'gone' );
+			}
+			return array( 'state' => 'approved', 'grant' => LivePull_Plugin_Files::grant() );
 		}
 		return array( 'state' => 'waiting', 'expires_in' => (int) $q['expires'] - time() );
 	}
@@ -353,7 +368,7 @@ final class LivePull_Full {
 				array(),
 				array(
 					'source' => 'copy',
-					'note'   => sprintf( 'Copy everything approved for %s.', $q['site'] ? $q['site'] : 'a connected site' ),
+					'note'   => sprintf( 'Sending plugin files approved for %s.', $q['site'] ? $q['site'] : 'a connected site' ),
 				)
 			);
 		}
@@ -622,7 +637,7 @@ final class LivePull_Full {
 			return $remote;
 		}
 		if ( empty( $remote['full_copy'] ) ) {
-			return new WP_Error( 'livepull_full_off', 'Copy everything is switched off on the live site (it shares the whole database, so it\'s off by default). On live, open Tools → LivePull → "Let other sites pull from this one" and click "Allow for 1 hour", then paste the grant code here and try again.' );
+			return new WP_Error( 'livepull_full_off', 'Live needs to allow this copy first (it shares the whole database). 1) Open LivePull on live. 2) Under "Copy everything from this site", click "Allow for 1 hour". 3) Click Copy next to the grant code. 4) Paste it into "Grant code from live" here and try again. A code works for one copy, within the hour, so a used or expired code needs a new one. Nothing on this site was changed.' );
 		}
 		$list = self::client()->get( 'db-tables' );
 		if ( is_wp_error( $list ) ) {
@@ -1014,10 +1029,15 @@ final class LivePull_Full {
 		$pk     = 1 === count( $t['pk'] ) ? $t['pk'][0] : '';
 		$state['activity'] = sprintf( 'Copying table %s (%d of %d)', $t['name'], $state['ti'] + 1, count( $state['tables'] ) );
 		$res = self::client()->get( 'db-rows', array( 'table' => $t['name'], 'pk' => $pk, 'cursor' => $state['cursor'], 'limit' => 1000 ) );
-		if ( is_wp_error( $res ) && $pk ) {
-			// Non-numeric key that can't be paged by key: retry by offset.
-			$t['pk'] = array();
+		if ( is_wp_error( $res ) && $pk && in_array( (string) $state['cursor'], array( '', '0' ), true ) ) {
+			// A key that can't be paged by key (e.g. not a number): page by offset instead. Only
+			// on the table's first page, and from an empty copy, so no row is written twice.
+			// (A failure later on, e.g. live timing out, is reported and the page is tried again.)
+			$t['keys'] = $t['pk']; // Still the copy's primary key, so a repeated page replaces its rows.
+			$t['pk']   = array();
 			$state['tables'][ $state['ti'] ] = $t;
+			$wpdb->query( $wpdb->prepare( 'DELETE FROM %i', $tmp ) );
+			$state['tables'][ $state['ti'] ]['done_rows'] = 0;
 			$res = self::client()->get( 'db-rows', array( 'table' => $t['name'], 'pk' => '', 'cursor' => '0', 'limit' => 1000 ) );
 		}
 		if ( is_wp_error( $res ) ) {
@@ -1065,7 +1085,15 @@ final class LivePull_Full {
 			}
 			$out[] = $vals;
 		}
-		$ok = LivePull_Schema::insert( $tmp, $cols, $out );
+		// A page written again after a timeout (its rows went in, but the request ended before
+		// that was noted): those rows are replaced, not an error. Only for tables with a primary
+		// key, where a repeat is the same row; any other clash is still reported.
+		$t    = $state['tables'][ $state['ti'] ];
+		$keys = ! empty( $t['keys'] ) ? $t['keys'] : $t['pk'];
+		$ok   = $keys ? LivePull_Schema::forget( $tmp, (array) $keys, $cols, $out ) : true;
+		if ( true === $ok ) {
+			$ok = LivePull_Schema::insert( $tmp, $cols, $out );
+		}
 		return is_wp_error( $ok ) ? new WP_Error( 'livepull_insert', 'Writing ' . $name . ' failed: ' . $ok->get_error_message() ) : true;
 	}
 
@@ -1184,7 +1212,8 @@ final class LivePull_Full {
 		}
 		// Never live's push key or push history: this site only accepts pushes if it allowed them itself.
 		// Same for the usage stats choice and random ID: this site keeps its own, never live's.
-		foreach ( array( 'livepull_push', 'livepull_pushes', 'livepull_push_state', 'livepull_stats_on', 'livepull_stats_id', 'livepull_stats_asked', 'livepull_stats_last' ) as $o ) {
+		// Nor live's open approvals and grants (they're live's, not this site's).
+		foreach ( array( 'livepull_push', 'livepull_pushes', 'livepull_push_state', 'livepull_stats_on', 'livepull_stats_id', 'livepull_stats_asked', 'livepull_stats_last', 'livepull_allow_plugin_files', 'livepull_full_copy_request', 'livepull_allow_full_copy' ) as $o ) {
 			if ( ! isset( $state['keep'][ $o ] ) ) {
 				$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", $o ) );
 			}

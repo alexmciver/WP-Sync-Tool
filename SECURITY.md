@@ -10,7 +10,7 @@ Include what you found, how to reproduce it, the versions involved (LivePull, Wo
 
 ## Supported versions
 
-Only the latest release receives security fixes. Update from **Tools → LivePull → Check for updates**.
+Only the latest release receives security fixes. Update from **LivePull → Check for updates**.
 
 ## Design notes
 
