@@ -1786,6 +1786,11 @@ switch ( $phase ) {
 		$after = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) );
 		t_eq( $after, $before, 'AC: a cookie scanner or SEO link counter marking posts isn\'t counted as an edit' );
 		wp_delete_post( $pid, true );
+		$bg   = array( '_cmplz_scanned_post', 'rank_math_internal_links_processed', '_relevanssi_noindex_reason', '_yarpp_related', '_publicize_shares', '_happyaddons_elements_cache', '_eael_widget_elements', 'stackable_optimized_css', 'views', 'post_views_count', 'wpforms_entries_count', 'popup_open_count', 'wp-smpro-smush-data', '_imagify_data', 'siteground_optimizer_is_optimized', '_wpo-smush-stats', 'litespeed-optimize-size', 'optml_image_data_collected', '_safe_svg_sanitized', '_amp_stylesheets' );
+		$real = array( '_yoast_wpseo_title', '_yoast_wpseo_metadesc', 'rank_math_title', 'rank_math_description', '_aioseo_title', '_seopress_titles_title', '_elementor_data', '_elementor_page_settings', '_fl_builder_data', '_thumbnail_id', '_wp_page_template', '_wp_attachment_metadata', '_wp_attachment_image_alt', '_price', '_stock', 'total_sales', '_cmplz_hide_cookiebanner', 'popup_settings', '_EventStartDate' );
+		t_ok( ! array_filter( $bg, function ( $k ) { return ! LivePull_Config::is_ignored_meta( $k ); } ), 'AC: background fields from popular plugins (scanners, caches, counters, image optimisers) are ignored' );
+		$wrong = array_filter( $real, array( 'LivePull_Config', 'is_ignored_meta' ) );
+		t_ok( ! $wrong, 'AC: but their real content fields (SEO titles, builder data, prices, stock) still sync' . ( $wrong ? ': ' . implode( ', ', $wrong ) : '' ) );
 		t_eq( LivePull_History::summary( array( 'kind' => 'plugins', 'backup' => '' ) ), 'Installed', 'AC: a newly installed plugin reads "Installed" in History' );
 		t_ok( 0 === strpos( LivePull_History::summary( array( 'kind' => 'plugins', 'backup' => 'x.zip' ) ), 'Updated' ), 'AC: an updated plugin reads "Updated" in History' );
 		break;

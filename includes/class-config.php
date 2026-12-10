@@ -473,8 +473,33 @@ final class LivePull_Config {
 			'/^_siteorigin_panels_(css|cache)/',               // SiteOrigin
 			'/^_themeisle_gutenberg_block_(styles|stylesheet|fonts)$/', // Otter: CSS rebuilt (and re-saved) when a page is viewed
 			'/^_wpsl_/', '/^_transient_/',
-			'/^_cmplz_scanned_post$/',                         // Complianz: its cookie scanner marks each post it has scanned
-			'/^rank_math_internal_links_processed$/', '/^rank_math_seo_score$/', // Rank Math: link counter and score, worked out in the background
+			// Written in the background, not by anyone editing (checked against the code of the ~200
+			// most-installed plugins on WordPress.org). Rebuilt on each site, so never worth syncing.
+			// Scanners and SEO bookkeeping.
+			'/^_cmplz_scanned_post$/',                         // Complianz cookie scanner
+			'/^rank_math_internal_links_processed$/', '/^rank_math_seo_score$/', // Rank Math link counter and score
+			'/^_siteseo_score$/', '/^surerank_seo_checks_last_updated$/', '/^surerank_url_inspection$/', '/^_surerank_rest_cache$/',
+			'/^_relevanssi_noindex_reason$/',                  // Relevanssi search index
+			'/^yoast-structured-data-blocks-images-cache$/',   // Yoast
+			'/^_yarpp_(keywords|related)$/',                   // Related posts cache
+			'/^_publicize_shares$/',                           // Jetpack social share results
+			'/^_amp_(validated_environment|stylesheets|queried_object|php_fatal_error)$/', '/^amp_status$/', // AMP validation
+			// Generated CSS and caches.
+			'/^_elementor_oembed_cache$/', '/^_elementor_click_tracking$/',
+			'/^_happyaddons_elements_cache(_signature)?$/', '/^_eael_widget_elements$/', '/^_pa_widget_elements$/', // Elementor add-ons: widgets used on the page
+			'/^stackable_optimized_css(_raw)?$/', '/^_atomic_wind_css(_version)?$/', '/^_themeisle_gutenberg_block_has_review$/',
+			'/^_uag_migration_processed$/', '/^_kb_optimizer_status$/', '/^_wphb_singular_css_status$/',
+			'/^wprm_metadata_cache$/', '/^wprm_video_metadata_(refresh_lock|refresh_state|generation)$/',
+			// View, like and entry counters.
+			'/^views$/', '/^post_views_count$/', '/^_eael_post_view_count$/', '/^_post_like_count$/', '/^_srfm_form_views$/',
+			'/^wpforms_entries_count(_previous_week)?(_skip_trends)?$/', '/^wpforms_lite_connect_form_entries_count$/', '/^wp_statistics_words_count$/',
+			'/^_monsterinsights_sharedcount_(total|values)$/', '/^popup_(open_count|open_count_total|last_opened|count_reset)$/', '/^wprm_rating_count$/',
+			// Image optimisers' records (the image files themselves still sync as usual).
+			'/^wp-smpro-smush-data$/', '/^wp-smush-(lossy|resize_savings|pngjpg_savings|animated)$/', // Smush
+			'/^_imagify_(data|status|optimization_level)$/', '/^_shortpixel_was_converted$/', '/^siteground_optimizer_/',
+			'/^_wpo-(smush-(complete|info|marked|stats)|webp-conversion-complete)$/', '/^litespeed-optimize-size$/',
+			'/^optml_image_data_collected$/', '/^_optimole_retryable_errors$/', '/^w3tc_imageservice(_file)?$/',
+			'/^image_optimizer_metadata$/', '/^_image_optimizer_(upload_attempted|client_side_pending)$/', '/^_safe_svg_sanitized$/',
 		) );
 		foreach ( $patterns as $re ) {
 			if ( preg_match( $re, $key ) ) {
