@@ -126,12 +126,22 @@ final class LivePull_Exporter {
 		return array( 'type' => $type, 'sync_id' => $sid, 'deleted' => true );
 	}
 
+	/**
+	 * Read only: describe items without giving anything a new LivePull ID (copies kept for Put
+	 * back are taken while WordPress is deleting things, when IDs may already be wiped).
+	 */
+	public static $read_only = false;
+
 	private function remember( $kind, $id ) {
 		$id = (int) $id;
 		if ( $id <= 0 || isset( $this->idmap[ $kind ][ $id ] ) ) {
 			return $id;
 		}
-		$sid = 'post' === $kind ? LivePull_Ids::for_post( $id ) : LivePull_Ids::for_term( $id );
+		if ( self::$read_only ) {
+			$sid = 'post' === $kind ? ( LivePull_Ids::for_post( $id, false ) ?: LivePull_Logger::deleted_sid( 'post', $id ) ) : ( LivePull_Ids::for_term( $id, false ) ?: LivePull_Logger::deleted_sid( 'term', $id ) );
+		} else {
+			$sid = 'post' === $kind ? LivePull_Ids::for_post( $id ) : LivePull_Ids::for_term( $id );
+		}
 		if ( $sid ) {
 			$this->idmap[ $kind ][ $id ] = $sid;
 		}
@@ -182,7 +192,10 @@ final class LivePull_Exporter {
 		if ( ! $post || 'auto-draft' === $post->post_status || ! LivePull_Config::recordable_post_type( $post->post_type ) ) {
 			return null;
 		}
-		$sid      = LivePull_Ids::for_post( $post->ID );
+		$sid      = self::$read_only ? ( LivePull_Ids::for_post( $post->ID, false ) ?: LivePull_Logger::deleted_sid( 'post', $post->ID ) ) : LivePull_Ids::for_post( $post->ID );
+		if ( ! $sid ) {
+			return null;
+		}
 		$meta     = $this->strip_meta( (array) get_post_meta( $post->ID ) );
 		$ref_keys = LivePull_Refs::meta_ref_keys( $meta, 'post', $post->ID );
 
@@ -215,7 +228,7 @@ final class LivePull_Exporter {
 			}
 			$terms[ $tax ] = array();
 			foreach ( $ids as $tid ) {
-				$tsid = LivePull_Ids::for_term( $tid );
+				$tsid = self::$read_only ? ( LivePull_Ids::for_term( $tid, false ) ?: LivePull_Logger::deleted_sid( 'term', $tid ) ) : LivePull_Ids::for_term( $tid );
 				if ( $tsid ) {
 					$terms[ $tax ][] = $tsid;
 				}
@@ -307,7 +320,10 @@ final class LivePull_Exporter {
 		if ( ! $term || is_wp_error( $term ) || ! LivePull_Config::recordable_taxonomy( $term->taxonomy ) ) {
 			return null;
 		}
-		$sid      = LivePull_Ids::for_term( $term->term_id );
+		$sid      = self::$read_only ? ( LivePull_Ids::for_term( $term->term_id, false ) ?: LivePull_Logger::deleted_sid( 'term', $term->term_id ) ) : LivePull_Ids::for_term( $term->term_id );
+		if ( ! $sid ) {
+			return null;
+		}
 		$meta     = $this->strip_meta( (array) get_term_meta( $term->term_id ) );
 		$ref_keys = LivePull_Refs::meta_ref_keys( $meta, 'term', $term->term_id );
 		$this->collect_meta_refs( $meta, $ref_keys );

@@ -56,6 +56,7 @@ class LivePull_CLI {
 			WP_CLI::error( 'Give the connection code from live, or its URL followed by the key.' );
 		}
 		update_option( 'livepull_remote', $url, false );
+		LivePull_Quiet::remember_home();
 		update_option( 'livepull_remote_secret', $key, false );
 		$this->status( array(), array() );
 	}

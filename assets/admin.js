@@ -105,6 +105,12 @@
 		if ( cc ) { cc.scrollIntoView(); }
 	}
 
+	// Change log: "Put back" asks first.
+	document.addEventListener( 'submit', function ( ev ) {
+		var b = ev.target.classList && ev.target.classList.contains( 'livepull-undo' ) ? $( 'button[data-confirm]', ev.target ) : null;
+		if ( b && ! window.confirm( b.getAttribute( 'data-confirm' ) ) ) { ev.preventDefault(); }
+	} );
+
 	// Change log: picking a person shows their changes.
 	$$( '.livepull-autosubmit' ).forEach( function ( x ) {
 		x.addEventListener( 'change', function () { if ( x.form ) { x.form.submit(); } } );

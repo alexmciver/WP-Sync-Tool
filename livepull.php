@@ -3,7 +3,7 @@
  * Plugin Name:       LivePull
  * Plugin URI:        https://github.com/alexmciver/WP-Sync-Tool
  * Description:       Pull the content your client adds or edits on the live site into your local copy, without overwriting your own work. Install on both sites, then open LivePull in the admin sidebar (or run `wp livepull` in the terminal).
- * Version:           1.6.0
+ * Version:           1.6.1
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * Author:            Alex McIver
@@ -38,7 +38,7 @@ if ( LivePull_Migrate::old_plugin_active() ) {
 }
 LivePull_Migrate::maybe_run();
 
-foreach ( array( 'config', 'schema', 'ids', 'logger', 'refs', 'exporter', 'rest', 'client', 'importer', 'backup', 'history', 'puller', 'full', 'health', 'schedule', 'push', 'pusher', 'stats', 'plugins' ) as $livepull_file ) {
+foreach ( array( 'config', 'schema', 'ids', 'logger', 'refs', 'exporter', 'rest', 'client', 'importer', 'backup', 'history', 'puller', 'full', 'health', 'schedule', 'push', 'pusher', 'stats', 'plugins', 'activity', 'undo', 'quiet' ) as $livepull_file ) {
 	require_once $livepull_dir . 'class-' . $livepull_file . '.php';
 }
 // Self-updates from GitHub: only in the GitHub download (the WordPress.org version is updated by WordPress.org).
@@ -58,6 +58,8 @@ if ( file_exists( $livepull_dir . 'class-plugin-files.php' ) ) {
 }
 
 LivePull_Logger::init();
+LivePull_Activity::init();
+LivePull_Quiet::init();
 LivePull_Rest::init();
 LivePull_Push::init();
 add_action( 'init', array( 'LivePull_Config', 'maybe_install' ), 1 );

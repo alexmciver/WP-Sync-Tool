@@ -288,7 +288,7 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	echo "$out" | grep -q "needs a grant code from live" && echo "  [push] PASS: W: clone without a code says how to get one, and changes nothing" || echo "  [push] FAIL: W: clone without a code didn't explain how to get one: $(echo "$out" | tail -2)"
 	S w_ask; P w_approve; S w_collect; S w_ask; P w_approve decline; S w_declined; S w_ask; P w_approve; P w_late; S w_too_late; P w_revoke
 	say "   AA. Who changed what"
-	PULL; P aa_live; S aa_preview; wp --path="$LOCAL" --user=1 livepull pull --skip-backup --by="Steve Smith" >/dev/null 2>&1; S aa_by_pulled; wp --path="$LOCAL" --user=1 livepull pull --skip-backup --include-held=all >/dev/null 2>&1; S aa_all_pulled; P aa_log; S ab_replay; P aa_old_table
+	PULL; P aa_live; S aa_preview; wp --path="$LOCAL" --user=1 livepull pull --skip-backup --by="Steve Smith" >/dev/null 2>&1; S aa_by_pulled; wp --path="$LOCAL" --user=1 livepull pull --skip-backup --include-held=all >/dev/null 2>&1; S aa_all_pulled; P aa_log; S ab_replay; S ac_bookkeeping; S ad_detail; P ad_detail; S ae_activity; P ae_activity; S af_menus; P af_menus; S ag_putback; P ag_putback; S ah_quiet; P ah_quiet live; P aa_old_table
 	say "   Y. Plugins in line with live"
 	P y_setup live; S y_setup local; S y_compare; S y_refused; S y_ask; P w_approve; P y_live_box; S y_collect; S y_update; S y_bad_zip; S y_git_above; P y_revoke; P y_cleanup; S y_cleanup
 	say "   Z. Elementor changes and Push to live"
@@ -303,7 +303,8 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	{ [ "$other" = "403" ] || [ "$other" = "404" ] || [ "$other" = "500" ]; } && echo "  [push] PASS: X: other unknown Tools pages aren't redirected ($other)" || echo "  [push] FAIL: X: an unknown Tools page answered $other"
 	say "   V. Deleting a second copy of LivePull"
 	ids() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)postmeta WHERE meta_key='_livepull_id'" --skip-column-names 2>/dev/null; }
-	logrows() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)livepull_log" --skip-column-names 2>/dev/null || echo gone; }
+	# Content history only: the activity log rightly records the plugin being deleted.
+	logrows() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)livepull_log WHERE source <> 'event'" --skip-column-names 2>/dev/null || echo gone; }
 	PL="$LIVE/wp-content/plugins"
 	b_ids=$(ids); b_log=$(logrows)
 	# An older copy whose clean-up wipes everything, as LivePull's did up to 1.5.0.

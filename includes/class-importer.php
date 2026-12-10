@@ -55,11 +55,13 @@ final class LivePull_Importer {
 	 * @param array  $opts    dry_run, theirs, redownload, url_replace, force (array of "type:sync_id"),
 	 *                        strict_refs (a reference that can't be resolved is an error, never
 	 *                        left pointing at the other site's ID: used by pushes), match
-	 *                        (link new items to same-slug/same-file ones already here; off for pushes).
+	 *                        (link new items to same-slug/same-file ones already here; off for pushes),
+	 *                        offline (Put back: never fetch anything from live; a link to something
+	 *                        that's no longer here is cleared, never left pointing at an old ID).
 	 */
 	public function __construct( $client, array $remote, array $opts ) {
 		$this->client = $client;
-		$this->opts   = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'redownload' => false, 'url_replace' => true, 'force' => array(), 'defer_files' => false, 'strict_refs' => false, 'match' => true, 'live_rules' => false ) );
+		$this->opts   = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'redownload' => false, 'url_replace' => true, 'force' => array(), 'defer_files' => false, 'strict_refs' => false, 'match' => true, 'live_rules' => false, 'offline' => false ) );
 
 		if ( $this->opts['url_replace'] ) {
 			$this->build_url_map( $remote );
@@ -870,6 +872,13 @@ final class LivePull_Importer {
 			return $remote_id; // Not a live object we know about: leave untouched.
 		}
 		$local = $this->resolve_sid( $kind, $sid );
+		if ( ! $local && $this->opts['offline'] ) {
+			$note = sprintf( 'A %s it linked to is no longer here, so that link was left empty.', 'post' === $kind ? 'page, post or image' : 'category or menu' );
+			if ( ! in_array( $note, $this->report['skipped'], true ) ) {
+				$this->report['skipped'][] = $note;
+			}
+			return 0;
+		}
 		if ( ! $local && $this->opts['strict_refs'] ) {
 			// Never leave the other site's ID in place: here it would point at something else.
 			$this->report['errors'][] = sprintf( 'A %s this item refers to is missing (%s).', 'post' === $kind ? 'page, post or media item' : 'category or term', $sid );
@@ -900,7 +909,7 @@ final class LivePull_Importer {
 		if ( isset( $this->maps[ $kind ][ $sid ] ) ) {
 			return $this->maps[ $kind ][ $sid ];
 		}
-		if ( $this->opts['dry_run'] || isset( $this->fetching[ $key ] ) ) {
+		if ( $this->opts['dry_run'] || $this->opts['offline'] || isset( $this->fetching[ $key ] ) ) {
 			return 0;
 		}
 		$this->fetching[ $key ] = true;
@@ -1287,6 +1296,11 @@ final class LivePull_Importer {
 		}
 		$args = wp_slash( array( 'name' => self::html( $t['name'] ), 'slug' => $t['slug'], 'description' => self::html( $this->urls( $t['description'] ) ) ) );
 		$res  = $local ? wp_update_term( $local, $t['taxonomy'], $args ) : wp_insert_term( wp_slash( $t['name'] ), $t['taxonomy'], $args );
+		if ( ! $local && $this->opts['offline'] && is_wp_error( $res ) && $res->get_error_data( 'term_exists' ) ) {
+			// Put back while a newer one has the name: it comes back beside it, never taking it over.
+			/* translators: %s: category, tag or menu name */
+			$res = wp_insert_term( wp_slash( sprintf( __( '%s (put back)', 'livepull' ), $t['name'] ) ), $t['taxonomy'], $args );
+		}
 		if ( is_wp_error( $res ) ) {
 			$existing_id = $res->get_error_data( 'term_exists' );
 			if ( ! $existing_id ) {

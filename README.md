@@ -149,14 +149,28 @@ The *Plugins* tab on your local site lists plugins whose version differs from li
 - The version on your site is zipped into LivePull's backups folder first (`wp-content/uploads/livepull-…/plugin-backups`, the last 5 per plugin). If installing fails, it's put back automatically. To go back later, download the zip by FTP or your host's file manager and upload it under *Plugins → Add New Plugin → Upload Plugin*.
 - Free plugins are downloaded from WordPress.org at live's version. Anything else (premium or custom plugins, or a version WordPress.org no longer has) comes from live's own files: live's LivePull screen opens with **Approve sending plugin files**, and for the next hour your site can download plugin files (not the database), over https only. Live always sends the plugin's code, and leaves out what holds data or secrets: `.git` and `node_modules` folders, logs, database dumps, backups, `.env` and key files, and anything that isn't PHP in a `backups`, `cache`, `logs`, `tmp`, `exports`, `storage` or `uploads` folder at the top of the plugin. To send nothing from live, add `define( 'LIVEPULL_ALLOW_PLUGIN_FILES', false );` to live's wp-config.php.
 - Plugins newer on your site than on live aren't ticked (that would be a downgrade), and plugins kept in Git on your site (the plugin folder, `wp-content` or the whole site) are left alone.
+- Must-use plugins are included (with the folder many of them load), except your host's own on live (WP Engine, Kinsta, GoDaddy, SiteGround and others), which belong to live's server. Drop-ins such as `object-cache.php` are never copied.
 - LivePull itself is never listed; it updates itself.
 - Terminal: `wp livepull plugins` lists the differences; `wp livepull plugins --update=all --yes` makes them match live.
+
+## Copies stay quiet
+
+A local or staging copy has live's plugin settings (especially after *Copy everything*), so on its own it would report your visits and test orders to the client's analytics and email their customers. On a copy (a site connected to live, whether it's a local site, a staging subdomain or a /staging/ folder), LivePull:
+
+- **takes tracking out of pages**: Google Analytics and Tag Manager (including Site Kit's), Google/Microsoft/LinkedIn/TikTok/Pinterest/Facebook ads and pixels, Hotjar, Clarity, HubSpot, Klaviyo, Plausible, Fathom, Matomo Cloud and similar. Each is replaced by an HTML comment, so you can see what was taken out. Add your own with the `livepull_tracking_hosts` filter.
+- **holds outgoing email**: nothing is sent, and the last 50 held emails are listed under *Settings*. Works with FluentSMTP, WP Mail SMTP, Post SMTP and Easy WP SMTP. LivePull's own notices still reach you.
+
+Both are on by default. Switch them under *Settings → Keep this copy quiet*, or with `define( 'LIVEPULL_BLOCK_TRACKING', false );` / `define( 'LIVEPULL_HOLD_EMAIL', false );`. Live is never affected, and a copy that later becomes the live site (moved to its own address with a migration tool or a host's "push to live") goes back to behaving normally by itself.
 
 ## Who changed what
 
 Each site records which logged-in editor made every change (from 1.6.0 on; earlier changes show "not recorded"). A change no editor made, such as a scheduled task, the terminal, or a shop order changing stock, shows as "automatic". People are told apart by their display name, which they can change themselves, so treat it as a guide rather than proof. Pulls send the display names of live's editors to your local site.
 
-- **Change log** (on live: its own section on the LivePull screen; on a local site: under *History*): when, who and what changed, newest first. Narrow it to one person. For pages and posts, **See what changed** opens WordPress's own before-and-after view of that edit (needs revisions switched on).
+- **Change log** (on live: its own section on the LivePull screen; on a local site: under *History*): when, who and what happened, newest first.
+  - Content: "added", "edited: title, content, featured image, SEO title", "moved to the Bin", "deleted", with each item's name kept even after it's deleted. Menus too: `menu "Main menu" deleted (with its 12 links)`.
+  - Site events, never pulled or pushed: plugins and themes installed, updated, switched on or off and deleted; logins and failed logins; users added, deleted or given a new role; settings changed (old → new; values of keys and secrets hidden); Customizer saves; which menu shows in which place.
+  - **Put back**: deleted pages, posts, products, categories, tags, menu links and whole menus (with all their links, in order) can be put back from their row for 30 days, exactly as they were. So can a menu taken out of its place. LivePull keeps a copy of each deleted item in its protected folder in uploads for that long. Deleted media can't be put back (WordPress deletes the files).
+  - Narrow it to content or site events, and to one person. Switch site events off with `define( 'LIVEPULL_RECORD_ACTIVITY', false );`. No IP addresses are recorded. For pages and posts, **See what changed** opens WordPress's own before-and-after view of that edit (needs revisions switched on).
 - **Pull one person's edits**: the pull preview shows who changed each item on live ("by Steve"). Under *Changed by*, pick a person to tick only their changes; the rest are held back for a later pull. Terminal: `wp livepull pull --by="Steve Smith"`.
 
 ## Terminal (WP-CLI)

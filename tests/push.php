@@ -234,6 +234,15 @@ function p_all() {
 	return $out;
 }
 
+/** Starts a new "request" for the logger (it notes one row per item per request). */
+class LivePull_Ad_Request {
+	public static function next() {
+		$r = new ReflectionProperty( 'LivePull_Logger', 'seen' );
+		$r->setAccessible( true );
+		$r->setValue( null, array() );
+	}
+}
+
 /** The pushed items on staging and live match field by field. */
 function p_match( array $keys, $msg ) {
 	$s   = t_load( 'all_staging' );
@@ -1776,6 +1785,360 @@ switch ( $phase ) {
 		$wpdb->query( "DROP TABLE IF EXISTS {$t}2" ); // phpcs:ignore
 		$wpdb->query( "DROP TABLE IF EXISTS {$t}" ); // phpcs:ignore
 		break;
+	case 'ac_bookkeeping': // either: plugins' background bookkeeping isn't counted as an edit; plugin history reads right
+		$pid = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'AC scanned' ) );
+		global $wpdb;
+		$before = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) );
+		wp_set_current_user( 0 );
+		update_post_meta( $pid, '_cmplz_scanned_post', 1 );         // Complianz cookie scanner
+		update_post_meta( $pid, 'rank_math_internal_links_processed', 1 ); // Rank Math link counter
+		$after = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) );
+		t_eq( $after, $before, 'AC: a cookie scanner or SEO link counter marking posts isn\'t counted as an edit' );
+		wp_delete_post( $pid, true );
+		$bg   = array( '_cmplz_scanned_post', 'rank_math_internal_links_processed', '_relevanssi_noindex_reason', '_yarpp_related', '_publicize_shares', '_happyaddons_elements_cache', '_eael_widget_elements', 'stackable_optimized_css', 'views', 'post_views_count', 'wpforms_entries_count', 'popup_open_count', 'wp-smpro-smush-data', '_imagify_data', 'siteground_optimizer_is_optimized', '_wpo-smush-stats', 'litespeed-optimize-size', 'optml_image_data_collected', '_safe_svg_sanitized', '_amp_stylesheets' );
+		$real = array( '_yoast_wpseo_title', '_yoast_wpseo_metadesc', 'rank_math_title', 'rank_math_description', '_aioseo_title', '_seopress_titles_title', '_elementor_data', '_elementor_page_settings', '_fl_builder_data', '_thumbnail_id', '_wp_page_template', '_wp_attachment_metadata', '_wp_attachment_image_alt', '_price', '_stock', 'total_sales', '_cmplz_hide_cookiebanner', 'popup_settings', '_EventStartDate' );
+		t_ok( ! array_filter( $bg, function ( $k ) { return ! LivePull_Config::is_ignored_meta( $k ); } ), 'AC: background fields from popular plugins (scanners, caches, counters, image optimisers) are ignored' );
+		$wrong = array_filter( $real, array( 'LivePull_Config', 'is_ignored_meta' ) );
+		t_ok( ! $wrong, 'AC: but their real content fields (SEO titles, builder data, prices, stock) still sync' . ( $wrong ? ': ' . implode( ', ', $wrong ) : '' ) );
+		t_eq( LivePull_History::summary( array( 'kind' => 'plugins', 'backup' => '' ) ), 'Installed', 'AC: a newly installed plugin reads "Installed" in History' );
+		t_ok( 0 === strpos( LivePull_History::summary( array( 'kind' => 'plugins', 'backup' => 'x.zip' ) ), 'Updated' ), 'AC: an updated plugin reads "Updated" in History' );
+		break;
+	case 'ad_detail': // either: the change log says what changed
+		global $wpdb;
+		require_once dirname( __DIR__ ) . '/includes/class-admin.php';
+		$t    = LivePull_Config::table();
+		$last = function ( $id, $action = 'upsert' ) use ( $wpdb, $t ) {
+			return $wpdb->get_row( $wpdb->prepare( 'SELECT action, detail FROM %i WHERE object_type = %s AND object_id = %d AND source = %s AND action = %s ORDER BY id DESC LIMIT 1', $t, 'post', $id, 'local', $action ) );
+		};
+		$say  = function ( $row ) {
+			return $row ? LivePull_Admin::change_text( $row->action, '' !== $row->detail ? explode( '|', $row->detail ) : array() ) : '(no row)';
+		};
+		wp_set_current_user( 1 );
+		$pid = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'AD post', 'post_content' => 'one' ) );
+		t_eq( $say( $last( $pid ) ), 'added', 'AD: a new post reads "added"' );
+		$img = (int) $wpdb->get_var( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'attachment' LIMIT 1" ); // phpcs:ignore
+		LivePull_Ad_Request::next();
+		wp_update_post( array( 'ID' => $pid, 'post_title' => 'AD post 2', 'post_content' => 'two' ) );
+		update_post_meta( $pid, '_thumbnail_id', $img );
+		update_post_meta( $pid, '_yoast_wpseo_title', 'SEO' );
+		update_post_meta( $pid, 'hero', 5 );
+		update_post_meta( $pid, '_hero', 'field_abc' );
+		update_post_meta( $pid, '_cmplz_scanned_post', 1 );
+		$cat = wp_insert_term( 'AD cat', 'category' );
+		wp_set_post_terms( $pid, array( (int) $cat['term_id'] ), 'category' );
+		t_eq( $say( $last( $pid ) ), 'edited: title, content, featured image, SEO title, field "hero", categories', 'AD: an edit lists what changed, in words (plugin bookkeeping and ACF\'s hidden twins left out)' );
+		LivePull_Ad_Request::next();
+		wp_update_post( array( 'ID' => $pid, 'post_status' => 'draft' ) );
+		t_eq( $say( $last( $pid ) ), 'edited: made a draft', 'AD: a status change says what it became' );
+		LivePull_Ad_Request::next();
+		wp_delete_post( $pid, true );
+		$gone = $last( $pid, 'delete' );
+		t_ok( $gone && false !== strpos( $gone->detail, 'was:post:AD post 2' ), 'AD: a deletion keeps what the item was, so the log can still name it' );
+		$ja  = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => str_repeat( '日本語のタイトル', 40 ) ) );
+		LivePull_Ad_Request::next();
+		wp_delete_post( $ja, true );
+		$jrow = $last( $ja, 'delete' );
+		t_ok( $jrow && '' !== $jrow->detail && false !== mb_check_encoding( $jrow->detail, 'UTF-8' ), 'AD: a long non-English title is cut without breaking a character, and the change is still recorded' );
+		$draft = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'auto-draft', 'post_title' => 'Auto Draft' ) );
+		LivePull_Ad_Request::next();
+		wp_update_post( array( 'ID' => $draft, 'post_status' => 'publish', 'post_title' => 'AD from the editor' ) );
+		t_eq( $say( $last( $draft ) ), 'added', 'AD: a post written in the editor (which starts as an auto-draft) reads "added"' );
+		LivePull_Ad_Request::next();
+		wp_trash_post( $draft );
+		LivePull_Ad_Request::next();
+		wp_untrash_post( $draft );
+		t_eq( $say( $last( $draft ) ), 'restored from the Bin', 'AD: taking it out of the Bin reads "restored from the Bin"' );
+		wp_delete_post( $draft, true );
+		$long = array();
+		for ( $i = 0; $i < 60; $i++ ) {
+			$long[] = 'meta:some_long_custom_field_name_' . $i;
+		}
+		$r = new ReflectionMethod( 'LivePull_Logger', 'detail' );
+		$r->setAccessible( true );
+		t_ok( strlen( $r->invoke( null, $long ) ) <= 255, 'AD: a long list of changes still fits' );
+		wp_delete_term( (int) $cat['term_id'], 'category' );
+		break;
+	case 'ae_activity': // either: plugins, logins, users and settings show in the change log, and are never synced
+		global $wpdb;
+		require_once dirname( __DIR__ ) . '/includes/class-admin.php';
+		$t     = LivePull_Config::table();
+		$start = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', $t ) );
+		$said  = function () use ( $wpdb, $t, $start ) {
+			$out = array();
+			foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE source = %s AND id > %d ORDER BY id', $t, 'event', $start ) ) as $r ) {
+				$d     = LivePull_Activity::describe( $r );
+				$out[] = $d[0] . ' ' . $d[1];
+			}
+			return $out;
+		};
+		wp_set_current_user( 1 );
+		if ( ! function_exists( 'activate_plugin' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		}
+		deactivate_plugins( 'hello.php', true ); // Start switched off (silently).
+		activate_plugin( 'hello.php' );
+		deactivate_plugins( 'hello.php' );
+		$u = wp_insert_user( array( 'user_login' => 'ae_' . wp_generate_password( 6, false ), 'user_pass' => wp_generate_password(), 'role' => 'author', 'display_name' => 'AE Person' ) );
+		( new WP_User( $u ) )->set_role( 'editor' );
+		do_action( 'wp_login', 'admin', wp_get_current_user() );
+		wp_set_current_user( 0 );
+		delete_transient( 'livepull_login_fail_row' );
+		$nobody = 'MyPassw0rd-' . wp_generate_password( 6, false, false ); // Typed into the username box by mistake.
+		do_action( 'wp_login_failed', $nobody );
+		do_action( 'wp_login_failed', 'someone-else' );
+		do_action( 'wp_login_failed', 'admin' );
+		$cust = wp_insert_user( array( 'user_login' => 'ae_c_' . wp_generate_password( 6, false ), 'user_pass' => wp_generate_password(), 'role' => 'subscriber', 'display_name' => 'AE Customer' ) );
+		do_action( 'wp_login', 'customer', get_userdata( $cust ) );
+		wp_set_current_user( 1 );
+		$title = get_option( 'blogname' );
+		update_option( 'blogname', 'AE title' );
+		update_option( 'blogname', 'AE title 2' );
+		register_setting( 'ae_group', 'my_plugin_api_key' );
+		$secret = 'sk_live_' . wp_generate_password( 8, false );
+		update_option( 'my_plugin_api_key', $secret );
+		register_setting( 'ae_group', 'my_plugin_endpoint' );
+		$tok = 'ghp_' . wp_generate_password( 30, false );
+		update_option( 'my_plugin_endpoint', $tok );
+		update_option( 'uagb_block_usage_data', array( 'x' => wp_rand() ) ); // A plugin's own record, not a setting.
+		update_option( 'some_plugin_cache', 'x' );
+		set_transient( 'ae_tmp', 1 );
+		LivePull_Activity::flush_settings();
+		$all = $said();
+		$has = function ( $want ) use ( $all ) {
+			foreach ( $all as $line ) {
+				if ( false !== strpos( $line, $want ) ) {
+					return true;
+				}
+			}
+			return false;
+		};
+		t_ok( $has( 'plugin "Hello Dolly" switched on' ) && $has( 'plugin "Hello Dolly" switched off' ), 'AE: plugins switched on and off are listed' . ( $has( 'Hello Dolly' ) ? '' : ': ' . implode( ' / ', $all ) ) );
+		t_ok( $has( 'user "AE Person" added as author' ) && $has( 'user "AE Person" role changed: author → editor' ), 'AE: users added and their role changes are listed' );
+		t_ok( $has( 'login logged in' ), 'AE: logins are listed' );
+		$fails = array_values( array_filter( $all, function ( $l ) { return false !== strpos( $l, 'failed login' ); } ) );
+		t_ok( 1 === count( $fails ) && false !== strpos( $fails[0], '(3 attempts in 10 minutes)' ), 'AE: failed logins make one row per 10 minutes however many names are tried (so attacks can\'t flood the log)' . ( $fails ? ': ' . $fails[0] : '' ) );
+		t_ok( ! $has( $nobody ) && ! $has( 'someone-else' ) && $fails && false !== strpos( $fails[0], 'as admin' ), 'AE: only real account names are kept (what\'s typed is often a password)' );
+		t_ok( ! $has( 'AE Customer' ), 'AE: customers\' and members\' logins and accounts aren\'t listed' );
+		t_ok( $has( 'setting "Site title" changed: "' . $title . '" → "AE title 2"' ), 'AE: a setting change shows old → new, once per request' );
+		t_ok( $has( 'setting "my_plugin_api_key"' ) && ! $has( $secret ) && ! $has( $tok ), 'AE: secret-looking settings are listed without their values' );
+		t_ok( ! $has( 'some_plugin_cache' ) && ! $has( 'ae_tmp' ) && ! $has( 'uagb_block_usage_data' ), 'AE: caches, temporary values and plugins\' own records aren\'t listed' );
+		$synced = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE id > %d AND ( source = 'local' OR source LIKE %s )", $t, $start, 'p:%' ) );
+		$res    = LivePull_Rest::changes( new WP_REST_Request( 'GET', '/livepull/v1/changes' ) );
+		$items  = is_array( $res ) && isset( $res['items'] ) ? $res['items'] : array();
+		t_ok( ! array_filter( $items, function ( $i ) { return isset( $i['type'] ) && 'event' === $i['type']; } ), 'AE: none of these are ever pulled or pushed' );
+		update_option( 'blogname', $title );
+		wp_delete_user( $u );
+		wp_delete_user( $cust );
+		break;
+	case 'af_menus': // either: Lee's case: someone changes a menu, takes it out of its place, then deletes it
+		global $wpdb;
+		require_once dirname( __DIR__ ) . '/includes/class-admin.php';
+		$t     = LivePull_Config::table();
+		$start = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', $t ) );
+		wp_set_current_user( 1 );
+		register_nav_menus( array( 'af-primary' => 'Main navigation' ) );
+		$menu = wp_create_nav_menu( 'AF Main menu ' . wp_generate_password( 4, false ) );
+		$page = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'AF About' ) );
+		wp_update_nav_menu_item( $menu, 0, array( 'menu-item-object-id' => $page, 'menu-item-object' => 'page', 'menu-item-type' => 'post_type', 'menu-item-status' => 'publish' ) );
+		wp_update_nav_menu_item( $menu, 0, array( 'menu-item-title' => 'AF Shop', 'menu-item-url' => 'https://example.com/shop', 'menu-item-status' => 'publish' ) );
+		$locs = (array) get_theme_mod( 'nav_menu_locations' );
+		$locs['af-primary'] = $menu;
+		set_theme_mod( 'nav_menu_locations', $locs );
+		LivePull_Ad_Request::next();
+		$start2 = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', $t ) );
+		$locs['af-primary'] = 0;
+		set_theme_mod( 'nav_menu_locations', $locs );
+		$name = wp_get_nav_menu_object( $menu )->name;
+		wp_delete_nav_menu( $menu );
+		$lines = array();
+		foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE id > %d AND source IN ( %s, %s ) ORDER BY id', $t, $start2, 'local', 'event' ) ) as $r ) {
+			if ( 'event' === $r->source ) {
+				$d = LivePull_Activity::describe( $r );
+			} else {
+				$m = new ReflectionMethod( 'LivePull_Admin', 'was_label' );
+				$m->setAccessible( true );
+				$n = '' !== $r->detail ? explode( '|', $r->detail ) : array();
+				$d = array( $m->invoke( null, $n ), LivePull_Admin::change_text( $r->action, $n ) );
+			}
+			$lines[] = $d[0] . ' ' . $d[1];
+		}
+		$txt = implode( ' / ', $lines );
+		t_ok( false !== strpos( $txt, 'menu location "Main navigation" now shows "no menu" (was "' . $name . '")' ), 'AF: taking a menu out of its place says which place and which menu' . ( false === strpos( $txt, 'menu location' ) ? ': ' . $txt : '' ) );
+		t_ok( false !== strpos( $txt, 'menu "' . $name . '" deleted (with its 2 links)' ), 'AF: deleting a menu says which menu and how many links went with it' );
+		t_ok( false !== strpos( $txt, 'menu item "AF About (' . $name . ')" deleted' ) && false !== strpos( $txt, 'menu item "AF Shop (' . $name . ')" deleted' ), 'AF: each link removed is named, with its menu' . ( false === strpos( $txt, 'AF About' ) ? ': ' . $txt : '' ) );
+		$who = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT user_id FROM %i WHERE id > %d AND source IN ( 'local', 'event' )", $t, $start2 ) );
+		t_ok( array( '1' ) === array_map( 'strval', $who ), 'AF: and all of it shows who did it' );
+		wp_delete_post( $page, true );
+		break;
+	case 'ag_putback': // either: Lee's case undone: a deleted menu (with its links) and its place are put back
+		global $wpdb;
+		require_once dirname( __DIR__ ) . '/includes/class-admin.php';
+		$t = LivePull_Config::table();
+		wp_set_current_user( 1 );
+		register_nav_menus( array( 'ag-primary' => 'Main navigation' ) );
+		$name = 'AG Main ' . wp_generate_password( 4, false );
+		$menu = wp_create_nav_menu( $name );
+		$page = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'AG About' ) );
+		wp_update_nav_menu_item( $menu, 0, array( 'menu-item-object-id' => $page, 'menu-item-object' => 'page', 'menu-item-type' => 'post_type', 'menu-item-status' => 'publish', 'menu-item-position' => 1 ) );
+		$shop = wp_update_nav_menu_item( $menu, 0, array( 'menu-item-title' => 'AG Shop', 'menu-item-url' => 'https://example.com/shop', 'menu-item-status' => 'publish', 'menu-item-position' => 2 ) );
+		wp_update_nav_menu_item( $menu, 0, array( 'menu-item-title' => 'AG Hats', 'menu-item-url' => 'https://example.com/hats', 'menu-item-status' => 'publish', 'menu-item-parent-id' => $shop, 'menu-item-position' => 3 ) );
+		$locs = (array) get_theme_mod( 'nav_menu_locations' );
+		$locs['ag-primary'] = $menu;
+		set_theme_mod( 'nav_menu_locations', $locs );
+		LivePull_Ad_Request::next();
+		$locs['ag-primary'] = 0;
+		set_theme_mod( 'nav_menu_locations', $locs );
+		$loc_row = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i WHERE source = %s AND action = %s', $t, 'event', 'menu_loc' ) );
+		wp_delete_nav_menu( $menu );
+		$menu_row = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM %i WHERE object_type = 'term' AND action = 'delete' AND source = 'local' AND detail LIKE %s", $t, '%nav_menu:' . $wpdb->esc_like( $name ) . '%' ) );
+		t_ok( ! wp_get_nav_menu_object( $name ), 'AG: the menu is gone' );
+		$r = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d', $t, $menu_row ) );
+		t_ok( LivePull_Undo::can( $r ), 'AG: the deleted menu\'s row offers Put back' );
+		$back = LivePull_Undo::put_back( $menu_row );
+		t_ok( true === $back, 'AG: Put back works' . ( is_wp_error( $back ) ? ': ' . $back->get_error_message() : '' ) );
+		$m     = wp_get_nav_menu_object( $name );
+		$items = $m ? wp_get_nav_menu_items( $m->term_id ) : array();
+		$names = array_map( function ( $i ) { return $i->title . ( $i->menu_item_parent ? '<' : '' ); }, (array) $items );
+		t_eq( implode( ', ', $names ), 'AG About, AG Shop, AG Hats<', 'AG: the menu is back with every link, in order, and the sub-link under its parent' );
+		t_ok( $items && (int) $items[0]->object_id === $page, 'AG: and its links still point at the same page' );
+		$r = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d', $t, $menu_row ) );
+		t_ok( ! LivePull_Undo::can( $r ), 'AG: once it\'s back, Put back isn\'t offered again' );
+		$latest = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM %i WHERE object_type = 'term' AND source = 'local' ORDER BY id DESC LIMIT 1", $t ) );
+		t_ok( $latest && (int) $latest->user_id === 1 && 'put back from the change log' === LivePull_Admin::change_text( $latest->action, explode( '|', $latest->detail ) ), 'AG: putting it back is in the log too, with who did it' );
+		$back2 = LivePull_Undo::put_back( $loc_row );
+		$now   = get_nav_menu_locations();
+		t_ok( true === $back2 && $m && isset( $now['ag-primary'] ) && (int) $now['ag-primary'] === (int) $m->term_id, 'AG: and the menu goes back in its place, though it has a new ID' . ( is_wp_error( $back2 ) ? ': ' . $back2->get_error_message() : '' ) );
+		// A page deleted from the Bin comes back published, with its content and fields.
+		$pg = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'AG Contact', 'post_name' => 'ag-contact', 'post_content' => 'Call us', 'meta_input' => array( 'phone' => '0123' ) ) );
+		wp_trash_post( $pg );
+		LivePull_Ad_Request::next();
+		wp_delete_post( $pg, true );
+		$pg_row = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM %i WHERE object_type = 'post' AND action = 'delete' AND source = 'local'", $t ) );
+		t_ok( true === LivePull_Undo::put_back( $pg_row ), 'AG: a page deleted from the Bin can be put back' );
+		$found = get_page_by_path( 'ag-contact' );
+		t_ok( $found && 'publish' === $found->post_status && 'Call us' === $found->post_content && '0123' === get_post_meta( $found->ID, 'phone', true ), 'AG: published again at its old address, with its content and fields' );
+		// A category comes back with its posts, and never takes over a newer one with its name.
+		foreach ( get_terms( array( 'taxonomy' => 'category', 'hide_empty' => false, 'name__like' => 'AG News' ) ) as $o ) {
+			wp_delete_term( $o->term_id, 'category' ); // Left by an earlier run.
+		}
+		$cat  = wp_insert_term( 'AG News', 'category', array( 'slug' => 'ag-news' ) );
+		$cp   = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'AG in news', 'post_category' => array( (int) $cat['term_id'] ) ) );
+		LivePull_Ad_Request::next();
+		wp_delete_term( (int) $cat['term_id'], 'category' );
+		$cat_row = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM %i WHERE object_type = 'term' AND action = 'delete' AND source = 'local' AND detail LIKE %s", $t, '%category:AG News%' ) ); // Not Polylang's own term, deleted with it.
+		$newer   = wp_insert_term( 'AG News', 'category', array( 'slug' => 'ag-news', 'description' => 'mine' ) );
+		t_ok( true === LivePull_Undo::put_back( $cat_row ), 'AG: a deleted category can be put back' );
+		$back_cat = get_term_by( 'slug', 'ag-news-2', 'category' );
+		t_ok( $back_cat && has_term( (int) $back_cat->term_id, 'category', $cp ), 'AG: with its posts back in it' );
+		$still = get_term( (int) $newer['term_id'], 'category' );
+		t_ok( $still && 'mine' === $still->description && ! has_term( (int) $newer['term_id'], 'category', $cp ), 'AG: and a newer category with the same name keeps its own name, address and posts' );
+		// A copy only ever belongs to its own row.
+		file_put_contents( WP_CONTENT_DIR . '/x', '' );
+		$fake = (object) array( 'id' => $pg_row, 'source' => 'local', 'action' => 'delete', 'object_type' => 'post', 'sync_id' => str_repeat( 'a', 32 ), 'created_at' => gmdate( 'Y-m-d H:i:s' ) );
+		LivePull_Undo::keep( $pg_row, array( array( 'type' => 'post', 'sync_id' => str_repeat( 'b', 32 ), 'post' => array( 'post_type' => 'page' ) ) ), 'post', str_repeat( 'b', 32 ) );
+		t_ok( ! LivePull_Undo::can( $fake ), 'AG: a kept copy for another item is never used for this row (row numbers can be reused)' );
+		wp_delete_file( WP_CONTENT_DIR . '/x' );
+		if ( class_exists( 'WC_Product_Variable' ) ) {
+			$vp = new WC_Product_Variable();
+			$vp->set_name( 'AG Tee' );
+			$vp->set_status( 'publish' );
+			$att = new WC_Product_Attribute();
+			$att->set_name( 'Size' );
+			$att->set_options( array( 'S', 'M' ) );
+			$att->set_visible( true );
+			$att->set_variation( true );
+			$vp->set_attributes( array( $att ) );
+			$vid = $vp->save();
+			foreach ( array( 'S', 'M' ) as $sz ) {
+				$v = new WC_Product_Variation();
+				$v->set_parent_id( $vid );
+				$v->set_attributes( array( 'size' => $sz ) );
+				$v->set_regular_price( 'S' === $sz ? '10' : '12' );
+				$v->set_status( 'publish' );
+				$v->save();
+			}
+			LivePull_Ad_Request::next();
+			wc_get_product( $vid )->delete( true );
+			$vrow = (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM %i WHERE object_type = 'post' AND action = 'delete' AND source = 'local' AND detail LIKE %s", $t, '%product:AG Tee%' ) );
+			$vb   = LivePull_Undo::put_back( $vrow );
+			$prod = get_page_by_title( 'AG Tee', OBJECT, 'product' ); // phpcs:ignore
+			$kids = $prod ? get_children( array( 'post_parent' => $prod->ID, 'post_type' => 'product_variation' ) ) : array();
+			t_ok( true === $vb && 2 === count( $kids ), 'AG: a variable product comes back with its variations' . ( is_wp_error( $vb ) ? ': ' . $vb->get_error_message() : ' (' . count( $kids ) . ')' ) );
+			if ( $prod ) {
+				wc_get_product( $prod->ID )->delete( true );
+			}
+		}
+		wp_delete_post( $cp, true );
+		foreach ( array( $newer['term_id'], $back_cat ? $back_cat->term_id : 0 ) as $x ) {
+			if ( $x ) {
+				wp_delete_term( (int) $x, 'category' );
+			}
+		}
+		foreach ( array( $page, $found ? $found->ID : 0 ) as $x ) {
+			if ( $x ) {
+				wp_delete_post( $x, true );
+			}
+		}
+		if ( $m ) {
+			wp_delete_nav_menu( $m->term_id );
+		}
+		break;
+	case 'ah_quiet': // staging (a copy): tracking out of pages, email held; $arg 'live': nothing changes on live
+		if ( 'live' === $arg ) {
+			t_ok( ! LivePull_Quiet::is_copy() && false === has_filter( 'pre_wp_mail', array( 'LivePull_Quiet', 'hold' ) ), 'AH: live is never made quiet (its tracking and email are untouched)' );
+			break;
+		}
+		t_ok( LivePull_Quiet::is_copy() && LivePull_Quiet::blocking_tracking() && LivePull_Quiet::holding_email(), 'AH: a copy is quiet by default' );
+		$page = '<html><head><script async src="https://www.googletagmanager.com/gtag/js?id=G-1"></script><script>gtag("config","G-1");</script><script>fbq("init","1");</script><script type="application/ld+json">{"a":1}</script><script src="/x.js"></script></head><body><noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-1"></iframe></noscript><p>Hi</p></body></html>';
+		$out  = LivePull_Quiet::strip( $page );
+		t_ok( false === strpos( $out, 'googletagmanager' ) && false === strpos( $out, 'gtag(' ) && false === strpos( $out, 'fbq(' ), 'AH: Google Analytics, Tag Manager and the Facebook pixel are taken out of pages' );
+		t_ok( false !== strpos( $out, 'application/ld+json' ) && false !== strpos( $out, '/x.js' ) && false !== strpos( $out, '<p>Hi</p>' ), 'AH: the site\'s own scripts, structured data and content stay' );
+		t_ok( '{"json":true}' === LivePull_Quiet::strip( '{"json":true}' ), 'AH: anything that isn\'t a page is left alone' );
+		$keep_home = get_option( 'livepull_copy_home' );
+		$homes     = array(
+			array( 'https://staging.example.com', 'https://staging.example.com', true, 'a staging subdomain' ),
+			array( 'https://example.com/staging/', 'https://example.com/staging', true, 'a /staging/ folder' ),
+			array( 'https://example.com/staging', 'https://example.com', false, 'a /staging/ copy pushed to live' ),
+			array( 'http://shop.local', 'https://newshop.co.uk', false, 'a local copy moved to its own production address' ),
+		);
+		foreach ( $homes as $h ) {
+			add_filter( 'home_url', $fh = function () use ( &$cur ) { return $cur; } );
+			$cur = $h[0];
+			LivePull_Quiet::remember_home();
+			$cur = $h[1];
+			add_filter( 'pre_option_livepull_remote', $fr = function () { return 'https://example.com'; } );
+			t_ok( $h[2] === LivePull_Quiet::is_copy(), 'AH: ' . $h[3] . ( $h[2] ? ' is quiet' : ' behaves normally again' ) );
+			remove_filter( 'home_url', $fh );
+			remove_filter( 'pre_option_livepull_remote', $fr );
+		}
+		update_option( 'livepull_copy_home', $keep_home, false );
+		$big = str_repeat( 'a', 3000000 );
+		ini_set( 'pcre.backtrack_limit', '1000' ); // phpcs:ignore WordPress.PHP.IniSet.Risky -- simulates a host's low limit.
+		$odd = '<html><head><script>gtag("x")</script><script>' . $big . '</script></head><body>x</body></html>';
+		$res = LivePull_Quiet::strip( $odd );
+		ini_restore( 'pcre.backtrack_limit' );
+		t_ok( '' !== $res && false !== strpos( $res, '<body>x</body>' ), 'AH: a page too big to check comes back whole, never blank' );
+		$one = LivePull_Quiet::strip( '<html><head><script id="x-js-extra">var s={"svc":"googletagmanager.com"};</script><script>gtag("config","G-1");</script><script>dataLayer.push({a:1});</script></head></html>' );
+		t_ok( false !== strpos( $one, 'x-js-extra' ) && false !== strpos( $one, 'window.dataLayer=window.dataLayer||[]' ), 'AH: a plugin\'s own settings stay, and scripts that call trackers still find them' );
+		delete_option( LivePull_Quiet::HELD );
+		$sent = wp_mail( 'customer@example.com', 'AH Your order', 'Thanks for your order' );
+		$held = LivePull_Quiet::held();
+		t_ok( true === $sent && $held && 'customer@example.com' === $held[0]['to'] && 'AH Your order' === $held[0]['subject'], 'AH: email on a copy is held and listed, and the sender is told it went' );
+		$count = count( $held );
+		$own   = 0;
+		$spy   = function ( $pre ) use ( &$own ) {
+			$own++;
+			return true; // Stand in for sending.
+		};
+		add_filter( 'pre_wp_mail', $spy, 5 );
+		LivePull_Quiet::send_own( 'admin@example.com', 'LivePull notice', 'x' );
+		remove_filter( 'pre_wp_mail', $spy, 5 );
+		t_ok( 1 === $own && count( LivePull_Quiet::held() ) === $count, 'AH: LivePull\'s own notices still go' );
+		update_option( 'livepull_hold_email', 'off', false );
+		t_ok( ! LivePull_Quiet::holding_email(), 'AH: holding email can be switched off' );
+		delete_option( 'livepull_hold_email' );
+		delete_option( LivePull_Quiet::HELD );
+		break;
 	case 'aa_old_table': // either: a log table from before 1.6.0 (no user column) is brought up to date
 		global $wpdb;
 		$t = LivePull_Config::table();
@@ -1809,6 +2172,10 @@ switch ( $phase ) {
 			$single( '2.0' );
 			$mk( 'lp-git-plugin', '2.0' );
 			$mk( 'lp-newer', '1.0' );
+			wp_mkdir_p( WPMU_PLUGIN_DIR . '/lp-mu' );
+			file_put_contents( WPMU_PLUGIN_DIR . '/lp-mu.php', "<?php\n/**\n * Plugin Name: Lp Mu\n * Version: 2.0\n */\nrequire __DIR__ . '/lp-mu/load.php';\n" );
+			file_put_contents( WPMU_PLUGIN_DIR . '/lp-mu/load.php', '<?php // the must-use plugin\'s code' );
+			file_put_contents( WPMU_PLUGIN_DIR . '/wpengine-common.php', "<?php\n/**\n * Plugin Name: WP Engine Common\n * Version: 9\n */\n" );
 			$mk( 'lp-only-live', '2.0' );
 			$mk( 'lp-org-plugin', '3.0' );
 			wp_clean_plugins_cache( true );
@@ -1824,6 +2191,10 @@ switch ( $phase ) {
 			wp_mkdir_p( WP_PLUGIN_DIR . '/lp-nover' );
 			file_put_contents( WP_PLUGIN_DIR . '/lp-nover/lp-nover.php', "<?php\n/**\n * Plugin Name: Lp Nover\n */\n// custom, no version\n" );
 			$mk( 'lp-restore', '1.0', array( 'keep.php' => '<?php // only here' ) );
+			wp_mkdir_p( WPMU_PLUGIN_DIR . '/lp-mu' );
+			file_put_contents( WPMU_PLUGIN_DIR . '/lp-mu.php', "<?php\n/**\n * Plugin Name: Lp Mu\n * Version: 1.0\n */\nrequire __DIR__ . '/lp-mu/load.php';\n" );
+			file_put_contents( WPMU_PLUGIN_DIR . '/lp-mu/load.php', '<?php // old' );
+			file_put_contents( WPMU_PLUGIN_DIR . '/lp-mu/old.php', '<?php // only in 1.0' );
 		}
 		break;
 	case 'y_compare': // staging: the list shows exactly what differs
@@ -1931,12 +2302,19 @@ switch ( $phase ) {
 		wp_clean_plugins_cache( true );
 		$d7 = get_plugin_data( WP_PLUGIN_DIR . '/lp-restore/lp-restore.php', false, false );
 		t_ok( is_wp_error( $r7 ) && '1.0' === $d7['Version'] && file_exists( WP_PLUGIN_DIR . '/lp-restore/keep.php' ) && false !== strpos( $r7->get_error_message(), 'put back' ), 'Y: if installing fails, the version that was here is put back' . ( is_wp_error( $r7 ) ? ' (' . $r7->get_error_message() . ')' : '' ) );
+		$rows = LivePull_Plugins::compare();
+		$by   = is_wp_error( $rows ) ? array() : array_column( $rows, null, 'file' );
+		t_ok( isset( $by['mu:wpengine-common.php'] ) && '' !== $by['mu:wpengine-common.php']['blocked'], 'Y: the host\'s own must-use plugin on live is listed but never copied' );
+		$r8 = LivePull_Plugins::update( 'mu:lp-mu.php', $grant );
+		$md = get_file_data( WPMU_PLUGIN_DIR . '/lp-mu.php', array( 'Version' => 'Version' ) );
+		t_ok( ! is_wp_error( $r8 ) && '2.0' === $md['Version'] && "<?php // the must-use plugin's code" === file_get_contents( WPMU_PLUGIN_DIR . '/lp-mu/load.php' ) && ! file_exists( WPMU_PLUGIN_DIR . '/lp-mu/old.php' ), 'Y: a must-use plugin matches live, with exactly its folder' . ( is_wp_error( $r8 ) ? ': ' . $r8->get_error_message() : '' ) );
+		t_ok( ! file_exists( WPMU_PLUGIN_DIR . '/wpengine-common.php' ), 'Y: and the host\'s one never arrives here' );
 		$r5 = LivePull_Plugins::update( 'lp-git-plugin/lp-git-plugin.php', $grant );
 		$d5 = get_plugin_data( WP_PLUGIN_DIR . '/lp-git-plugin/lp-git-plugin.php', false, false );
 		t_ok( is_wp_error( $r5 ) && '1.0' === $d5['Version'] && file_exists( WP_PLUGIN_DIR . '/lp-git-plugin/.git/HEAD' ), 'Y: a plugin kept in Git here is left alone' );
 		$rows = LivePull_Plugins::compare();
-		$left = is_wp_error( $rows ) ? array( 'error' ) : array_diff( wp_list_pluck( $rows, 'file' ), array( 'lp-git-plugin/lp-git-plugin.php', 'lp-newer/lp-newer.php', 'lp-restore/lp-restore.php' ) );
-		t_eq( count( $left ), 0, 'Y: afterwards only the Git, newer-here and failed plugins differ from live' );
+		$left = is_wp_error( $rows ) ? array( 'error' ) : array_diff( wp_list_pluck( $rows, 'file' ), array( 'lp-git-plugin/lp-git-plugin.php', 'lp-newer/lp-newer.php', 'lp-restore/lp-restore.php', 'mu:wpengine-common.php', 'mu:test-push-fail.php' ) ); // The last is the tests' own helper on live.
+		t_eq( count( $left ), 0, 'Y: afterwards only the Git, newer-here and failed plugins differ from live' . ( $left ? ' (' . implode( ', ', $left ) . ')' : '' ) );
 		$h = LivePull_History::all();
 		t_ok( $h && 'plugins' === $h[0]['kind'], 'Y: each update is in History' );
 		$again = LivePull_Plugins::update( 'lp-test-plugin/lp-test-plugin.php', $grant );
@@ -1962,7 +2340,7 @@ switch ( $phase ) {
 		wp_mkdir_p( $g );
 		$rows = LivePull_Plugins::compare();
 		$open = is_wp_error( $rows ) ? array( 'error' ) : array_filter( $rows, function ( $x ) { return '' === $x['blocked']; } );
-		t_ok( ! is_wp_error( $rows ) && $rows && ! $open, 'Y: with the whole site kept in Git, no plugin can be updated here' );
+		t_ok( ! is_wp_error( $rows ) && $rows && ! $open, 'Y: with the whole site kept in Git, no plugin can be updated here' . ( $open ? ' (' . implode( ', ', wp_list_pluck( $open, 'file' ) ) . ')' : '' ) );
 		file_put_contents( untrailingslashit( ABSPATH ) . '/.gitignore', "# site repo\n/wp-content/plugins/*\n!/wp-content/plugins/lp-test-plugin/\n" );
 		$rows = LivePull_Plugins::compare();
 		$by   = is_wp_error( $rows ) ? array() : array_column( $rows, 'blocked', 'file' );
@@ -1983,6 +2361,10 @@ switch ( $phase ) {
 		}
 		deactivate_plugins( 'lp-single.php', true );
 		wp_delete_file( WP_PLUGIN_DIR . '/lp-single.php' );
+		foreach ( array( 'lp-mu.php', 'wpengine-common.php' ) as $f ) {
+			wp_delete_file( WPMU_PLUGIN_DIR . '/' . $f );
+		}
+		LivePull_Config::fs()->delete( WPMU_PLUGIN_DIR . '/lp-mu', true );
 		delete_site_transient( 'update_plugins' );
 		break;
 	case 'z_unsaved': // staging: an Elementor autosave newer than its page is flagged in the push list

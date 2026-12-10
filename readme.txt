@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.6.0
+Stable tag: 1.6.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -46,7 +46,7 @@ These are left to you, because they're usually part of your development work: th
 
 Never copied: WooCommerce orders and logged-in sessions. Pulls and Copy everything don't copy theme or plugin files (keep those in version control); the Plugins tab can make plugin versions match live when you ask it to.
 
-Each change is recorded with the logged-in editor who made it, and pulls show your local site the display names of live's editors, so you can see and pull one person's edits.
+Each change is recorded with the logged-in editor who made it, and pulls show your local site the display names of live's editors, so you can see and pull one person's edits. The change log also records site activity: plugins and themes installed or switched on and off, logins and failed logins, user and role changes, and settings changed (private values hidden). It stores display names and usernames tried, never passwords or IP addresses, and never sends this activity to another site. Switch it off with `define( 'LIVEPULL_RECORD_ACTIVITY', false );`.
 
 = How it connects =
 
@@ -104,6 +104,14 @@ Not yet. WPML and Gravity Forms aren't supported yet either.
 Go to LivePull → Settings and click **Report a problem**. It gathers the details that help (your set-up and recent pulls, never passwords or keys) and opens a GitHub issue with them filled in.
 
 == Changelog ==
+
+= 1.6.1 =
+* New: quiet copies: local and staging copies keep testing separate from the live site's analytics and customers, with analytics tags left out and outgoing email held for you to see. On by default; switch under Settings.
+* New: must-use plugins in the Plugins tab (never your host's own).
+* New: Put back from the change log: deleted pages, posts, products, categories, menus (with all their links) and menu locations, for 30 days.
+* New: the change log is an activity log: plugins and themes, logins, users and settings (old → new), as well as content. Never pulled or pushed.
+* New: the change log says what changed ("edited: title, content, featured image"), and deleted items keep their names.
+* Fix: background bookkeeping by plugins (cookie scanners, SEO link counters, image optimisers, view counters) no longer shows up as edits.
 
 = 1.6.0 =
 * New: Plugins tab. See which plugins differ from live and install live's exact versions (free plugins from WordPress.org, others from live after one click to approve there). The version here is backed up first.
@@ -215,6 +223,9 @@ Go to LivePull → Settings and click **Report a problem**. It gathers the detai
 * First release.
 
 == Upgrade Notice ==
+
+= 1.6.1 =
+Quiet local and staging copies. Put back deleted pages and whole menus from the change log, which now also lists plugins, logins, users and settings. Must-use plugins in the Plugins tab.
 
 = 1.6.0 =
 Plugins in line with live, a change log of who changed what, pulling one person's edits, clearer Copy everything steps, LivePull in its own menu, and a fix for deleting a second copy of LivePull wiping the copy in use. Update both sites before deleting any extra copy.
