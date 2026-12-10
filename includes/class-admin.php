@@ -1491,12 +1491,11 @@ final class LivePull_Admin {
 	}
 
 	/**
-	 * On live: the box shown when an administrator opens the approval link from Copy everything
+	 * On live: the box shown when an administrator opens the approval link from the Plugins tab
 	 * on the other site. The request ID in the link is checked; nothing happens without a click.
 	 */
 	private static function approval_box() {
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only decides whether to show the box; the buttons post with a nonce.
-		$id = isset( $_GET['livepull_approve'] ) ? sanitize_text_field( wp_unslash( $_GET['livepull_approve'] ) ) : '';
+		$id = isset( $_GET['livepull_approve'] ) ? sanitize_text_field( wp_unslash( $_GET['livepull_approve'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only decides whether to show the box; the buttons post with a nonce.
 		if ( '' === $id ) {
 			return;
 		}
@@ -1580,7 +1579,7 @@ final class LivePull_Admin {
 				'theirs'       => ! empty( $_POST['theirs'] ),
 				'redownload'   => ! empty( $_POST['redownload'] ),
 				'since'        => ! empty( $_POST['all'] ) ? '1970-01-01' : ( isset( $_POST['since'] ) ? sanitize_text_field( wp_unslash( $_POST['since'] ) ) : '' ),
-				'exclude'      => self::posted_keys( 'exclude' ),
+				'exclude'      => self::posted_keys( 'exclude' ), // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_exclude -- LivePull's own pull option (unticked items), not a get_posts() query.
 				'include_held' => self::posted_keys( 'include_held' ),
 			) );
 			if ( is_wp_error( $state ) ) {

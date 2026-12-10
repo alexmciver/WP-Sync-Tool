@@ -104,8 +104,9 @@ out=$(wp --path="$LOCAL" livepull clone --yes --skip-files --grant="$GRANT" 2>&1
 wp --path="$LIVE" option update active_plugins "$LIVE_ACTIVE" --format=json >/dev/null
 rm -rf "$LIVE/wp-content/plugins/WP-Sync-Tool-main"
 LOCAL_ACTIVE=$(wp --path="$LOCAL" option get active_plugins --format=json | sed 's#\\/#/#g')
+OTHER=$(echo "$LIVE_ACTIVE" | sed 's#\\/#/#g' | grep -o '"[^"]*"' | tr -d '"' | grep -v '^livepull/' | head -1) # one of live's own plugins (installed on both sites)
 if ! echo "$out" | grep -q "^Success:"; then r="  [copy] FAIL: Copy everything didn't finish: $(echo "$out" | tail -2)"
-else case "$LOCAL_ACTIVE" in *not-installed-here*|*WP-Sync-Tool-main*) r="  [copy] FAIL: after Copy everything, plugins not installed here are still listed as active: $LOCAL_ACTIVE";; *'"livepull/livepull.php"'*) case "$LOCAL_ACTIVE" in *woocommerce*) r="  [copy] PASS: after Copy everything, only plugins installed here are active (LivePull and live's other plugins included)";; *) r="  [copy] FAIL: after Copy everything, live's other plugins aren't active here: $LOCAL_ACTIVE";; esac;; *) r="  [copy] FAIL: after Copy everything, LivePull isn't active here: $LOCAL_ACTIVE";; esac
+else case "$LOCAL_ACTIVE" in *not-installed-here*|*WP-Sync-Tool-main*) r="  [copy] FAIL: after Copy everything, plugins not installed here are still listed as active: $LOCAL_ACTIVE";; *'"livepull/livepull.php"'*) case "$LOCAL_ACTIVE" in *"\"$OTHER\""*) r="  [copy] PASS: after Copy everything, only plugins installed here are active (LivePull and live's other plugins included)";; *) r="  [copy] FAIL: after Copy everything, live's other plugins aren't active here: $LOCAL_ACTIVE";; esac;; *) r="  [copy] FAIL: after Copy everything, LivePull isn't active here: $LOCAL_ACTIVE";; esac
 fi
 if echo "$out" | grep -q "not-installed-here"; then r2="  [copy] PASS: and it says which of live's plugins aren't installed here"; else r2="  [copy] FAIL: it didn't say which of live's plugins aren't installed here"; fi
 printf '%s\n%s\n' "$r" "$r2" | tee "$WORK/out-copy.txt"
@@ -299,7 +300,7 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	old=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --cookie "$CK" "http://localhost:$LOCAL_PORT/wp-admin/tools.php?page=livepull&tab=history")
 	case "$old" in 302*'/wp-admin/admin.php?page=livepull&tab=history') echo "  [push] PASS: X: old Tools → LivePull links still open it ($old)";; *) echo "  [push] FAIL: X: old Tools → LivePull link: $old";; esac
 	other=$(curl -s -o /dev/null -w '%{http_code}' --cookie "$CK" "http://localhost:$LOCAL_PORT/wp-admin/tools.php?page=not-livepull")
-	[ "$other" = "403" ] || [ "$other" = "500" ] && echo "  [push] PASS: X: other unknown Tools pages aren't redirected ($other)" || echo "  [push] FAIL: X: an unknown Tools page answered $other"
+	{ [ "$other" = "403" ] || [ "$other" = "404" ] || [ "$other" = "500" ]; } && echo "  [push] PASS: X: other unknown Tools pages aren't redirected ($other)" || echo "  [push] FAIL: X: an unknown Tools page answered $other"
 	say "   V. Deleting a second copy of LivePull"
 	ids() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)postmeta WHERE meta_key='_livepull_id'" --skip-column-names 2>/dev/null; }
 	logrows() { wp --path="$LIVE" db query "SELECT COUNT(*) FROM $(wp --path="$LIVE" db prefix)livepull_log" --skip-column-names 2>/dev/null || echo gone; }

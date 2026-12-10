@@ -132,7 +132,7 @@ final class LivePull_Puller {
 	 * @return array|WP_Error state
 	 */
 	public static function start( array $opts ) {
-		$opts  = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'since' => '', 'from' => null, 'skip_backup' => false, 'redownload' => false, 'url_replace' => true, 'force' => false, 'exclude' => array(), 'include_held' => array(), 'source' => 'manual', 'only_by' => null ) );
+		$opts  = wp_parse_args( $opts, array( 'dry_run' => false, 'theirs' => false, 'since' => '', 'from' => null, 'skip_backup' => false, 'redownload' => false, 'url_replace' => true, 'force' => false, 'exclude' => array(), 'include_held' => array(), 'source' => 'manual', 'only_by' => null ) ); // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_exclude -- LivePull's own pull option, not a get_posts() query.
 		$opts['exclude']      = array_values( array_filter( array_map( 'strval', (array) $opts['exclude'] ) ) );
 		$opts['include_held'] = array_values( array_filter( array_map( 'strval', (array) $opts['include_held'] ) ) );
 		$since = trim( (string) $opts['since'] );

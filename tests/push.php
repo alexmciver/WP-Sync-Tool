@@ -254,10 +254,18 @@ function p_match( array $keys, $msg ) {
 			}
 		}
 		// Pushes go through WordPress's HTML filter unless scripts were allowed on live, and the
-		// filter writes self-closing tags as "<img ... />": the same markup, so not a difference.
+		// filter writes the same markup its own way: "<img ... />" before WordPress 7.2, and from
+		// 7.2 (a new filter) attributes in another order and no closing slash. So live's content
+		// counts as matching when it is exactly what the filter makes of staging's.
 		foreach ( array( 'a', 'b' ) as $v ) {
 			if ( is_array( $$v ) && isset( ${$v}['content'] ) && is_string( ${$v}['content'] ) ) {
 				${$v}['content'] = preg_replace( '#\s*/>#', '/>', ${$v}['content'] );
+			}
+		}
+		if ( is_array( $a ) && is_array( $b ) && isset( $a['content'], $b['content'] ) && is_string( $a['content'] ) && $a['content'] !== $b['content'] ) {
+			$filtered = preg_replace( '#\s*/>#', '/>', wp_kses_post( $a['content'] ) );
+			if ( $filtered === $b['content'] ) {
+				$a['content'] = $filtered;
 			}
 		}
 		if ( $a !== $b ) {
