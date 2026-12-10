@@ -1367,11 +1367,9 @@ final class LivePull_Admin {
 	private static function recent_changes( $open_by_default = false, $tab = '' ) {
 		global $wpdb;
 		$per   = 50;
-		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only filters and paging.
-		$by    = isset( $_GET['lp_by'] ) ? max( 0, (int) $_GET['lp_by'] ) : 0;
-		$page  = isset( $_GET['lp_log'] ) ? max( 1, (int) $_GET['lp_log'] ) : 1;
-		$open  = $open_by_default || isset( $_GET['lp_by'] ) || isset( $_GET['lp_log'] );
-		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+		$by    = isset( $_GET['lp_by'] ) ? max( 0, (int) $_GET['lp_by'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only filters and paging.
+		$page  = isset( $_GET['lp_log'] ) ? max( 1, (int) $_GET['lp_log'] ) : 1; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only filters and paging.
+		$open  = $open_by_default || isset( $_GET['lp_by'] ) || isset( $_GET['lp_log'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only filters and paging.
 		$table = LivePull_Config::table();
 		$since = (string) get_option( 'livepull_users_since', '' );
 		$rows  = $wpdb->get_results( $wpdb->prepare( 'SELECT object_type, sync_id, object_id, action, user_id, created_at FROM %i WHERE source = %s AND ( %d = 0 OR user_id = %d ) ORDER BY id DESC LIMIT %d OFFSET %d', $table, 'local', $by, $by, $per + 1, ( $page - 1 ) * $per ) );

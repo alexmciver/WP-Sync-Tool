@@ -147,7 +147,7 @@ class LivePull_CLI {
 			'redownload'  => $flag( 'redownload-media' ),
 			'url_replace' => $flag( 'url-replace', true ),
 			'force'       => $flag( 'force' ),
-			'exclude'     => isset( $assoc['exclude'] ) ? array_map( 'trim', explode( ',', $assoc['exclude'] ) ) : array(),
+			'exclude'     => isset( $assoc['exclude'] ) ? array_map( 'trim', explode( ',', $assoc['exclude'] ) ) : array(), // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_exclude -- LivePull's own pull option, not a get_posts() query.
 			'include_held' => isset( $assoc['include-held'] ) ? ( 'all' === $assoc['include-held'] ? array_keys( LivePull_Puller::held() ) : array_map( 'trim', explode( ',', $assoc['include-held'] ) ) ) : array(),
 			'source'      => 'cli',
 			'only_by'     => isset( $assoc['by'] ) ? (string) $assoc['by'] : null,
