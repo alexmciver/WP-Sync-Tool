@@ -36,7 +36,7 @@ final class LivePull_Plugin_Files {
 		}
 		$file = (string) $r['plugin'];
 		$all  = LivePull_Plugins::installed();
-		if ( ! LivePull_Plugins::valid_file( $file ) || ! isset( $all[ $file ] ) ) {
+		if ( ! LivePull_Plugins::valid_file( $file ) || ! isset( $all[ $file ] ) || ( LivePull_Plugins::is_mu( $file ) && LivePull_Plugins::host_mu( $file ) ) ) {
 			return new WP_Error( 'livepull_plugin_unknown', 'That plugin isn\'t installed on live.', array( 'status' => 404 ) );
 		}
 		if ( ! class_exists( 'ZipArchive' ) ) {

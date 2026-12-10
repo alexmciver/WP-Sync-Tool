@@ -19,7 +19,7 @@ defined( 'ABSPATH' ) || exit;
  */
 final class LivePull_Config {
 
-	const VERSION  = '1.6.0';
+	const VERSION  = '1.6.1';
 	const META_KEY = '_livepull_id';
 	/** On a post a pull left in the Bin because live deleted it (emptying the Bin isn't a change here). */
 	const GONE_KEY = '_livepull_gone_on_live';
@@ -547,6 +547,7 @@ final class LivePull_Config {
 		}
 		$days = defined( 'LIVEPULL_LOG_DAYS' ) ? max( 7, (int) LIVEPULL_LOG_DAYS ) : 180;
 		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE created_at < %s', self::table(), gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS ) ) );
+		LivePull_Undo::tidy( true );
 	}
 
 	public static function maybe_install() {

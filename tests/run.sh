@@ -288,7 +288,7 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 	echo "$out" | grep -q "needs a grant code from live" && echo "  [push] PASS: W: clone without a code says how to get one, and changes nothing" || echo "  [push] FAIL: W: clone without a code didn't explain how to get one: $(echo "$out" | tail -2)"
 	S w_ask; P w_approve; S w_collect; S w_ask; P w_approve decline; S w_declined; S w_ask; P w_approve; P w_late; S w_too_late; P w_revoke
 	say "   AA. Who changed what"
-	PULL; P aa_live; S aa_preview; wp --path="$LOCAL" --user=1 livepull pull --skip-backup --by="Steve Smith" >/dev/null 2>&1; S aa_by_pulled; wp --path="$LOCAL" --user=1 livepull pull --skip-backup --include-held=all >/dev/null 2>&1; S aa_all_pulled; P aa_log; S ab_replay; S ac_bookkeeping; S ad_detail; P ad_detail; P aa_old_table
+	PULL; P aa_live; S aa_preview; wp --path="$LOCAL" --user=1 livepull pull --skip-backup --by="Steve Smith" >/dev/null 2>&1; S aa_by_pulled; wp --path="$LOCAL" --user=1 livepull pull --skip-backup --include-held=all >/dev/null 2>&1; S aa_all_pulled; P aa_log; S ab_replay; S ac_bookkeeping; S ad_detail; P ad_detail; S ae_activity; P ae_activity; S af_menus; P af_menus; S ag_putback; P ag_putback; S ah_quiet; P ah_quiet live; P aa_old_table
 	say "   Y. Plugins in line with live"
 	P y_setup live; S y_setup local; S y_compare; S y_refused; S y_ask; P w_approve; P y_live_box; S y_collect; S y_update; S y_bad_zip; S y_git_above; P y_revoke; P y_cleanup; S y_cleanup
 	say "   Z. Elementor changes and Push to live"

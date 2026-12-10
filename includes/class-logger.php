@@ -21,6 +21,21 @@ final class LivePull_Logger {
 	private static $seen      = array(); // Rows written this request: key => user => [ row ID, notes ].
 	private static $deleting  = array(); // Objects being deleted: their meta clean-up isn't an "edit".
 	private static $fields    = array(); // Post ID => notes on what an update changed (from post_updated).
+	private static $menu_gone = array(); // Menu ID => links removed from it in this request.
+	private static $gone_terms = array(); // Term ID => its LivePull ID, for terms deleted in this request.
+
+	private static $gone_posts = array(); // Post ID => its LivePull ID, for posts being deleted in this request.
+
+	/** The LivePull ID of a term deleted earlier in this request (its meta is gone by then), or ''. */
+	public static function deleted_term_sid( $term_id ) {
+		return isset( self::$gone_terms[ (int) $term_id ] ) ? (string) self::$gone_terms[ (int) $term_id ] : '';
+	}
+
+	/** The LivePull ID of a post or term being deleted in this request, or ''. */
+	public static function deleted_sid( $type, $id ) {
+		$list = 'post' === $type ? self::$gone_posts : self::$gone_terms;
+		return isset( $list[ (int) $id ] ) ? (string) $list[ (int) $id ] : '';
+	}
 
 	/** Longest note kept with a change (what changed); longer lists end in "…". */
 	const DETAIL_MAX = 250;
@@ -33,7 +48,7 @@ final class LivePull_Logger {
 		add_action( 'post_updated', array( __CLASS__, 'post_fields_changed' ), 999, 3 );
 		add_action( 'save_post', array( __CLASS__, 'saved_post' ), 999, 3 );
 		add_action( 'add_attachment', array( __CLASS__, 'added_post' ), 999 );
-		add_action( 'attachment_updated', array( __CLASS__, 'post_fields_changed' ), 999, 3 );
+		add_action( 'attachment_updated', array( __CLASS__, 'attachment_fields_changed' ), 999, 3 );
 		add_action( 'edit_attachment', array( __CLASS__, 'saved_post' ), 999 );
 		add_action( 'set_object_terms', array( __CLASS__, 'post_terms_changed' ), 999, 6 );
 		add_action( 'before_delete_post', array( __CLASS__, 'delete_post' ), 1 );
@@ -114,10 +129,24 @@ final class LivePull_Logger {
 				$notes[] = $note;
 			}
 		}
-		if ( $after->post_status !== $before->post_status ) {
+		if ( 'auto-draft' === $before->post_status ) {
+			$notes = array( 'added' ); // The editor's first real save of a new post.
+		} elseif ( 'trash' === $before->post_status && 'trash' !== $after->post_status ) {
+			$notes = array( 'status:restored' ); // Out of the Bin (its old address comes back too).
+		} elseif ( $after->post_status !== $before->post_status ) {
 			$notes[] = 'status:' . $after->post_status;
 		}
 		self::$fields[ (int) $post_id ] = isset( self::$fields[ (int) $post_id ] ) ? array_merge( self::$fields[ (int) $post_id ], $notes ) : $notes;
+	}
+
+	/** Media: WordPress says it was saved before saying what changed, so record it here. */
+	public static function attachment_fields_changed( $post_id, $after, $before ) {
+		self::post_fields_changed( $post_id, $after, $before );
+		$notes = isset( self::$fields[ (int) $post_id ] ) ? self::$fields[ (int) $post_id ] : array();
+		unset( self::$fields[ (int) $post_id ] );
+		if ( $notes ) {
+			self::touch_post( $post_id, $notes );
+		}
 	}
 
 	/** save_post: a new post is "added"; an update notes the fields post_updated saw change. */
@@ -137,10 +166,10 @@ final class LivePull_Logger {
 		$b = array_map( 'intval', (array) $old_tt_ids );
 		sort( $a );
 		sort( $b );
-		if ( $a === $b && func_num_args() >= 6 ) {
-			return; // Saved, but the same terms as before.
-		}
-		self::touch_post( $object_id, '' !== (string) $taxonomy ? array( 'terms:' . $taxonomy ) : array() );
+		// Always recorded, even when the terms are the same: WooCommerce writes stock straight to
+		// the database, and re-saving the product's terms is how a sale on live shows up here.
+		// The note only names the terms when they really changed.
+		self::touch_post( $object_id, '' !== (string) $taxonomy && ( $a !== $b || func_num_args() < 6 ) ? array( 'terms:' . $taxonomy ) : array() );
 	}
 
 	/**
@@ -160,7 +189,7 @@ final class LivePull_Logger {
 		$sid   = LivePull_Ids::for_post( $post->ID );
 		$notes = is_array( $notes ) ? $notes : array();
 		// Its name too, so the change log can still say what it was after it's deleted.
-		$notes[] = 'was:' . $post->post_type . ':' . wp_strip_all_tags( $post->post_title );
+		$notes[] = 'was:' . $post->post_type . ':' . self::post_name( $post );
 		self::write( 'post', $sid, $post->ID, 'upsert', $notes );
 	}
 
@@ -180,8 +209,48 @@ final class LivePull_Logger {
 		}
 		$sid = LivePull_Ids::for_post( $post->ID, false ) ?: LivePull_Ids::post_formula( $post->ID, $post->post_type, $post->post_date );
 		self::$deleting[ 'post:' . (int) $post->ID ] = true;
+		self::$gone_posts[ (int) $post->ID ]         = $sid;
+		if ( 'nav_menu_item' === $post->post_type ) {
+			// WordPress removes a menu's links before the menu itself: count them for that row.
+			foreach ( (array) wp_get_object_terms( $post->ID, 'nav_menu', array( 'fields' => 'ids' ) ) as $menu_id ) {
+				if ( is_numeric( $menu_id ) ) {
+					self::$menu_gone[ (int) $menu_id ] = ( isset( self::$menu_gone[ (int) $menu_id ] ) ? self::$menu_gone[ (int) $menu_id ] : 0 ) + 1;
+				}
+			}
+		}
+		// A copy as it is now, so it can be put back from the change log.
+		$copy = 'attachment' === $post->post_type ? null : LivePull_Undo::snapshot( 'post', $post->ID );
+		if ( $copy && 'nav_menu_item' === $post->post_type ) {
+			LivePull_Undo::note_menu_item( $post->ID, $copy );
+		}
+		if ( $copy && 'product_variation' === $post->post_type && $post->post_parent ) {
+			LivePull_Undo::note_child( $post->post_parent, $copy ); // Comes back with its product.
+		}
 		// What it was, since it won't be there to look up afterwards.
-		self::write( 'post', $sid, $post->ID, 'delete', array( 'was:' . $post->post_type . ':' . wp_strip_all_tags( $post->post_title ) ) );
+		$row = self::write( 'post', $sid, $post->ID, 'delete', array( 'was:' . $post->post_type . ':' . self::post_name( $post ) ) );
+		LivePull_Undo::keep( $row, array_merge( array( $copy ), LivePull_Undo::children( $post->ID ) ), 'post', $sid );
+	}
+
+	/**
+	 * A post's name for the change log. Menu items often have no title of their own (they show
+	 * the linked page's), so theirs is the label the menu shows, plus which menu it's in.
+	 */
+	public static function post_name( $post ) {
+		if ( 'nav_menu_item' !== $post->post_type ) {
+			return wp_strip_all_tags( $post->post_title );
+		}
+		$label = wp_strip_all_tags( $post->post_title );
+		if ( '' === $label && function_exists( 'wp_setup_nav_menu_item' ) ) {
+			$item  = wp_setup_nav_menu_item( clone $post );
+			$label = isset( $item->title ) ? wp_strip_all_tags( (string) $item->title ) : '';
+		}
+		static $names = array(); // Once per item per request: saving a big menu saves every item.
+		if ( empty( $names[ $post->ID ] ) ) {
+			// Not remembered while it has no menu: a new link is saved before it's put in its menu.
+			$menus              = wp_get_object_terms( $post->ID, 'nav_menu', array( 'fields' => 'names' ) );
+			$names[ $post->ID ] = ! is_wp_error( $menus ) && $menus ? ' (' . $menus[0] . ')' : '';
+		}
+		return $label . $names[ $post->ID ];
 	}
 
 	public static function untrashed_post( $post_id ) {
@@ -257,7 +326,7 @@ final class LivePull_Logger {
 			}
 			return;
 		}
-		self::write( 'comment', LivePull_Ids::for_comment( $c->comment_ID ), (int) $c->comment_ID, 'upsert' );
+		self::write( 'comment', LivePull_Ids::for_comment( $c->comment_ID ), (int) $c->comment_ID, 'upsert', array( 'wp_insert_comment' === current_filter() ? 'added' : 'edit' ) );
 	}
 
 	public static function comment_deleted( $comment_id ) {
@@ -340,7 +409,16 @@ final class LivePull_Logger {
 		}
 		$sid = LivePull_Ids::for_term( $term->term_id, false ) ?: LivePull_Ids::term_formula( $term->term_id, $term->taxonomy, $term->slug );
 		self::$deleting[ 'term:' . (int) $term->term_id ] = true;
-		self::write( 'term', $sid, $term->term_id, 'delete', array( 'was:' . $term->taxonomy . ':' . $term->name ) );
+		self::$gone_terms[ (int) $term->term_id ] = $sid;
+		$notes = array( 'was:' . $term->taxonomy . ':' . $term->name );
+		$copy  = array( LivePull_Undo::snapshot( 'term', $term->term_id ) );
+		if ( 'nav_menu' === $term->taxonomy ) {
+			$gone    = isset( self::$menu_gone[ (int) $term->term_id ] ) ? self::$menu_gone[ (int) $term->term_id ] : 0;
+			$notes[] = 'items:' . max( (int) $term->count, $gone ); // How many links went with it.
+			$copy    = array_merge( $copy, LivePull_Undo::menu_items( $term->term_id ) ); // Put back with all its links.
+		}
+		$row = self::write( 'term', $sid, $term->term_id, 'delete', $notes );
+		LivePull_Undo::keep( $row, $copy, 'term', $sid );
 	}
 
 	public static function term_meta_changed( $meta_id, $object_id, $meta_key ) {
@@ -367,27 +445,46 @@ final class LivePull_Logger {
 	 * @param int      $object_id Object ID.
 	 * @param string   $action    'upsert' or 'delete'.
 	 * @param string[] $notes     What changed (see LivePull_Admin::change_text()).
+	 * @return int The row's ID (0 if none was written).
 	 */
 	private static function write( $type, $sid, $object_id, $action, array $notes = array() ) {
 		if ( ! $sid ) {
-			return;
+			return 0;
 		}
 		$key = $type . ':' . $sid . ':' . $action;
 		$uid = (int) get_current_user_id();
+		if ( 'upsert' === $action && ! $notes ) {
+			$notes = array( 'edit' ); // Something changed, without a field to name.
+		}
 		if ( 'upsert' === $action && isset( self::$seen[ $key ][ $uid ] ) ) {
 			list( $row_id, $had ) = self::$seen[ $key ][ $uid ];
 			$all = array_values( array_unique( array_merge( $had, $notes ) ) );
-			if ( $row_id && $all !== $had ) {
+			if ( $row_id && self::detail( $all ) !== self::detail( $had ) ) {
 				global $wpdb;
 				$quiet = $wpdb->suppress_errors( true );
 				$wpdb->update( LivePull_Config::table(), array( 'detail' => self::detail( $all ) ), array( 'id' => $row_id ), array( '%s' ), array( '%d' ) );
 				$wpdb->suppress_errors( $quiet );
 			}
 			self::$seen[ $key ][ $uid ] = array( $row_id, $all );
-			return;
+			return (int) $row_id;
 		}
 		$notes                      = array_values( array_unique( $notes ) );
-		self::$seen[ $key ][ $uid ] = array( self::insert( $type, $sid, $object_id, $action, 'local', $notes ), $notes );
+		$row_id                     = self::insert( $type, $sid, $object_id, $action, 'local', $notes );
+		self::$seen[ $key ][ $uid ] = array( $row_id, $notes );
+		return $row_id;
+	}
+
+	/** The first $bytes bytes of $text, never cutting a character in two (the database would refuse it). */
+	public static function cut( $text, $bytes ) {
+		$text = (string) $text;
+		if ( strlen( $text ) <= $bytes ) {
+			return $text;
+		}
+		if ( function_exists( 'mb_strcut' ) ) {
+			return mb_strcut( $text, 0, $bytes, 'UTF-8' );
+		}
+		$out = substr( $text, 0, $bytes );
+		return preg_replace( '/[\x80-\xBF]*[\xC0-\xFF]?$/', '', $out ); // Drop a partly cut character.
 	}
 
 	/** Notes joined for the detail column, cut to fit. */
@@ -397,7 +494,7 @@ final class LivePull_Logger {
 			$n    = str_replace( array( "\n", "\r", '|' ), ' ', (string) $n );
 			$next = '' === $out ? $n : $out . '|' . $n;
 			if ( strlen( $next ) > self::DETAIL_MAX ) {
-				return $out . ( '' === $out ? substr( $n, 0, self::DETAIL_MAX - 3 ) : '' ) . '|…';
+				return '' === $out ? self::cut( $n, self::DETAIL_MAX - 4 ) . '|…' : $out . '|…';
 			}
 			$out = $next;
 		}
@@ -438,6 +535,14 @@ final class LivePull_Logger {
 			// The table is from an older LivePull (e.g. copied from live): bring it up to date once.
 			LivePull_Config::install( false );
 			$ok = $wpdb->insert( LivePull_Config::table(), $row, $fmt );
+		}
+		if ( false === $ok && '' !== $row['detail'] ) {
+			// The note can't be stored (e.g. characters an older table can't hold): the change
+			// itself must still be recorded, since pulls and pushes depend on it.
+			$row['detail'] = '';
+			$quiet         = $wpdb->suppress_errors( true );
+			$ok            = $wpdb->insert( LivePull_Config::table(), $row, $fmt );
+			$wpdb->suppress_errors( $quiet );
 		}
 		return false === $ok ? 0 : (int) $wpdb->insert_id;
 	}

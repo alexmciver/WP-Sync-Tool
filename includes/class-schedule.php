@@ -186,6 +186,6 @@ class LivePull_Schedule {
 			}
 		}
 		$body .= "\n" . admin_url( 'admin.php?page=livepull' ) . "\n\n" . __( 'You get this email because scheduled pulls are on in LivePull.', 'livepull' );
-		wp_mail( get_option( 'admin_email' ), $subject, LivePull_Config::scrub( $body ) );
+		LivePull_Quiet::send_own( get_option( 'admin_email' ), $subject, LivePull_Config::scrub( $body ) ); // LivePull's own notice: sent even on a copy.
 	}
 }

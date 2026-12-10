@@ -462,6 +462,11 @@ final class LivePull_Full {
 				$last = $row;
 				continue;
 			}
+			// Live's site activity (logins, settings, users) stays on live.
+			if ( 'livepull_log' === $name && isset( $row['source'] ) && 'event' === $row['source'] ) {
+				$last = $row;
+				continue;
+			}
 			$enc = array();
 			foreach ( $row as $col => $v ) {
 				if ( null !== $v && ! preg_match( '//u', $v ) ) {
@@ -656,7 +661,7 @@ final class LivePull_Full {
 
 		// Settings that belong to THIS site and must survive the copy.
 		$keep = array();
-		foreach ( array( 'siteurl', 'home', 'blog_public', 'livepull_remote', 'livepull_remote_secret', 'livepull_secret', 'livepull_remote_url_style', 'livepull_history', 'livepull_schedule', 'livepull_groups', 'livepull_role', 'livepull_backup_suffix', 'livepull_push_remote', 'livepull_push_undone_since', 'livepull_push', 'livepull_pushes', 'livepull_full_copy_grant', 'livepull_stats_on', 'livepull_stats_id', 'livepull_stats_asked', 'livepull_stats_last' ) as $o ) {
+		foreach ( array( 'siteurl', 'home', 'blog_public', 'livepull_block_tracking', 'livepull_hold_email', 'livepull_held_emails', 'livepull_copy_home', 'livepull_remote', 'livepull_remote_secret', 'livepull_secret', 'livepull_remote_url_style', 'livepull_history', 'livepull_schedule', 'livepull_groups', 'livepull_role', 'livepull_backup_suffix', 'livepull_push_remote', 'livepull_push_undone_since', 'livepull_push', 'livepull_pushes', 'livepull_full_copy_grant', 'livepull_stats_on', 'livepull_stats_id', 'livepull_stats_asked', 'livepull_stats_last' ) as $o ) {
 			$v = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $o ) );
 			if ( null !== $v ) {
 				$keep[ $o ] = $v;
@@ -1219,6 +1224,10 @@ final class LivePull_Full {
 			}
 		}
 		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE option_name LIKE %s OR option_name LIKE %s', $wpdb->options, $wpdb->esc_like( '_transient_' ) . '%', $wpdb->esc_like( '_site_transient_' ) . '%' ) );
+		// Live's site activity never stays here (an older live may still send it).
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE source = %s', LivePull_Config::table(), 'event' ) );
+		// Copies kept for "Put back" belonged to this site's old change log, now replaced.
+		LivePull_Undo::forget_all();
 
 		// Keep LivePull switched on if it's a normal plugin here.
 		if ( ! function_exists( 'get_plugins' ) ) {
