@@ -103,7 +103,7 @@ if ( 'verify' === $phase ) {
 	remove_filter( 'pre_http_request', $forge, 10 );
 	t_ok( is_wp_error( $cmp ) && false === strpos( wp_json_encode( $cmp ), 'sk-local-secret' ), 'compare refuses settings LivePull doesn\'t pull, so a local API key is never read' );
 	// Anything credential-shaped is refused, on live too: never exported, listed or logged.
-	foreach ( array( 'my_api_key', 'plugin_apikey', 'openaiApiKey', 'site_auth', 'x_AUTH_token', 'db_password', 'shared_secret', 'some_credentials', 'my_salt', 'wp_nonce_thing', 'stripe_key', 'license_key', 'livepull_secret', 'connectors_ai_anthropic_api_key' ) as $bad ) {
+	foreach ( array( 'my_api_key', 'plugin_apikey', 'openaiApiKey', 'site_auth', 'x_AUTH_token', 'db_password', 'shared_secret', 'some_credentials', 'my_salt', 'wp_nonce_thing', 'stripe_key', 'license_key', 'livepull_secret', 'connectors_ai_openai_api_key' ) as $bad ) {
 		t_ok( LivePull_Config::option_secret( $bad ) && LivePull_Config::option_forbidden( $bad ), 'setting name ' . $bad . ' is treated as a credential' );
 	}
 	foreach ( array( 'blogname', 'footer_text', 'options_author_bio', 'monkey_business', 'options_phone', 'theme_mods_twentytwentyfive', 'sticky_posts' ) as $fine ) {
