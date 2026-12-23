@@ -63,7 +63,7 @@ final class LivePull_Puller {
 	public static function connect( &$notices = array(), $allow_remote_change = false ) {
 		$notices = array();
 		if ( is_multisite() ) {
-			return new WP_Error( 'livepull_multisite', 'Multisite networks are not supported yet.' );
+			return new WP_Error( 'livepull_multisite', 'This site is part of a multisite network. Pulling into a site on a network isn\'t supported yet. (Other sites can pull from it, push to it and copy it.)' );
 		}
 		if ( ! LivePull_Config::remote() ) {
 			return new WP_Error( 'livepull_no_remote', 'Add the live site URL and key first.' );
@@ -120,9 +120,24 @@ final class LivePull_Puller {
 			return new WP_Error( 'livepull_remote_changed', "Last pull was from {$stored}, but the live URL is now {$remote['home']}. Use catch-up mode (pick a date) to start fresh." );
 		}
 		if ( ! get_option( 'livepull_full_synced' ) && ! get_option( 'livepull_clone_floor' ) && ! get_option( 'livepull_last_pull' ) ) {
-			$notices[] = 'First time? A normal pull only brings changes made on live since LivePull was installed there. To bring across everything that already differs, tick "Compare all content with live" under More options.';
+			$notices[] = self::first_pull_note( $remote );
 		}
 		return $remote;
+	}
+
+	/**
+	 * Said before the first pull: live's change log starts when LivePull was installed there.
+	 *
+	 * @param array $remote Live status.
+	 * @return string
+	 */
+	public static function first_pull_note( array $remote ) {
+		$since = ! empty( $remote['recording_since'] ) ? strtotime( $remote['recording_since'] . ' UTC' ) : false;
+		return ( $since
+			/* translators: %s: date and time */
+			? sprintf( __( 'Before your first pull: live has only noted changes since LivePull was installed there (%s).', 'livepull' ), wp_date( 'j M Y, H:i', $since ) )
+			: __( 'Before your first pull: live has only noted changes since LivePull was installed there.', 'livepull' ) )
+			. ' ' . __( 'Anything edited on live before that won\'t show up as a change, so a normal pull may not be the full picture. If this copy was made before then, tick "Compare all content with live" under More options the first time.', 'livepull' );
 	}
 
 	/**
@@ -700,6 +715,31 @@ final class LivePull_Puller {
 		update_option( 'livepull_conflicts', $stored, false );
 	}
 
+	/**
+	 * Who changed a conflicted item on live and when, in words ('' if live didn't say).
+	 *
+	 * @param array $c Stored conflict (or LivePull_Importer::who_changed()).
+	 * @return string
+	 */
+	public static function who_when( array $c ) {
+		$by   = isset( $c['by'] ) ? (string) $c['by'] : '';
+		$at   = ! empty( $c['at'] ) ? wp_date( 'j M Y, H:i', (int) $c['at'] ) : '';
+		$gone = ! empty( $c['gone'] );
+		if ( $by && $at ) {
+			/* translators: 1: person's name, 2: date and time */
+			$text = sprintf( $gone ? __( 'Deleted on live by %1$s on %2$s.', 'livepull' ) : __( 'Last changed on live by %1$s on %2$s.', 'livepull' ), $by, $at );
+		} elseif ( $by ) {
+			/* translators: %s: person's name */
+			$text = sprintf( $gone ? __( 'Deleted on live by %s.', 'livepull' ) : __( 'Last changed on live by %s.', 'livepull' ), $by );
+		} elseif ( $at ) {
+			/* translators: %s: date and time */
+			$text = sprintf( $gone ? __( 'Deleted on live on %s.', 'livepull' ) : __( 'Last changed on live on %s.', 'livepull' ), $at );
+		} else {
+			$text = '';
+		}
+		return $text;
+	}
+
 	public static function forget_conflict( $key ) {
 		$stored = self::conflicts();
 		unset( $stored[ $key ] );
@@ -767,9 +807,13 @@ final class LivePull_Puller {
 	 * view of a conflict. Live's addresses are switched to this site's first, so only real
 	 * differences show.
 	 *
+	 * @param string $key Item key.
+	 * @param string $who Set to who last changed it on live and when, in words.
 	 * @return array|WP_Error list of array( label, live, local ) rows.
 	 */
-	public static function compare( $key ) {
+	public static function compare( $key, &$who = '' ) {
+		$stored = self::conflicts();
+		$who    = isset( $stored[ $key ] ) ? self::who_when( (array) $stored[ $key ] ) : '';
 		list( $kind, $sid ) = array_pad( explode( ':', (string) $key, 2 ), 2, '' );
 		if ( ! in_array( $kind, array( 'post', 'term', 'option', 'comment' ), true ) || ! preg_match( '/^[a-f0-9]{32}$/', $sid ) ) {
 			return new WP_Error( 'livepull_bad_key', 'Unknown item.' );
@@ -781,7 +825,10 @@ final class LivePull_Puller {
 		}
 		$obj = self::client()->get( 'object', array( 'type' => $kind, 'id' => $sid ) );
 		if ( is_wp_error( $obj ) ) {
-			return new WP_Error( 'livepull_gone', 'It no longer exists on live, so there is nothing to compare. Choose "Keep mine" to keep this site\'s version.' );
+			return new WP_Error( 'livepull_gone', 'It no longer exists on live, so there is nothing to compare.' . ( $who ? ' ' . $who : '' ) . ' Choose "Keep mine" to keep this site\'s version.' );
+		}
+		if ( ! empty( $obj['last_change'] ) ) { // As it is on live right now, not when it was last checked.
+			$who = self::who_when( LivePull_Importer::who_changed( $obj ) );
 		}
 		$imp  = new LivePull_Importer( self::client(), $remote, array( 'dry_run' => true ) );
 		$loc  = function ( $v ) use ( $imp ) {

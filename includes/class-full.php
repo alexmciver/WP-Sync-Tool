@@ -182,6 +182,7 @@ final class LivePull_Full {
 				'expires' => time() + HOUR_IN_SECONDS,
 				'hash'    => hash( 'sha256', $token ),
 				'used'    => false,
+				'by'      => get_current_user_id(),
 			),
 			false
 		);
@@ -395,19 +396,240 @@ final class LivePull_Full {
 		) );
 	}
 
+	/*
+	 * One site of a multisite network: only its own tables, uploads and people are copied. The
+	 * users tables are shared by the whole network, so they're narrowed down to this site's people.
+	 */
+
+	/**
+	 * The full name of a table that belongs in a copy of this site, or '' if it doesn't (another
+	 * site's table, or one that belongs to the network as a whole).
+	 *
+	 * @param string $name Table name without this site's prefix.
+	 * @return string
+	 */
+	private static function site_table( $name ) {
+		global $wpdb;
+		if ( is_multisite() ) {
+			if ( self::is_shared_users( $name ) ) {
+				return $wpdb->$name;
+			}
+			if ( $wpdb->prefix === $wpdb->base_prefix && ( preg_match( '/^\d+_/', $name ) || in_array( $name, array_merge( $wpdb->ms_global_tables, array( 'sitecategories' ) ), true ) ) ) {
+				return '';
+			}
+		}
+		return $wpdb->prefix . $name;
+	}
+
+	/** Whether this is a users table that every site on this network shares. */
+	private static function is_shared_users( $name ) {
+		return is_multisite() && in_array( $name, array( 'users', 'usermeta' ), true );
+	}
+
+	/**
+	 * Network administrators who need an administrator role in the copy, because they have none on
+	 * this site itself: whoever made the grant code, or all of them if this site has no
+	 * administrator of its own. Otherwise nobody could log in to the copy.
+	 *
+	 * @return int[]
+	 */
+	private static function network_admins_needed() {
+		static $ids = array();
+		$blog = get_current_blog_id();
+		if ( ! isset( $ids[ $blog ] ) ) {
+			$grant = self::grant_state();
+			$by    = $grant && ! empty( $grant['by'] ) ? (int) $grant['by'] : 0;
+			$own   = array_map( 'intval', get_users( array( 'role' => 'administrator', 'fields' => 'ID' ) ) );
+			$need  = array();
+			if ( $by && is_super_admin( $by ) ) {
+				$need = array( $by );
+			} elseif ( ! $own ) {
+				foreach ( get_super_admins() as $login ) {
+					$u = get_user_by( 'login', $login );
+					if ( $u ) {
+						$need[] = (int) $u->ID;
+					}
+				}
+			}
+			$ids[ $blog ] = array_values( array_diff( $need, $own ) );
+		}
+		return $ids[ $blog ];
+	}
+
+	/**
+	 * Which rows of the shared users table (as "u") are this site's people, as SQL: everyone with
+	 * a role here, everyone whose name is on its content, and any network administrator the copy
+	 * needs. Checked person by person with the tables' own indexes, so big networks stay quick.
+	 *
+	 * @return string
+	 */
+	private static function site_people_sql() {
+		global $wpdb;
+		$sql = $wpdb->prepare( 'EXISTS ( SELECT 1 FROM %i m WHERE m.user_id = u.ID AND m.meta_key = %s )', $wpdb->usermeta, $wpdb->prefix . 'capabilities' )
+			. $wpdb->prepare( ' OR EXISTS ( SELECT 1 FROM %i p WHERE p.post_author = u.ID AND p.post_type <> %s )', $wpdb->posts, 'revision' );
+		foreach ( self::network_admins_needed() as $id ) {
+			$sql .= $wpdb->prepare( ' OR u.ID = %d', $id );
+		}
+		return '( ' . $sql . ' )';
+	}
+
+	/** How many rows of a shared users table belong to this site (for the progress bar). */
+	private static function count_site_people( $name ) {
+		global $wpdb;
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- every part is prepared.
+		if ( 'users' === $name ) {
+			return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i u WHERE ', $wpdb->users ) . self::site_people_sql() );
+		}
+		return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i um INNER JOIN %i u ON u.ID = um.user_id WHERE ', $wpdb->usermeta, $wpdb->users ) . self::site_people_sql() );
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+	}
+
+	/**
+	 * Whether someone's whole account goes with the copy (so they can log in to it), or only their
+	 * name. Only the name for people with no role on this site, and for network administrators other
+	 * than the one who made the grant code: a site's own administrator can make a code, and must
+	 * never get a network administrator's login that way.
+	 */
+	private static function sends_account( $user ) {
+		global $wpdb;
+		if ( is_super_admin( $user ) ) {
+			$grant = self::grant_state();
+			return ( defined( 'LIVEPULL_ALLOW_FULL_COPY' ) && LIVEPULL_ALLOW_FULL_COPY ) || ( $grant && ! empty( $grant['by'] ) && (int) $grant['by'] === (int) $user );
+		}
+		return metadata_exists( 'user', $user, $wpdb->prefix . 'capabilities' );
+	}
+
+	/** Whether one of a person's settings goes with the copy. */
+	private static function sends_user_setting( $key, $account ) {
+		global $wpdb;
+		// Logged-in sessions and app passwords work on the whole network; the others say which site is theirs.
+		if ( in_array( $key, array( 'session_tokens', '_application_passwords', 'primary_blog', 'source_domain' ), true ) ) {
+			return false;
+		}
+		if ( ! $account ) {
+			return in_array( $key, array( 'nickname', 'first_name', 'last_name', 'description', $wpdb->prefix . 'capabilities', $wpdb->prefix . 'user_level' ), true );
+		}
+		if ( $wpdb->prefix === $wpdb->base_prefix ) {
+			return ! preg_match( '/^' . preg_quote( $wpdb->base_prefix, '/' ) . '\d+_/', $key ); // Another site's.
+		}
+		return 0 !== strpos( $key, $wpdb->base_prefix ) || 0 === strpos( $key, $wpdb->prefix );
+	}
+
+	/**
+	 * One page of a shared users table: only this site's people. Both tables page by person (the
+	 * cursor is the last user ID sent), so someone's settings are never split over two pages.
+	 *
+	 * @param string $name   'users' or 'usermeta'.
+	 * @param int    $cursor Last user ID already sent.
+	 * @param int    $limit  Rows wanted.
+	 * @return array Same shape as rest_rows().
+	 */
+	private static function people_rows( $name, $cursor, $limit ) {
+		global $wpdb;
+		$cap    = $wpdb->prefix . 'capabilities';
+		$admins = self::network_admins_needed();
+		$most   = 'users' === $name ? $limit : min( 200, $limit );
+		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- every part is prepared.
+		$people = $wpdb->get_results(
+			$wpdb->prepare( 'SELECT u.* FROM %i u WHERE u.ID > %d AND ', $wpdb->users, $cursor ) . self::site_people_sql() . $wpdb->prepare( ' ORDER BY u.ID ASC LIMIT %d', $most ),
+			ARRAY_A
+		);
+		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+		if ( $wpdb->last_error ) {
+			return new WP_Error( 'livepull_people', 'Live could not read the list of this site\'s users.', array( 'status' => 500 ) );
+		}
+		update_meta_cache( 'user', wp_list_pluck( $people, 'ID' ) );
+		$top   = 'usermeta' === $name && $admins ? (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(umeta_id) FROM %i', $wpdb->usermeta ) ) : 0;
+		$out   = array();
+		$bytes = 0;
+		$sent  = 0;
+		foreach ( $people as $u ) {
+			$id      = (int) $u['ID'];
+			$account = self::sends_account( $id );
+			$admin   = in_array( $id, $admins, true );
+			$rows    = array();
+			if ( 'users' === $name ) {
+				unset( $u['spam'], $u['deleted'] ); // Only networks have these columns.
+				if ( ! $account ) {
+					$u['user_pass']           = '';
+					$u['user_activation_key'] = '';
+					$u['user_email']          = '';
+				}
+				$rows[] = $u;
+			} else {
+				$has_role = false;
+				foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE user_id = %d ORDER BY umeta_id ASC', $wpdb->usermeta, $id ), ARRAY_A ) as $m ) {
+					if ( ! self::sends_user_setting( (string) $m['meta_key'], $account ) ) {
+						continue;
+					}
+					if ( $cap === $m['meta_key'] ) {
+						$has_role = true;
+						if ( $admin ) {
+							$m['meta_value'] = serialize( array( 'administrator' => true ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- WordPress's own format for roles; not a query.
+						}
+					}
+					$rows[] = $m;
+				}
+				if ( $admin && ! $has_role ) {
+					$rows[] = array(
+						'umeta_id'   => (string) ( $top + 1 + (int) array_search( $id, $admins, true ) ), // Not used by any other row.
+						'user_id'    => (string) $id,
+						'meta_key'   => $cap, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- a row being sent, not a query.
+						'meta_value' => serialize( array( 'administrator' => true ) ), // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- as above.
+					);
+				}
+			}
+			foreach ( $rows as $row ) {
+				list( $enc, $size ) = self::encode_row( $row );
+				$out[]  = $enc;
+				$bytes += $size;
+			}
+			$cursor = $id;
+			$sent++;
+			if ( $bytes > 2 * MB_IN_BYTES || count( $out ) >= $limit ) {
+				break;
+			}
+		}
+		return array(
+			'rows'   => $out,
+			'cursor' => (string) $cursor,
+			'done'   => count( $people ) < $most && $sent === count( $people ),
+		);
+	}
+
+	/** A row ready to send as JSON, and roughly how big it is. @return array{0:array,1:int} */
+	private static function encode_row( array $row ) {
+		$enc   = array();
+		$bytes = 0;
+		foreach ( $row as $col => $v ) {
+			if ( null !== $v && ! preg_match( '//u', $v ) ) {
+				$v = array( 'b64' => base64_encode( $v ) ); // phpcs:ignore -- binary-safe transport.
+			}
+			$enc[ $col ] = $v;
+			$bytes      += is_string( $v ) ? strlen( $v ) : 64;
+		}
+		return array( $enc, $bytes );
+	}
+
 	public static function rest_tables() {
 		global $wpdb;
 		$like   = $wpdb->esc_like( $wpdb->prefix ) . '%';
 		$tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $like ) );
 		$skip   = self::skipped_tables();
 		$out    = array();
+		if ( is_multisite() ) {
+			$tables = array_unique( array_merge( $tables, array( $wpdb->users, $wpdb->usermeta ) ) ); // Named without this site's own prefix.
+		}
 		foreach ( $tables as $full ) {
 			$name = substr( $full, strlen( $wpdb->prefix ) );
+			if ( is_multisite() && in_array( $full, array( $wpdb->users, $wpdb->usermeta ), true ) ) {
+				$name = $wpdb->users === $full ? 'users' : 'usermeta';
+			}
 			if ( in_array( $name, $skip, true ) || 0 === strpos( $name, self::TMP ) || 0 === strpos( $name, self::OLD ) ) {
 				continue;
 			}
-			if ( is_multisite() && preg_match( '/^\d+_/', $name ) ) {
-				continue;
+			if ( self::site_table( $name ) !== $full ) {
+				continue; // Another site's table, or the network's own.
 			}
 			$kind = $wpdb->get_row( $wpdb->prepare( 'SHOW FULL TABLES WHERE %i = %s', 'Tables_in_' . DB_NAME, $full ), ARRAY_N );
 			if ( $kind && isset( $kind[1] ) && 'BASE TABLE' !== $kind[1] ) {
@@ -417,10 +639,18 @@ final class LivePull_Full {
 			if ( is_wp_error( $schema ) ) {
 				continue;
 			}
+			if ( self::is_shared_users( $name ) ) {
+				$schema['columns'] = array_values( array_filter( $schema['columns'], function ( $c ) use ( $name ) {
+					return 'users' !== $name || ! in_array( $c['name'], array( 'spam', 'deleted' ), true ); // Only networks have these.
+				} ) );
+				$rows = self::count_site_people( $name );
+			} else {
+				$rows = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $full ) );
+			}
 			$out[] = array(
 				'name'   => $name,
 				'schema' => $schema,
-				'rows'   => (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i', $full ) ),
+				'rows'   => (int) $rows,
 				'pk'     => LivePull_Schema::primary_key( $schema ),
 			);
 		}
@@ -434,10 +664,13 @@ final class LivePull_Full {
 	public static function rest_rows( WP_REST_Request $r ) {
 		global $wpdb;
 		$name  = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $r['table'] );
-		$full  = $wpdb->prefix . $name;
+		$full  = self::site_table( $name );
 		$limit = max( 1, min( 2000, (int) $r['limit'] ) );
-		if ( '' === $name || $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $full ) ) ) !== $full ) {
+		if ( '' === $name || '' === $full || $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $full ) ) ) !== $full ) {
 			return new WP_Error( 'livepull_no_table', 'Unknown table.', array( 'status' => 404 ) );
+		}
+		if ( self::is_shared_users( $name ) ) {
+			return self::people_rows( $name, (int) $r['cursor'], $limit );
 		}
 		$pk     = (string) $r['pk'];
 		$cursor = (string) $r['cursor'];
@@ -467,16 +700,10 @@ final class LivePull_Full {
 				$last = $row;
 				continue;
 			}
-			$enc = array();
-			foreach ( $row as $col => $v ) {
-				if ( null !== $v && ! preg_match( '//u', $v ) ) {
-					$v = array( 'b64' => base64_encode( $v ) ); // phpcs:ignore -- binary-safe transport.
-				}
-				$enc[ $col ] = $v;
-				$bytes      += is_string( $v ) ? strlen( $v ) : 64;
-			}
-			$out[] = $enc;
-			$last  = $row;
+			list( $enc, $size ) = self::encode_row( $row );
+			$bytes += $size;
+			$out[]  = $enc;
+			$last   = $row;
 			if ( $bytes > 2 * MB_IN_BYTES ) {
 				break;
 			}
@@ -565,7 +792,15 @@ final class LivePull_Full {
 			return new WP_Error( 'livepull_files', 'Could not write a temporary file listing on live.', array( 'status' => 500 ) );
 		}
 		$count = 0;
-		$it    = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $base, FilesystemIterator::SKIP_DOTS ) );
+		// A network's main site: the other sites' uploads are in folders inside its own.
+		$sites = is_multisite() && is_main_site();
+		$dirs  = new RecursiveDirectoryIterator( $base, FilesystemIterator::SKIP_DOTS );
+		if ( $sites ) {
+			$dirs = new RecursiveCallbackFilterIterator( $dirs, function ( $f ) use ( $base ) {
+				return ! preg_match( '#^/sites/\d+$#', substr( wp_normalize_path( $f->getPathname() ), strlen( $base ) ) );
+			} );
+		}
+		$it = new RecursiveIteratorIterator( $dirs );
 		foreach ( $it as $file ) {
 			if ( ! $file->isFile() ) {
 				continue;
@@ -623,6 +858,9 @@ final class LivePull_Full {
 
 	const STATE = 'livepull_full_state';
 
+	/** Settings that say where uploads are kept. */
+	const UPLOAD_PLACE = array( 'upload_path', 'upload_url_path' );
+
 	private static function client() {
 		$c = LivePull_Puller::client();
 		$g = get_option( 'livepull_full_copy_grant', '' );
@@ -661,7 +899,11 @@ final class LivePull_Full {
 
 		// Settings that belong to THIS site and must survive the copy.
 		$keep = array();
-		foreach ( array( 'siteurl', 'home', 'blog_public', 'livepull_block_tracking', 'livepull_hold_email', 'livepull_held_emails', 'livepull_copy_home', 'livepull_remote', 'livepull_remote_secret', 'livepull_secret', 'livepull_remote_url_style', 'livepull_history', 'livepull_schedule', 'livepull_groups', 'livepull_role', 'livepull_backup_suffix', 'livepull_push_remote', 'livepull_push_undone_since', 'livepull_push', 'livepull_pushes', 'livepull_full_copy_grant', 'livepull_stats_on', 'livepull_stats_id', 'livepull_stats_asked', 'livepull_stats_last' ) as $o ) {
+		$own  = array( 'siteurl', 'home', 'blog_public', 'livepull_block_tracking', 'livepull_hold_email', 'livepull_held_emails', 'livepull_copy_home', 'livepull_remote', 'livepull_remote_secret', 'livepull_secret', 'livepull_remote_url_style', 'livepull_history', 'livepull_schedule', 'livepull_groups', 'livepull_role', 'livepull_backup_suffix', 'livepull_push_remote', 'livepull_push_undone_since', 'livepull_push', 'livepull_pushes', 'livepull_full_copy_grant', 'livepull_stats_on', 'livepull_stats_id', 'livepull_stats_asked', 'livepull_stats_last' );
+		if ( ! empty( $remote['network'] ) ) {
+			$own = array_merge( $own, self::UPLOAD_PLACE ); // On a network these can point at the site's folder there.
+		}
+		foreach ( $own as $o ) {
 			$v = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $o ) );
 			if ( null !== $v ) {
 				$keep[ $o ] = $v;
@@ -717,6 +959,17 @@ final class LivePull_Full {
 		);
 	}
 
+	/** One address on live → the same one here, however it's written (https, http or neither). */
+	private static function address_pairs( $live, $local ) {
+		$host  = preg_replace( '#^https?://#', '', untrailingslashit( $live ) );
+		$local = untrailingslashit( $local );
+		$pairs = array();
+		foreach ( array( 'https://', 'http://', '//' ) as $scheme ) {
+			$pairs[ $scheme . $host ] = '//' === $scheme ? preg_replace( '#^https?:#', '', $local ) : $local;
+		}
+		return $pairs;
+	}
+
 	/** Live URLs and server paths → this site's. Longest first. */
 	private static function replacement_pairs( array $remote ) {
 		$pairs = array();
@@ -724,11 +977,12 @@ final class LivePull_Full {
 			if ( empty( $remote[ $k ] ) ) {
 				continue;
 			}
-			$host  = preg_replace( '#^https?://#', '', untrailingslashit( $remote[ $k ] ) );
-			$local = untrailingslashit( $local );
-			foreach ( array( 'https://', 'http://', '//' ) as $scheme ) {
-				$pairs[ $scheme . $host ] = '//' === $scheme ? preg_replace( '#^https?:#', '', $local ) : $local;
-			}
+			$pairs = array_merge( $pairs, self::address_pairs( $remote[ $k ], $local ) );
+		}
+		// A site on a network keeps its uploads in a folder of its own (uploads/sites/2), here
+		// they go in the normal uploads folder.
+		if ( ! empty( $remote['network'] ) && ! empty( $remote['upload_baseurl'] ) ) {
+			$pairs = array_merge( $pairs, self::address_pairs( $remote['upload_baseurl'], wp_get_upload_dir()['baseurl'] ) );
 		}
 		// Server paths stored in settings (cache folders, upload paths): live's → this site's.
 		$here = LivePull_Config::paths();
@@ -1212,6 +1466,11 @@ final class LivePull_Full {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", $name ) );
 			$wpdb->insert( $wpdb->options, array( 'option_name' => $name, 'option_value' => $value, 'autoload' => in_array( $name, array( 'siteurl', 'home', 'blog_public' ), true ) ? 'yes' : 'no' ) );
 		}
+		if ( ! empty( $state['remote']['network'] ) ) {
+			foreach ( array_diff( self::UPLOAD_PLACE, array_keys( $state['keep'] ) ) as $o ) {
+				$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", $o ) );
+			}
+		}
 		if ( ! isset( $state['keep']['livepull_secret'] ) ) {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", 'livepull_secret' ) ); // Don't keep live's key here.
 		}
@@ -1368,8 +1627,8 @@ final class LivePull_Full {
 		}
 		// The copied change log is live's: rows after this site's old position are live edits.
 		$live_changed = array();
-		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE source = 'local' AND id > %d", LivePull_Config::table(), $cursor0 ) ) as $r ) {
-			$live_changed[ $r->object_type . ':' . $r->sync_id ] = true;
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT object_type, sync_id, user_id, created_at FROM %i WHERE source = 'local' AND id > %d ORDER BY id ASC", LivePull_Config::table(), $cursor0 ) ) as $r ) {
+			$live_changed[ $r->object_type . ':' . $r->sync_id ] = $r; // The latest one.
 		}
 
 		// Putting content back must not change any settings, but themes and plugins still hold
@@ -1426,7 +1685,7 @@ final class LivePull_Full {
 					'label'    => $d['label'],
 					'local_id' => $id,
 					'reason'   => empty( $i['deleted'] ) ? 'changed on live and on this site (Copy everything kept yours)' : 'changed on live, but you deleted it locally',
-				);
+				) + LivePull_Importer::who_changed( array( 'last_change' => LivePull_Rest::last_change( $live_changed[ $key ] ) ) );
 			}
 		}
 		LivePull_Puller::store_conflicts( array( 'conflicts' => $conflicts ) );

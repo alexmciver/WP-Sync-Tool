@@ -119,6 +119,7 @@ Settings that look like credentials (API keys, including WordPress's AI connecto
 - URLs and server paths are rewritten, including inside serialized and JSON data; a different table prefix is handled; a different WordPress version is reconciled automatically.
 - Kept from your local site: its URL, its LivePull connection, and "Discourage search engines".
 - Afterwards, log in with your **live** username and password.
+- If live is one site of a multisite network, only that site is copied: its own tables and uploads, everyone with a role on it, and the authors of its content (by name only if they have no role there). Links to the network's other sites aren't changed into copies of them.
 
 ## Push to live
 
@@ -291,6 +292,7 @@ To run the tests yourself (needs PHP, MySQL/MariaDB and WP-CLI; put plugin zips 
 ```bash
 LIVEPULL_TEST_PLUGINS=~/plugin-zips DB_USER=root DB_PASS=secret tests/run.sh
 tests/run.sh elementor woocommerce   # just some scenarios
+tests/multisite.sh                   # just the multisite network tests (no plugin zips needed)
 tests/perf.sh                        # big-site test
 ```
 
@@ -298,7 +300,8 @@ tests/perf.sh                        # big-site test
 
 - **Pushes carry content, not code or settings.** Theme and plugin files, settings, users and comments are deployed your usual way. Media is never deleted by a push.
 - **Polylang:** pages and posts keep their language and translations, but a category's or tag's language isn't carried across yet. If a category has a language on one site and not the other, Polylang may file a post under its own copy of that category for the post's language.
-- Not supported yet: **multisite**, **WPML** (Polylang content works as normal posts/terms), **Gravity Forms** forms and other data kept in plugin-specific tables during normal pulls. Use *Copy everything* for those.
+- **Multisite:** live can be one site of a network (pull, push and Copy everything all work with it). The site you pull into can't be on a network yet.
+- Not supported yet: **WPML** (Polylang content works as normal posts/terms), **Gravity Forms** forms and other data kept in plugin-specific tables during normal pulls. Use *Copy everything* for those.
 - Conflicts are per item (a whole post or term), not per field.
 - Must-use-plugin installs work but can't update themselves.
 

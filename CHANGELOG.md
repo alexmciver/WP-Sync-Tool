@@ -2,6 +2,18 @@
 
 All notable changes to LivePull. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.6.2
+- **Conflicts say who changed it on live, and when.** The *Conflicts* list and *Compare* show "Last changed on live by Steve Smith on 21 Dec 2026, 14:05", so you can check with that person before choosing a side. `wp livepull conflicts` shows it too. The time needs 1.6.2 on both sites.
+- **Clearer note before the first pull.** It now says plainly that live has only noted changes since LivePull was installed there (with the date), and that anything edited before that won't show up as a change.
+- **Copy everything from one site of a multisite network copies just that site.**
+  - Only that site's own tables and uploads come across, not the network's tables or other sites' uploads.
+  - Its people come with it: everyone with a role on that site, and the authors of its content. Authors with no role there, and other network administrators, come across by name only, without an email address or login.
+  - Images in the content point at this site's uploads folder.
+  - Plugins switched on for the whole network aren't in the site's own list, so switch on the ones you need after the copy.
+  - A network administrator with no role on that site can still log in to the copy if they made the grant code, or if the site has no administrator of its own.
+- **Deleting LivePull from a network cleans up every site**, not just the main one.
+- Pulling from, pushing to and copying one site of a live network works. Pulling into a site that is itself on a network isn't supported yet.
+
 ## 1.6.1
 - **Quiet copies.** Local and staging copies (on their own domain, a staging subdomain or a /staging/ folder) now keep to themselves, so testing on them stays separate from the live site's analytics and customers. Analytics and marketing tags are left out of the copy's pages, and outgoing email is held and listed under *Settings* rather than sent. LivePull's own notices still reach you. Both are on by default and can be switched off under *Settings*, or with `LIVEPULL_BLOCK_TRACKING` / `LIVEPULL_HOLD_EMAIL` in wp-config.php. The live site works exactly as before.
 - **Must-use plugins in the Plugins tab.** They're listed and can be made to match live, with the folder many of them load. Your host's own must-use plugins on live (WP Engine, Kinsta, GoDaddy, SiteGround and others) are listed but never copied, and drop-ins such as object-cache.php never are.

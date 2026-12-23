@@ -218,6 +218,7 @@ final class LivePull_Rest {
 			'last_id'        => $last_id,
 			'min_id'         => (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MIN(id) FROM %i', LivePull_Config::table() ) ),
 			'recording_since' => (string) get_option( 'livepull_installed', '' ),
+			'network'         => is_multisite(),
 			'full_copy'       => LivePull_Full::allowed(),
 			'wp_version'      => get_bloginfo( 'version' ),
 			'paths'           => ( $r instanceof WP_REST_Request && LivePull_Full::accept_token( (string) $r->get_header( 'x-livepull-full-copy' ) ) ) ? LivePull_Config::paths() : array(),
@@ -235,7 +236,7 @@ final class LivePull_Rest {
 		$own   = LivePull_Config::push_tag( (string) $r->get_header( 'X-LivePull-Site' ) );
 		$rows  = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id, object_type, sync_id, object_id, action, source, user_id FROM %i
+				"SELECT id, object_type, sync_id, object_id, action, source, user_id, created_at FROM %i
 				 WHERE id > %d AND ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s
 				 ORDER BY id ASC LIMIT %d",
 				LivePull_Config::table(),
@@ -269,11 +270,61 @@ final class LivePull_Rest {
 				$k              = $row->object_type . ':' . $row->sync_id;
 				$item['by']     = 'local' === $row->source ? self::user_name( (int) $row->user_id ) : '';
 				$item['by_all'] = isset( $editors[ $k ] ) ? array_values( array_filter( array_map( array( __CLASS__, 'user_name' ), array_keys( $editors[ $k ] ) ) ) ) : array();
+				$item['last_change'] = self::last_change( $row );
 				$items[]        = $item;
 			}
 		}
 
 		return array( 'items' => $items, 'last_id' => $last_id, 'has_more' => $has_more );
+	}
+
+	/**
+	 * Who made a recorded change, and when (shown next to conflicts on the other site).
+	 *
+	 * @param object $row Change log row (source, user_id and created_at).
+	 * @return array{by:string,at:int}
+	 */
+	public static function last_change( $row ) {
+		return array(
+			'by' => ! isset( $row->source ) || 'local' === $row->source ? self::user_name( (int) $row->user_id ) : '',
+			'at' => (int) strtotime( $row->created_at . ' UTC' ),
+		);
+	}
+
+	/**
+	 * Add who last changed each item here, and when, to items that weren't read from the change
+	 * log. Items with no recorded change are left as they are.
+	 *
+	 * @param array[]         $items Payloads.
+	 * @param WP_REST_Request $r     Incoming request (the asking site's own pushes don't count).
+	 * @return array[]
+	 */
+	private static function with_last_change( array $items, WP_REST_Request $r ) {
+		global $wpdb;
+		$own  = LivePull_Config::push_tag( (string) $r->get_header( 'X-LivePull-Site' ) );
+		$last = array();
+		foreach ( array_chunk( array_values( array_unique( wp_list_pluck( $items, 'sync_id' ) ) ), 200 ) as $sids ) {
+			$in = implode( ',', array_fill( 0, count( $sids ), '%s' ) );
+			// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $in is one %s placeholder per ID.
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					"SELECT l.object_type, l.sync_id, l.source, l.user_id, l.created_at FROM %i l
+					 INNER JOIN ( SELECT MAX(id) AS id FROM %i WHERE sync_id IN ($in) AND ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND action IN ('upsert','delete') GROUP BY object_type, sync_id ) m ON m.id = l.id",
+					array_merge( array( LivePull_Config::table(), LivePull_Config::table() ), $sids, array( $wpdb->esc_like( 'p:' ) . '%', $own ) )
+				)
+			);
+			// phpcs:enable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			foreach ( (array) $rows as $row ) {
+				$last[ $row->object_type . ':' . $row->sync_id ] = self::last_change( $row );
+			}
+		}
+		foreach ( $items as $i => $item ) {
+			$k = $item['type'] . ':' . $item['sync_id'];
+			if ( isset( $last[ $k ] ) ) {
+				$items[ $i ]['last_change'] = $last[ $k ];
+			}
+		}
+		return $items;
 	}
 
 	/**
@@ -495,7 +546,7 @@ final class LivePull_Rest {
 			$cafter = $cids ? (int) end( $cids ) : $cafter;
 		}
 		return array(
-			'items'          => $items,
+			'items'          => self::with_last_change( $items, $r ),
 			'last_id'        => $ids ? (int) end( $ids ) : $after,
 			'has_more'       => $has_more || $cmore,
 			'comments_after' => $cafter,
@@ -507,7 +558,7 @@ final class LivePull_Rest {
 		if ( 'option' === $type ) {
 			$map  = self::option_map();
 			$item = isset( $map[ (string) $r['id'] ] ) ? LivePull_Exporter::option( $map[ (string) $r['id'] ] ) : null;
-			return $item ? $item : new WP_Error( 'livepull_not_found', 'Not found.', array( 'status' => 404 ) );
+			return $item ? self::with_last_change( array( $item ), $r )[0] : new WP_Error( 'livepull_not_found', 'Not found.', array( 'status' => 404 ) );
 		}
 		if ( ! in_array( $type, array( 'post', 'term', 'comment' ), true ) ) {
 			return new WP_Error( 'livepull_not_found', 'Not found.', array( 'status' => 404 ) );
@@ -521,6 +572,6 @@ final class LivePull_Rest {
 		if ( ! $item ) {
 			return new WP_Error( 'livepull_excluded', 'This object type is not synced.', array( 'status' => 404 ) );
 		}
-		return $item;
+		return self::with_last_change( array( $item ), $r )[0];
 	}
 }

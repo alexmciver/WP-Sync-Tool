@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.6.1
+Stable tag: 1.6.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -97,13 +97,19 @@ Only when the person running the pull is allowed to add them anyway. LivePull fo
 
 = Is multisite supported? =
 
-Not yet. WPML and Gravity Forms aren't supported yet either.
+On live, yes: a local or staging site can pull from, push to and copy one site of a multisite network. Copy everything brings only that site's content, uploads and people. The site you pull into has to be an ordinary single site for now. WPML and Gravity Forms aren't supported yet.
 
 = Something went wrong. How do I report it? =
 
 Go to LivePull → Settings and click **Report a problem**. It gathers the details that help (your set-up and recent pulls, never passwords or keys) and opens a GitHub issue with them filled in.
 
 == Changelog ==
+
+= 1.6.2 =
+* New: conflicts show who last changed the item on live and when, in the Conflicts list, Compare and the terminal. The time needs 1.6.2 on both sites.
+* New: a clearer note before the first pull that live has only noted changes since LivePull was installed there.
+* Fix: Copy everything from one site of a multisite network copies only that site's content, uploads and people.
+* Fix: deleting LivePull from a multisite network cleans up every site, not just the main one.
 
 = 1.6.1 =
 * New: quiet copies: local and staging copies keep testing separate from the live site's analytics and customers, with analytics tags left out and outgoing email held for you to see. On by default; switch under Settings.
@@ -223,6 +229,9 @@ Go to LivePull → Settings and click **Report a problem**. It gathers the detai
 * First release.
 
 == Upgrade Notice ==
+
+= 1.6.2 =
+Conflicts show who changed the item on live and when. Copy everything from a multisite network copies only the chosen site. Update both sites.
 
 = 1.6.1 =
 Quiet local and staging copies. Put back deleted pages and whole menus from the change log, which now also lists plugins, logins, users and settings. Must-use plugins in the Plugins tab.

@@ -377,7 +377,7 @@ final class LivePull_Admin {
 				<div class="notice notice-warning"><p><strong><?php esc_html_e( 'Copy everything finished, with problems moving some files:', 'livepull' ); ?></strong> <?php echo esc_html( implode( ' ', array_slice( (array) $place_errors, -3 ) ) ); ?></p></div>
 			<?php endif; ?>
 			<?php if ( is_multisite() ) : ?>
-				<div class="notice notice-warning"><p><?php esc_html_e( 'Multisite networks are not supported yet.', 'livepull' ); ?></p></div>
+				<div class="notice notice-warning"><p><?php esc_html_e( 'This site is part of a multisite network. Other sites can pull from it, push to it and copy it. Pulling into a site on a network isn\'t supported yet.', 'livepull' ); ?></p></div>
 			<?php endif; ?>
 
 			<?php
@@ -1298,7 +1298,7 @@ final class LivePull_Admin {
 				? sprintf( /* translators: %d: number of links */ _n( 'The menu and %d of its links', 'The menu and %d of its links', count( $links ), 'livepull' ), count( $links ) )
 				: __( 'The menu', 'livepull' );
 			printf(
-				'<tr data-key="%1$s"><td><a href="%2$s">%3$s</a><details class="livepull-menu-links"><summary>%4$s</summary><ul>%5$s</ul></details></td><td>%6$s</td><td class="livepull-row-actions"><button type="button" class="button livepull-take">%7$s</button> <button type="button" class="button-link livepull-keep">%8$s</button></td></tr>',
+				'<tr data-key="%1$s"><td><a href="%2$s">%3$s</a><details class="livepull-menu-links"><summary>%4$s</summary><ul>%5$s</ul></details></td><td>%6$s%9$s</td><td class="livepull-row-actions"><button type="button" class="button livepull-take">%7$s</button> <button type="button" class="button-link livepull-keep">%8$s</button></td></tr>',
 				esc_attr( implode( ',', array_keys( $items ) ) ),
 				esc_url( admin_url( 'nav-menus.php?action=edit&menu=' . $menu_id ) ),
 				esc_html( sprintf( /* translators: %s: menu name */ __( 'Menu "%s"', 'livepull' ), $name ) ),
@@ -1306,7 +1306,8 @@ final class LivePull_Admin {
 				wp_kses( implode( '', array_map( function ( $l ) { return '<li>' . esc_html( $l ) . '</li>'; }, $links ) ), array( 'li' => array() ) ),
 				esc_html__( 'Changed on live and on this site. Use live\'s menu, or keep yours.', 'livepull' ),
 				esc_html__( 'Use live menu', 'livepull' ),
-				esc_html__( 'Keep mine', 'livepull' )
+				esc_html__( 'Keep mine', 'livepull' ),
+				self::who_html( LivePull_Puller::who_when( self::menu_who( $items ) ) ) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in who_html().
 			);
 		}
 
@@ -1322,16 +1323,31 @@ final class LivePull_Admin {
 				}
 			}
 			printf(
-				'<tr data-key="%1$s"><td>%2$s</td><td>%3$s</td><td class="livepull-row-actions"><button type="button" class="button-link livepull-compare-btn">%6$s</button> <button type="button" class="button livepull-take">%4$s</button> <button type="button" class="button-link livepull-keep">%5$s</button></td></tr>',
+				'<tr data-key="%1$s"><td>%2$s</td><td>%3$s%7$s</td><td class="livepull-row-actions"><button type="button" class="button-link livepull-compare-btn">%6$s</button> <button type="button" class="button livepull-take">%4$s</button> <button type="button" class="button-link livepull-keep">%5$s</button></td></tr>',
 				esc_attr( $key ),
 				$edit ? '<a href="' . esc_url( $edit ) . '">' . esc_html( LivePull_Importer::display_label( $key, isset( $c['local_id'] ) ? $c['local_id'] : 0, $c['label'] ) ) . '</a>' : esc_html( LivePull_Importer::display_label( $key, isset( $c['local_id'] ) ? $c['local_id'] : 0, $c['label'] ) ),
 				esc_html( ucfirst( str_replace( 'AND changed locally', 'and on this site', $c['reason'] ) ) ),
 				esc_html__( 'Use live version', 'livepull' ),
 				esc_html__( 'Keep mine', 'livepull' ),
-				esc_html__( 'Compare', 'livepull' )
+				esc_html__( 'Compare', 'livepull' ),
+				self::who_html( LivePull_Puller::who_when( $c ) ) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in who_html().
 			);
 		}
 		echo '</tbody></table>';
+	}
+
+	/** "Last changed on live by … on …", under what happened. */
+	private static function who_html( $who ) {
+		return '' !== $who ? '<br><span class="description livepull-who">' . esc_html( $who ) . '</span>' : '';
+	}
+
+	/** A menu and its links are one row: the latest change to any of them. */
+	private static function menu_who( array $items ) {
+		$last = array( 'at' => -1 );
+		foreach ( $items as $c ) {
+			$last = ( isset( $c['at'] ) ? (int) $c['at'] : 0 ) > $last['at'] ? $c + array( 'at' => 0 ) : $last;
+		}
+		return array( 'gone' => false ) + $last; // One link deleted isn't the menu deleted.
 	}
 
 	/** "Let other sites pull from this one" (shown on live, and folded away on local). */
@@ -1817,6 +1833,7 @@ final class LivePull_Admin {
 		}
 		$cursor = (int) get_option( 'livepull_cursor', 0 );
 		$last   = get_option( 'livepull_last_pull' );
+		$note   = LivePull_Puller::first_pull_note( $remote );
 		wp_send_json_success( array(
 			'live'       => $remote['home'],
 			'host'       => preg_replace( '#^https?://#', '', LivePull_Config::remote() ),
@@ -1828,8 +1845,8 @@ final class LivePull_Admin {
 			'last_pull'  => $last ? sprintf( __( '%s ago', 'livepull' ), human_time_diff( strtotime( $last . ' UTC' ) ) ) : '',
 			'local'      => count( LivePull_Importer::locally_changed() ),
 			'conflicts'  => count( LivePull_Puller::conflicts() ),
-			'notices'    => $notices,
-			'recording_since' => ! empty( $remote['recording_since'] ) ? wp_date( 'j M Y, H:i', strtotime( $remote['recording_since'] . ' UTC' ) ) : '',
+			'notices'    => array_values( array_diff( $notices, array( $note ) ) ), // Shown by the Pull button instead.
+			'first_note' => in_array( $note, $notices, true ) ? $note : '',
 			'never_pulled'    => ! get_option( 'livepull_last_pull' ) || ! get_option( 'livepull_full_synced' ),
 			'last_summary'    => get_option( 'livepull_last_summary', null ),
 		) );
@@ -1923,11 +1940,12 @@ final class LivePull_Admin {
 		check_ajax_referer( 'livepull' );
 		self::guard();
 		$key  = isset( $_POST['key'] ) ? sanitize_text_field( wp_unslash( $_POST['key'] ) ) : '';
-		$rows = LivePull_Puller::compare( $key );
+		$who  = '';
+		$rows = LivePull_Puller::compare( $key, $who );
 		if ( is_wp_error( $rows ) ) {
 			wp_send_json_error( array( 'message' => $rows->get_error_message() ) );
 		}
-		$html  = '<div class="livepull-compare">';
+		$html  = '<div class="livepull-compare">' . ( $who ? '<p class="livepull-who"><strong>' . esc_html( $who ) . '</strong></p>' : '' );
 		$same  = array();
 		foreach ( $rows as $r ) {
 			if ( $r['live'] === $r['local'] ) {

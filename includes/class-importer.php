@@ -845,6 +845,23 @@ final class LivePull_Importer {
 			'label'    => $this->label( $item, $local ),
 			'local_id' => $local,
 			'reason'   => $reason,
+		) + self::who_changed( $item );
+	}
+
+	/**
+	 * Who changed an item on live, and when, to keep with a conflict. Live sends the time from
+	 * LivePull 1.6.2 on, and the name from 1.6.0 on; anything it doesn't say is left empty.
+	 *
+	 * @param array $item Payload from live.
+	 * @return array{by:string,at:int,gone:bool}
+	 */
+	public static function who_changed( array $item ) {
+		$last = isset( $item['last_change'] ) && is_array( $item['last_change'] ) ? $item['last_change'] : array();
+		$by   = isset( $last['by'] ) ? $last['by'] : ( isset( $item['by'] ) ? $item['by'] : '' );
+		return array(
+			'by'   => is_string( $by ) ? substr( sanitize_text_field( $by ), 0, 100 ) : '',
+			'at'   => isset( $last['at'] ) && is_numeric( $last['at'] ) ? max( 0, (int) $last['at'] ) : 0,
+			'gone' => ! empty( $item['deleted'] ),
 		);
 	}
 

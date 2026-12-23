@@ -509,11 +509,12 @@ class LivePull_CLI {
 			$rows[] = array(
 				'item'              => LivePull_Importer::display_label( $key, $c['local_id'], $c['label'] ),
 				'reason'            => str_replace( 'AND changed locally', 'and on this site', $c['reason'] ),
+				'on live'           => LivePull_Puller::who_when( $c ),
 				'take live version' => 'wp livepull take ' . $ref . ( $term ? ' --term' : '' ),
 				'keep yours'        => 'wp livepull keep ' . $ref . ( $term ? ' --term' : '' ),
 			);
 		}
-		\WP_CLI\Utils\format_items( 'table', $rows, array( 'item', 'reason', 'take live version', 'keep yours' ) );
+		\WP_CLI\Utils\format_items( 'table', $rows, array( 'item', 'reason', 'on live', 'take live version', 'keep yours' ) );
 	}
 
 	/**
