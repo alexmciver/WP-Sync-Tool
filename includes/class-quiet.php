@@ -1,16 +1,10 @@
 <?php
 /**
- * Quiet copies: a local or staging copy of live mustn't talk to the outside world as if it
- * were live. Copy everything brings every plugin's settings, so without this a copy would:
- * - send page views and conversions to the client's real Google Analytics, Tag Manager, ads
- *   and other trackers (skewing their figures, and firing "purchase" events for test orders);
- * - email real customers (order and renewal emails, abandoned-cart reminders, newsletters)
- *   through the client's SMTP settings.
+ * Stops a copy of a live site sending emails or tracking as if it were live.
  *
- * On a copy (a site connected to a live site), LivePull removes tracking scripts from pages
- * and holds outgoing email (listed under Settings instead of sent). Both are on by default and
- * can be switched off under Settings, or with constants in wp-config.php:
- * LIVEPULL_BLOCK_TRACKING and LIVEPULL_HOLD_EMAIL (true or false). Live is never affected.
+ * A copy has all of live's settings, so test orders would email real customers and show
+ * up in the client's Analytics. Both can be turned off under Settings, or with
+ * LIVEPULL_BLOCK_TRACKING and LIVEPULL_HOLD_EMAIL.
  *
  * @package LivePull
  */
@@ -31,7 +25,12 @@ final class LivePull_Quiet {
 		}
 		if ( self::blocking_tracking() ) {
 			// Site Kit has its own switches for its tags.
-			foreach ( array( 'googlesitekit_analytics-4_tag_blocked', 'googlesitekit_tagmanager_tag_blocked', 'googlesitekit_ads_tag_blocked', 'googlesitekit_adsense_tag_blocked' ) as $f ) {
+			foreach ( array(
+				'googlesitekit_analytics-4_tag_blocked',
+				'googlesitekit_tagmanager_tag_blocked',
+				'googlesitekit_ads_tag_blocked',
+				'googlesitekit_adsense_tag_blocked',
+			) as $f ) {
 				add_filter( $f, '__return_true' );
 			}
 			add_action( 'template_redirect', array( __CLASS__, 'start_page' ), 0 );
@@ -44,10 +43,8 @@ final class LivePull_Quiet {
 	}
 
 	/**
-	 * A local or staging copy: connected to a live site at a different address, and still at the
-	 * address it had when it was connected. A copy moved to production (with a migration plugin,
-	 * or a host's "push staging to live") keeps the connection but not the address, so it's never
-	 * mistaken for a copy and its email and tracking work normally.
+	 * Is this a local or staging copy? Also checks the address it was connected at, so a copy
+	 * that's been moved to production isn't treated as one.
 	 */
 	public static function is_copy() {
 		if ( 'local' !== LivePull_Config::role() ) {
@@ -119,13 +116,17 @@ final class LivePull_Quiet {
 	private static function inline_signs() {
 		return (array) apply_filters(
 			'livepull_tracking_inline',
-			array( 'gtag(', 'googletagmanager.com', 'google-analytics.com', 'GoogleAnalyticsObject', 'dataLayer.push', 'fbq(', 'fbevents.js', '_fbq', 'hotjar', 'hjid', 'clarity.ms', 'ttq.load', 'ttq.page', '_linkedin_partner_id', 'uetq', 'twq(', 'pintrk(', 'snaptr(', '_paq.push', 'plausible(', 'mixpanel.init', 'heap.load', 'analytics.load(', 'klaviyo', 'window._hsq', '_stq.push' )
+			array(
+				'gtag(', 'googletagmanager.com', 'google-analytics.com', 'GoogleAnalyticsObject', 'dataLayer.push',
+				'fbq(', 'fbevents.js', '_fbq', 'hotjar', 'hjid', 'clarity.ms', 'ttq.load', 'ttq.page',
+				'_linkedin_partner_id', 'uetq', 'twq(', 'pintrk(', 'snaptr(', '_paq.push', 'plausible(',
+				'mixpanel.init', 'heap.load', 'analytics.load(', 'klaviyo', 'window._hsq', '_stq.push',
+			)
 		);
 	}
 
 	/**
-	 * Take tracking scripts, pixels and tag manager frames out of a page. Each is replaced by a
-	 * short comment, so it's easy to see on a copy what was taken out.
+	 * Strip trackers out of a page, leaving a comment where each one was.
 	 *
 	 * @param string $html The page.
 	 * @return string
@@ -154,7 +155,9 @@ final class LivePull_Quiet {
 					$count++;
 					return $note;
 				}
-				if ( preg_match( '#type\s*=\s*["\']?application/(ld\+)?json#i', $m[1] ) || preg_match( '#\bid\s*=\s*["\']?[^"\'\s>]*-js-(extra|before|after)#i', $m[1] ) || strlen( $m[2] ) > 20000 ) {
+				if ( preg_match( '#type\s*=\s*["\']?application/(ld\+)?json#i', $m[1] )
+					|| preg_match( '#\bid\s*=\s*["\']?[^"\'\s>]*-js-(extra|before|after)#i', $m[1] )
+					|| strlen( $m[2] ) > 20000 ) {
 					return $m[0]; // Structured data, a plugin's own settings, or a big bundle: not a tracker snippet.
 				}
 				foreach ( $signs as $s ) {
@@ -190,7 +193,9 @@ final class LivePull_Quiet {
 		$out  = preg_replace_callback(
 			'#<(img|iframe|link)\b[^>]*\b(src|href)\s*=\s*["\']?[^"\'\s>]+[^>]*>#i',
 			function ( $m ) use ( $by_host, $note, &$count ) {
-				if ( preg_match( '#\b(?:src|href)\s*=\s*["\']?([^"\'\s>]+)#i', $m[0], $u ) && preg_match( $by_host, $u[1] ) && ( 'link' !== strtolower( $m[1] ) || preg_match( '#rel\s*=\s*["\']?(preload|prefetch|modulepreload)#i', $m[0] ) ) ) {
+				if ( preg_match( '#\b(?:src|href)\s*=\s*["\']?([^"\'\s>]+)#i', $m[0], $u )
+					&& preg_match( $by_host, $u[1] )
+					&& ( 'link' !== strtolower( $m[1] ) || preg_match( '#rel\s*=\s*["\']?(preload|prefetch|modulepreload)#i', $m[0] ) ) ) {
 					$count++;
 					return $note;
 				}
@@ -212,8 +217,7 @@ final class LivePull_Quiet {
 	/* ----------------------------------------------------------------- Email */
 
 	/**
-	 * Hold an email on a copy: listed under Settings instead of sent. Reports "sent", so forms
-	 * and shops carry on as if it had gone.
+	 * Hold an email. Returns true so forms and shops think it was sent.
 	 *
 	 * @param null|bool $pre  Another filter's answer.
 	 * @param array     $atts to, subject, message, headers, attachments.
@@ -233,7 +237,10 @@ final class LivePull_Quiet {
 				'to'      => LivePull_Logger::cut( sanitize_text_field( $to ), 200 ),
 				'subject' => LivePull_Logger::cut( sanitize_text_field( isset( $atts['subject'] ) ? (string) $atts['subject'] : '' ), 200 ),
 				// A preview only, without links' query strings (password-reset and login keys).
-				'body'    => LivePull_Logger::cut( LivePull_Config::scrub( trim( wp_strip_all_tags( isset( $atts['message'] ) ? (string) $atts['message'] : '' ) ) ), 300 ),
+				'body'    => LivePull_Logger::cut(
+					LivePull_Config::scrub( trim( wp_strip_all_tags( isset( $atts['message'] ) ? (string) $atts['message'] : '' ) ) ),
+					300
+				),
 			)
 		);
 		update_option( self::HELD, array_slice( $list, 0, 50 ), false );
@@ -245,15 +252,15 @@ final class LivePull_Quiet {
 		if ( self::$own || ! is_object( $phpmailer ) || ! method_exists( $phpmailer, 'clearAllRecipients' ) ) {
 			return;
 		}
-		$to = method_exists( $phpmailer, 'getToAddresses' ) ? implode( ', ', array_map( function ( $a ) { return (string) $a[0]; }, (array) $phpmailer->getToAddresses() ) ) : '';
+		$to = method_exists( $phpmailer, 'getToAddresses' ) ? implode(
+			', ',
+			array_map( function ( $a ) { return (string) $a[0]; }, (array) $phpmailer->getToAddresses() )
+		) : '';
 		self::hold( null, array( 'to' => $to, 'subject' => isset( $phpmailer->Subject ) ? $phpmailer->Subject : '', 'message' => '' ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- PHPMailer's property.
 		$phpmailer->clearAllRecipients();
 	}
 
-	/**
-	 * Send one of LivePull's own notices (they go to this site's administrator, so they're allowed
-	 * through on a copy).
-	 */
+	/** Send one of our own notices. */
 	public static function send_own( $to, $subject, $body ) {
 		self::$own = true;
 		try {
@@ -271,8 +278,11 @@ final class LivePull_Quiet {
 		$bar->add_node(
 			array(
 				'id'    => 'livepull-quiet',
-				/* translators: %d: emails held */
-				'title' => esc_html( sprintf( _n( 'Copy: email held (%d)', 'Copy: email held (%d)', count( self::held() ), 'livepull' ), count( self::held() ) ) ),
+				'title' => esc_html( sprintf(
+					/* translators: %d: emails held */
+					_n( 'Copy: email held (%d)', 'Copy: email held (%d)', count( self::held() ), 'livepull' ),
+					count( self::held() )
+				) ),
 				'href'  => admin_url( 'admin.php?page=livepull&tab=settings#livepull-quiet' ),
 			)
 		);

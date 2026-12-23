@@ -1,12 +1,6 @@
 <?php
 /**
- * Scheduled pulls: keep a staging (or always-on local) site up to date with live
- * automatically. Each run backs up first, leaves conflicts and held-back items for you to
- * decide, and can email a short summary.
- *
- * WordPress runs scheduled tasks when the site gets visits (or from a server cron job), so
- * this suits staging sites that are always online. A local site that is switched off simply
- * catches up on the next visit.
+ * Scheduled pulls. They back up first and leave conflicts alone.
  *
  * @package LivePull
  */
@@ -34,11 +28,7 @@ class LivePull_Schedule {
 		add_action( 'init', array( __CLASS__, 'ensure' ) );
 	}
 
-	/**
-	 * Keep the scheduled event in place. Copy everything and restoring a backup replace
-	 * WordPress's list of scheduled events, and a schedule saved before connecting to live
-	 * had nothing to run yet: put it back whenever it should exist but doesn't.
-	 */
+	/** Copies and restores replace the cron list, so put our event back if it's missing. */
 	public static function ensure() {
 		$s = self::settings();
 		if ( 'off' !== $s['every'] && LivePull_Config::remote() && ! wp_next_scheduled( self::HOOK ) ) {
@@ -48,7 +38,10 @@ class LivePull_Schedule {
 
 	public static function settings() {
 		$s = get_option( self::OPTION, array() );
-		$s = wp_parse_args( is_array( $s ) ? $s : array(), array( 'every' => 'off', 'email' => true, 'last_run' => 0, 'last_result' => '', 'user' => 0 ) );
+		$s = wp_parse_args(
+			is_array( $s ) ? $s : array(),
+			array( 'every' => 'off', 'email' => true, 'last_run' => 0, 'last_result' => '', 'user' => 0 )
+		);
 		if ( ! isset( self::choices()[ $s['every'] ] ) ) {
 			$s['every'] = 'off';
 		}
@@ -60,8 +53,7 @@ class LivePull_Schedule {
 		$s          = self::settings();
 		$s['every'] = isset( self::choices()[ $every ] ) ? $every : 'off';
 		$s['email'] = (bool) $email;
-		// Scheduled pulls run with no one logged in: they run as the administrator who set the
-		// schedule, so WordPress filters content exactly as it would for them.
+		// Cron has no user, so run as whoever set the schedule.
 		if ( current_user_can( 'manage_options' ) ) {
 			$s['user'] = get_current_user_id();
 		}
@@ -79,22 +71,20 @@ class LivePull_Schedule {
 	}
 
 	/**
-	 * One scheduled pull. Never forces past a running pull, never overrides your local edits
-	 * and never pulls held-back items.
+	 * Run a scheduled pull.
 	 *
 	 * @return array|WP_Error the pull's report.
 	 */
 	public static function run() {
 		$s = self::settings();
 		if ( 'off' === $s['every'] || ! LivePull_Config::remote() ) {
-			return new WP_Error( 'livepull_schedule_off', 'Scheduled pulls are off.' );
+			return new WP_Error( 'livepull_schedule_off', __( 'Scheduled pulls are off.', 'livepull' ) );
 		}
 		if ( ! get_current_user_id() && ! empty( $s['user'] ) && user_can( (int) $s['user'], 'manage_options' ) ) {
 			wp_set_current_user( (int) $s['user'] );
 		}
 		if ( ! current_user_can( 'manage_options' ) ) {
-			// Pulls run with the permissions of the administrator who saved the schedule
-			// (including WordPress's HTML filter rule): without one, don't pull at all.
+			// No admin to run as, so don't pull.
 			$msg              = __( 'Scheduled pulls need to know which administrator they run as. Open LivePull → Settings and press Save under "Pull automatically".', 'livepull' );
 			$failed_before    = ! empty( $s['failing'] );
 			$s['last_run']    = time();
@@ -116,11 +106,18 @@ class LivePull_Schedule {
 		}
 		$more = false;
 		if ( ! is_wp_error( $state ) && ! $state['done'] ) {
-			// Ran out of steps (a very big catch-up). That's progress, not a failure: what came
-			// across is saved and recorded, and the next run carries on from there.
+			// Big catch-up. The next run carries on from here.
 			LivePull_Puller::cancel( $state['lock'] );
 			$more = true;
-			LivePull_History::add( 'pull', $state['report'], array( 'source' => 'scheduled', 'backup' => isset( $state['backup_file'] ) ? $state['backup_file'] : '', 'note' => __( 'More to do: the next scheduled pull carries on.', 'livepull' ) ) );
+			LivePull_History::add(
+				'pull',
+				$state['report'],
+				array(
+					'source' => 'scheduled',
+					'backup' => isset( $state['backup_file'] ) ? $state['backup_file'] : '',
+					'note'   => __( 'More to do: the next scheduled pull carries on.', 'livepull' ),
+				)
+			);
 		}
 		if ( is_wp_error( $state ) && 'livepull_locked' === $state->get_error_code() ) {
 			return $state; // Another pull is running: skip quietly and keep the last result as it was.
@@ -175,17 +172,29 @@ class LivePull_Schedule {
 			/* translators: 1: site address, 2: summary */
 			$subject = sprintf( __( '[%1$s] LivePull pulled from live: %2$s', 'livepull' ), $site, $summary );
 			$body    = '';
-			foreach ( array( 'created' => __( 'New', 'livepull' ), 'updated' => __( 'Updated', 'livepull' ), 'deleted' => __( 'Deleted', 'livepull' ), 'errors' => __( 'Errors', 'livepull' ) ) as $k => $title ) {
+			foreach ( array(
+				'created' => __( 'New', 'livepull' ),
+				'updated' => __( 'Updated', 'livepull' ),
+				'deleted' => __( 'Deleted', 'livepull' ),
+				'errors'  => __( 'Errors', 'livepull' ),
+			) as $k => $title ) {
 				if ( $report[ $k ] ) {
 					$body .= $title . ":\n- " . implode( "\n- ", array_slice( $report[ $k ], 0, 30 ) ) . "\n\n";
 				}
 			}
 			if ( $report['conflicts'] ) {
-				/* translators: %d: number of conflicts */
-				$body .= sprintf( __( '%d item(s) were changed both on live and here, so they were left as they are. Choose what to keep:', 'livepull' ), count( $report['conflicts'] ) ) . "\n";
+				$body .= sprintf(
+					/* translators: %d: number of conflicts */
+					__( '%d item(s) were changed both on live and here, so they were left as they are. Choose what to keep:', 'livepull' ),
+					count( $report['conflicts'] )
+				) . "\n";
 			}
 		}
 		$body .= "\n" . admin_url( 'admin.php?page=livepull' ) . "\n\n" . __( 'You get this email because scheduled pulls are on in LivePull.', 'livepull' );
-		LivePull_Quiet::send_own( get_option( 'admin_email' ), $subject, LivePull_Config::scrub( $body ) ); // LivePull's own notice: sent even on a copy.
+		LivePull_Quiet::send_own(
+			get_option( 'admin_email' ),
+			$subject,
+			LivePull_Config::scrub( $body )
+		); // LivePull's own notice: sent even on a copy.
 	}
 }

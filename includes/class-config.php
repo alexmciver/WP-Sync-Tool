@@ -1,9 +1,7 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-// LivePull's job is moving content between databases, so it reads and writes tables directly
-// (always through $wpdb with prepared values). Results are never cached on purpose: each read
-// must see the database as it is right now.
+// Direct queries on purpose, and nothing here should be cached.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
 /**
@@ -43,10 +41,7 @@ final class LivePull_Config {
 		return untrailingslashit( trim( $url ) );
 	}
 
-	/**
-	 * Key used when pulling from live. A key pasted on LivePull wins, so an old
-	 * LIVEPULL_SECRET line in wp-config.php can't silently override it.
-	 */
+	/** A key saved on the settings screen beats an old LIVEPULL_SECRET in wp-config.php. */
 	public static function remote_secret() {
 		return self::remote_secret_source()[0];
 	}
@@ -73,10 +68,8 @@ final class LivePull_Config {
 	}
 
 	/**
-	 * LivePull's own folder in uploads (backups, Copy everything's staging, live's temporary
-	 * file lists): uploads/livepull-<random>/<sub>. The random part is made once per site, so
-	 * the folder can't be guessed; every folder in it carries deny rules for Apache, LiteSpeed
-	 * and IIS and an index file. LivePull writes only data files there, never PHP.
+	 * Our folder in uploads: livepull-<random>/<sub>. The random part is per site so it
+	 * can't be guessed, and there are deny rules too.
 	 */
 	public static function work_dir( $sub = '' ) {
 		$suffix = get_option( 'livepull_backup_suffix' );
@@ -115,9 +108,8 @@ final class LivePull_Config {
 	}
 
 	/**
-	 * A message made safe to keep or share (history, emails, bug reports): addresses lose
-	 * their query strings (signed CDN/S3 links carry credentials there) and key endings
-	 * are hidden.
+	 * Strip query strings (signed S3 links have credentials in them) and key endings from a
+	 * message before it's stored or shown.
 	 */
 	public static function scrub( $text ) {
 		$text = preg_replace( '#\b(https?://[^\s?"\'<>]+)\?[^\s"\'<>]*#i', '$1?…', (string) $text );
@@ -134,16 +126,19 @@ final class LivePull_Config {
 		return $wpdb->prefix . 'livepull_log';
 	}
 
-	/**
-	 * Optional kinds of content. Live always records them; each local site chooses whether to
-	 * accept them (LivePull → Settings).
-	 */
+	/** Optional content types. Live records them all, each local site picks what it wants. */
 	public static function optional_groups() {
 		return array(
 			'templates'   => array(
 				'label'      => __( 'Page-builder templates: Elementor templates, Divi Library and Theme Builder, Beaver Builder and Bricks templates', 'livepull' ),
-				'post_types' => array( 'et_pb_layout', 'et_template', 'et_header_layout', 'et_body_layout', 'et_footer_layout', 'et_theme_builder', 'elementor_library', 'fl-builder-template', 'bricks_template' ),
-				'taxonomies' => array( 'layout_category', 'layout_type', 'scope', 'module_width', 'layout_pack', 'layout_tag', 'elementor_library_type', 'elementor_library_category' ),
+				'post_types' => array(
+					'et_pb_layout', 'et_template', 'et_header_layout', 'et_body_layout', 'et_footer_layout',
+					'et_theme_builder', 'elementor_library', 'fl-builder-template', 'bricks_template',
+				),
+				'taxonomies' => array(
+					'layout_category', 'layout_type', 'scope', 'module_width', 'layout_pack', 'layout_tag',
+					'elementor_library_type', 'elementor_library_category',
+				),
 				'default'    => false,
 			),
 			'forms'       => array(
@@ -202,18 +197,12 @@ final class LivePull_Config {
 		return '';
 	}
 
-	/**
-	 * Comment fields that hold the commenter's IP address, browser or spam-check history
-	 * (Akismet, Antispam Bee and similar). Never sent or saved by a pull.
-	 */
+	/** Comment meta with IP addresses, browsers or spam checks. Never synced. */
 	public static function is_private_comment_meta( $key ) {
 		return (bool) preg_match( '/akismet|antispam|spam|(^|_)ip($|_)|ip_address|user_?agent|remote_addr/i', (string) $key );
 	}
 
-	/**
-	 * Does this site want this incoming item? False for anything in an optional group that is
-	 * switched off here (it is skipped quietly, as if live hadn't sent it).
-	 */
+	/** False if this belongs to an optional group that's switched off here. */
 	public static function wanted( array $item ) {
 		$type = isset( $item['type'] ) ? $item['type'] : '';
 		if ( 'comment' === $type ) {
@@ -224,7 +213,9 @@ final class LivePull_Config {
 		}
 		if ( 'post' === $type && isset( $item['post']['post_type'] ) ) {
 			$g = self::group_of( 'post_types', $item['post']['post_type'] );
-			if ( 'elementor_library' === $item['post']['post_type'] && isset( $item['meta']['_elementor_template_type'][0] ) && 'kit' === $item['meta']['_elementor_template_type'][0] ) {
+			if ( 'elementor_library' === $item['post']['post_type']
+				&& isset( $item['meta']['_elementor_template_type'][0] )
+				&& 'kit' === $item['meta']['_elementor_template_type'][0] ) {
 				return false; // Elementor's site kit is your design system: never pulled.
 			}
 		} elseif ( 'term' === $type && isset( $item['term']['taxonomy'] ) ) {
@@ -247,9 +238,7 @@ final class LivePull_Config {
 	}
 
 	/**
-	 * Post types that are never synced. These are either site structure/config
-	 * (owned by the developer, deployed separately) or data that should never be
-	 * copied around (orders).
+	 * Post types that are never synced: site structure, and things like orders.
 	 *
 	 * @param bool $local true: what this site accepts (optional groups switched off here are
 	 *                    excluded); false: what this site records and sends as a live site.
@@ -317,9 +306,10 @@ final class LivePull_Config {
 	}
 
 	/**
-	 * Settings pulled from live: [ option name or pattern => true (whole value) | [ sub-keys ] ].
-	 * Only things clients typically change themselves; theme/plugin settings stay yours.
-	 * Extra options: define( 'LIVEPULL_PULL_OPTIONS', 'option_a,option_b' ) or the livepull_pulled_options filter.
+	 * Options that get pulled: name or pattern => true, or a list of sub-keys.
+	 *
+	 * Just what clients change themselves. Add more with LIVEPULL_PULL_OPTIONS or the
+	 * livepull_pulled_options filter.
 	 */
 	public static function pulled_options() {
 		$o = array(
@@ -349,8 +339,8 @@ final class LivePull_Config {
 	}
 
 	/**
-	 * Settings that are never pulled, whatever the configuration or filters say: they control
-	 * the site's address, who can log in, which code runs, or LivePull's own connection.
+	 * Never pulled, whatever the filters say: site address, logins, active code, our own
+	 * connection.
 	 */
 	public static function option_forbidden( $name ) {
 		global $wpdb;
@@ -360,20 +350,25 @@ final class LivePull_Config {
 			'uninstall_plugins', 'auto_update_plugins', 'auto_update_themes', 'secret_key', 'nonce_key', 'nonce_salt', 'auth_key', 'auth_salt',
 			'logged_in_key', 'logged_in_salt', 'secure_auth_key', 'secure_auth_salt', 'db_version', 'initial_db_version',
 			strtolower( $wpdb->prefix . 'user_roles' ) );
-		return in_array( $name, $deny, true ) || 0 === strpos( $name, 'livepull_' ) || 0 === strpos( $name, '_transient' ) || 0 === strpos( $name, '_site_transient' )
+		return in_array( $name, $deny, true )
+			|| 0 === strpos( $name, 'livepull_' )
+			|| 0 === strpos( $name, '_transient' )
+			|| 0 === strpos( $name, '_site_transient' )
 			|| self::option_secret( $name );
 	}
 
 	/**
-	 * Settings that look like credentials: never pulled, compared, shown or sent, on either
-	 * site. Matches (case-insensitive) secret, token, password, credential, salt, nonce, licence
-	 * keys, private keys, WordPress's AI connector settings, and the words key, api and auth
-	 * when they stand alone in the name (api_key, my_plugin_auth, openaiApiKey), so ordinary
-	 * names such as "author_bio" or "monkey" aren't caught.
+	 * Does this option name look like a credential?
+	 *
+	 * "key", "api" and "auth" only count as whole words (api_key, openaiApiKey), so
+	 * "author_bio" and "monkey" are fine.
 	 */
 	public static function option_secret( $name ) {
 		$name = (string) $name;
-		if ( preg_match( '/secret|token|passw|pwd|credential|salt|nonce|connector|apikey|authkey|privatekey|licen[cs]ekey/i', str_replace( array( '_', '-', ' ', '.' ), '', $name ) ) ) {
+		if ( preg_match(
+			'/secret|token|passw|pwd|credential|salt|nonce|connector|apikey|authkey|privatekey|licen[cs]ekey/i',
+			str_replace( array( '_', '-', ' ', '.' ), '', $name )
+		) ) {
 			return true;
 		}
 		// Words separated by anything that isn't a letter or digit, or by a capital (openaiApiKey).
@@ -440,7 +435,13 @@ final class LivePull_Config {
 				continue;
 			}
 			$like  = implode( '%', array_map( array( $wpdb, 'esc_like' ), explode( '*', $pattern ) ) );
-			$names = array_merge( $names, (array) $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s", $like ) ) );
+			$names = array_merge(
+				$names,
+				(array) $wpdb->get_col(
+					$wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s",
+					$like )
+				)
+			);
 		}
 		return array_values( array_filter( array_unique( $names ), function ( $n ) {
 			return ! self::option_forbidden( $n );
@@ -448,9 +449,8 @@ final class LivePull_Config {
 	}
 
 	/**
-	 * Is this meta key one LivePull should ignore? Exact keys plus caches that page builders
-	 * and plugins rewrite whenever a page is viewed (they're per-site and rebuilt
-	 * automatically, and treating them as edits would cause false conflicts).
+	 * Meta to ignore: exact keys, plus caches that page builders rewrite on every view and
+	 * would otherwise show up as conflicts.
 	 */
 	public static function is_ignored_meta( $key ) {
 		static $exact = null;
@@ -473,9 +473,9 @@ final class LivePull_Config {
 			'/^_siteorigin_panels_(css|cache)/',               // SiteOrigin
 			'/^_themeisle_gutenberg_block_(styles|stylesheet|fonts)$/', // Otter: CSS rebuilt (and re-saved) when a page is viewed
 			'/^_wpsl_/', '/^_transient_/',
-			// Written in the background, not by anyone editing (checked against the code of the ~200
-			// most-installed plugins on WordPress.org). Rebuilt on each site, so never worth syncing.
-			// Scanners and SEO bookkeeping.
+			// Written in the background by plugins, not by editors. List comes from
+			// bin/scan-plugin-meta.py.
+			// Scanners and SEO.
 			'/^_cmplz_scanned_post$/',                         // Complianz cookie scanner
 			'/^rank_math_internal_links_processed$/', '/^rank_math_seo_score$/', // Rank Math link counter and score
 			'/^_siteseo_score$/', '/^surerank_seo_checks_last_updated$/', '/^surerank_url_inspection$/', '/^_surerank_rest_cache$/',
@@ -546,7 +546,11 @@ final class LivePull_Config {
 			return;
 		}
 		$days = defined( 'LIVEPULL_LOG_DAYS' ) ? max( 7, (int) LIVEPULL_LOG_DAYS ) : 180;
-		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE created_at < %s', self::table(), gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS ) ) );
+		$wpdb->query( $wpdb->prepare(
+			'DELETE FROM %i WHERE created_at < %s',
+			self::table(),
+			gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS )
+		) );
 		LivePull_Undo::tidy( true );
 	}
 
@@ -557,11 +561,7 @@ final class LivePull_Config {
 		self::detect_clone();
 	}
 
-	/** Random per-site key. Two sites sharing a key = one is a database copy of the other. */
-	/**
-	 * How live's change log marks changes a push (or its undo) made: "p:" and the start of the
-	 * pushing site's key. Other sites treat them like the client's own edits; that site doesn't.
-	 */
+	/** Log source for changes made by a push: "p:" and the start of the pushing site's key. */
 	public static function push_tag( $site_key = null ) {
 		$key = null === $site_key ? self::site_key() : (string) $site_key;
 		return 'p:' . substr( preg_replace( '/[^a-f0-9]/', '', strtolower( $key ) ), 0, 8 );
@@ -576,10 +576,7 @@ final class LivePull_Config {
 		return $key;
 	}
 
-	/**
-	 * This site's address, normalised: home_url() switches between http:// and https://
-	 * with the current request, which must not look like "this site moved".
-	 */
+	/** home_url() flips between http and https with the request, so normalise it. */
 	public static function fingerprint() {
 		$home = strtolower( (string) get_option( 'home' ) );
 		$home = preg_replace( '#^https?://(www\.)?#', '', untrailingslashit( $home ) );
@@ -587,10 +584,10 @@ final class LivePull_Config {
 	}
 
 	/**
-	 * Detect that this database was copied from another site (its URL changed since we last
-	 * saw it). Everything already in the copied log happened on the source site, so it must not
-	 * count as "changed locally", and the copy already contains it, so pulling starts after it.
-	 * Stored as a hash so search-replace during a migration can't rewrite it.
+	 * Has this database been copied from another site?
+	 *
+	 * If the URL has changed, everything in the log happened on the other site and the copy
+	 * already has it. Stored as a hash so a search-replace can't update it.
 	 */
 	public static function detect_clone() {
 		$fp     = self::fingerprint();
@@ -616,17 +613,11 @@ final class LivePull_Config {
 	}
 
 	/**
-	 * Runs just before WordPress deletes a plugin. If it is another copy of LivePull (any version,
-	 * any folder) while this copy stays active, that copy's clean-up must not run: it would remove
-	 * LivePull's IDs, history and settings, which this copy shares (same database).
+	 * Deleting a spare copy of LivePull mustn't wipe the data this copy uses.
 	 *
-	 * Two layers, because older copies' clean-up can't be changed:
-	 * 1. Its uninstall.php is deleted (WordPress deletes the folder straight after anyway).
-	 * 2. The database statements that clean-up runs are turned into harmless ones for the rest of
-	 *    this request. An active plugin can't be deleted in the same request, so this never blocks
-	 *    this copy's own uninstall.
-	 * If an older copy's uninstall.php can't be removed (e.g. WordPress edits files over FTP), the
-	 * delete is stopped with an explanation, because its clean-up also deletes LivePull's backups.
+	 * Removes the spare's uninstall.php, and neutralises its queries for the rest of the
+	 * request in case it still runs. If the file can't be removed the delete is stopped,
+	 * because older versions also delete the backups folder.
 	 *
 	 * @param string $plugin Plugin file being uninstalled, relative to the plugins folder.
 	 */
@@ -654,9 +645,8 @@ final class LivePull_Config {
 			clearstatcache( true, $uninstall );
 		}
 		if ( file_exists( $uninstall ) && version_compare( isset( $data['Version'] ) ? (string) $data['Version'] : '0', '1.6.0', '<' ) ) {
-			// An older copy's clean-up would also delete LivePull's backups folder, which no
-			// database filter can stop: don't go ahead. (1.6.0 and later leave everything alone
-			// while another copy is installed.)
+			// The query filter can't stop an older version deleting the backups folder. (1.6.0+
+			// checks for other copies itself.)
 			wp_die(
 				esc_html(
 					sprintf(
@@ -675,7 +665,7 @@ final class LivePull_Config {
 	private static $protecting = false;
 
 	/**
-	 * Turns another copy's clean-up statements into a harmless query (see protect_from_other_copy).
+	 * Swap the other copy's clean-up queries for a harmless one.
 	 *
 	 * @param string $sql Query about to run.
 	 * @return string
@@ -687,7 +677,8 @@ final class LivePull_Config {
 		$q = strtolower( $sql );
 		$wipes = ( preg_match( '/^\s*delete\b/', $q ) && false !== strpos( $q, '_livepull_id' ) )
 			|| ( preg_match( '/^\s*drop\s+table\b/', $q ) && preg_match( '/livepull_log|lpulltmp_|lpullold_|lprst_/', $q ) )
-			|| ( 0 === strpos( ltrim( $q ), 'delete' ) && preg_match( "/option_name`?\s*(=|like)\s*'(_site)?(_transient_(timeout_)?)?livepull_/", $q ) );
+			|| ( 0 === strpos( ltrim( $q ), 'delete' )
+				&& preg_match( "/option_name`?\s*(=|like)\s*'(_site)?(_transient_(timeout_)?)?livepull_/", $q ) );
 		return $wipes ? 'SELECT 1' : $sql;
 	}
 

@@ -2,18 +2,13 @@
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Optional, anonymous usage stats. Off until an administrator switches it on (LivePull
- * → Settings, or `wp livepull stats on`). While it is on, WordPress sends one small message a
- * week to LivePull's author with a random site ID and a few version numbers, so he can see how
- * many sites use which versions. See the "Usage stats" section of the README for the exact list.
+ * Optional usage stats. Off by default.
  *
- * Never sent: the site address, any email address, any content, any user, any setting values.
+ * Sends a random site ID and some version numbers once a week. The README lists every
+ * field.
  *
- * wp-config.php:
- *   LIVEPULL_DISABLE_STATS   true: stats stay off whatever was chosen, and nothing is ever sent.
- *   LIVEPULL_STATS_ENDPOINT  (optional) your own https address to receive the message instead.
- * Filter:
- *   livepull_stats_endpoint  same as the constant; only https addresses are used.
+ * LIVEPULL_DISABLE_STATS keeps it off. LIVEPULL_STATS_ENDPOINT or the
+ * livepull_stats_endpoint filter sends it to your own address (https only).
  */
 final class LivePull_Stats {
 
@@ -40,7 +35,7 @@ final class LivePull_Stats {
 	}
 
 	/**
-	 * Switch stats on or off. Off removes the scheduled event, so nothing more is sent.
+	 * Turn stats on or off.
 	 *
 	 * @param bool $on Whether to share anonymous usage stats.
 	 */
@@ -88,7 +83,12 @@ final class LivePull_Stats {
 		$url   = defined( 'LIVEPULL_STATS_ENDPOINT' ) ? (string) LIVEPULL_STATS_ENDPOINT : self::ENDPOINT;
 		$url   = (string) apply_filters( 'livepull_stats_endpoint', $url );
 		$parts = wp_parse_url( $url );
-		if ( ! is_array( $parts ) || empty( $parts['host'] ) || ! isset( $parts['scheme'] ) || 'https' !== strtolower( $parts['scheme'] ) || isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+		if ( ! is_array( $parts )
+			|| empty( $parts['host'] )
+			|| ! isset( $parts['scheme'] )
+			|| 'https' !== strtolower( $parts['scheme'] )
+			|| isset( $parts['user'] )
+			|| isset( $parts['pass'] ) ) {
 			return '';
 		}
 		return $url;

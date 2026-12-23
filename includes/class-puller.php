@@ -1,17 +1,14 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-// LivePull's job is moving content between databases, so it reads and writes tables directly
-// (always through $wpdb with prepared values). Results are never cached on purpose: each read
-// must see the database as it is right now.
+// Direct queries on purpose, and nothing here should be cached.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
 /**
- * The pull workflow, shared by the WP admin screen and WP-CLI.
+ * Runs a pull, for both the admin screen and WP-CLI.
  *
- * A pull is a series of small steps (one page of changes each) so it never hits PHP
- * time limits from the browser, and can resume where it stopped: the cursor is saved
- * after every page.
+ * Works in small steps to stay inside PHP's time limit. The cursor is saved after every
+ * page so it can resume.
  */
 final class LivePull_Puller {
 
@@ -28,14 +25,24 @@ final class LivePull_Puller {
 			return false;
 		}
 		$host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
-		if ( in_array( $host, array( 'localhost', '127.0.0.1', '::1' ), true ) || preg_match( '/\.(local|test|localhost|lan|internal|ddev\.site|lndo\.site)$/', $host ) ) {
+		if ( in_array( $host, array( 'localhost', '127.0.0.1', '::1' ), true )
+			|| preg_match( '/\.(local|test|localhost|lan|internal|ddev\.site|lndo\.site)$/', $host ) ) {
 			return false;
 		}
 		return ! preg_match( '/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/', $host );
 	}
 
 	public static function empty_report() {
-		return array( 'created' => array(), 'updated' => array(), 'deleted' => array(), 'conflicts' => array(), 'skipped' => array(), 'errors' => array(), 'held' => array(), 'files' => 0 );
+		return array(
+			'created'   => array(),
+			'updated'   => array(),
+			'deleted'   => array(),
+			'conflicts' => array(),
+			'skipped'   => array(),
+			'errors'    => array(),
+			'held'      => array(),
+			'files'     => 0,
+		);
 	}
 
 	public static function merge_report( array $into, array $r ) {
@@ -55,7 +62,7 @@ final class LivePull_Puller {
 	}
 
 	/**
-	 * Check configuration and reach live.
+	 * Check the settings and that live answers.
 	 *
 	 * @param array $notices Filled with informational messages.
 	 * @return array|WP_Error Live status.
@@ -63,13 +70,16 @@ final class LivePull_Puller {
 	public static function connect( &$notices = array(), $allow_remote_change = false ) {
 		$notices = array();
 		if ( is_multisite() ) {
-			return new WP_Error( 'livepull_multisite', 'This site is part of a multisite network. Pulling into a site on a network isn\'t supported yet. (Other sites can pull from it, push to it and copy it.)' );
+			return new WP_Error(
+				'livepull_multisite',
+				__( 'This site is part of a multisite network. Pulling into a site on a network isn\'t supported yet. (Other sites can pull from it, push to it and copy it.)', 'livepull' )
+			);
 		}
 		if ( ! LivePull_Config::remote() ) {
-			return new WP_Error( 'livepull_no_remote', 'Add the live site URL and key first.' );
+			return new WP_Error( 'livepull_no_remote', __( 'Add the live site URL and key first.', 'livepull' ) );
 		}
 		if ( strlen( LivePull_Config::remote_secret() ) < 32 ) {
-			return new WP_Error( 'livepull_no_secret', 'The key must be at least 32 characters and match the one on the live site.' );
+			return new WP_Error( 'livepull_no_secret', __( 'The key must be at least 32 characters and match the one on the live site.', 'livepull' ) );
 		}
 		if ( self::insecure_remote() ) {
 			$notices[] = 'The live site URL starts with http://, so the LivePull key and your content travel unencrypted. Use https:// if the live site supports it.';
@@ -82,11 +92,15 @@ final class LivePull_Puller {
 			$hint = '';
 			if ( 'Invalid sync key.' === $remote->get_error_message() ) {
 				list( $k, $from ) = LivePull_Config::remote_secret_source();
-				return new WP_Error( 'livepull_bad_key', sprintf(
-					'Live rejected the key. This site is using the key ending %s, from %s. On live, open LivePull, click Show, and check it ends the same. If not, copy the connection code there and paste it into Settings → Change the live site or key here.',
-					LivePull_Config::key_hint( $k ),
-					$from
-				) );
+				return new WP_Error(
+					'livepull_bad_key',
+					sprintf(
+						/* translators: 1: last characters of the key, 2: where the key is set */
+						__( 'Live rejected the key. This site is using the key ending %1$s, from %2$s. On live, open LivePull, click Show, and check it ends the same. If not, copy the connection code there and paste it into Settings → Change the live site or key here.', 'livepull' ),
+						LivePull_Config::key_hint( $k ),
+						$from
+					)
+				);
 			}
 			$code = (int) ( is_array( $remote->get_error_data() ) && isset( $remote->get_error_data()['status'] ) ? $remote->get_error_data()['status'] : 0 );
 			if ( in_array( $code, array( 401, 403 ), true ) && 'Invalid sync key.' !== $remote->get_error_message() ) {
@@ -98,10 +112,14 @@ final class LivePull_Puller {
 		}
 
 		$host = function ( $u ) {
-			return strtolower( preg_replace( '#^www\.#', '', (string) wp_parse_url( $u, PHP_URL_HOST ) ) . ':' . (string) wp_parse_url( $u, PHP_URL_PORT ) . (string) wp_parse_url( untrailingslashit( $u ), PHP_URL_PATH ) );
+			return strtolower( preg_replace(
+				'#^www\.#',
+				'',
+				(string) wp_parse_url( $u, PHP_URL_HOST )
+			) . ':' . (string) wp_parse_url( $u, PHP_URL_PORT ) . (string) wp_parse_url( untrailingslashit( $u ), PHP_URL_PATH ) );
 		};
 		if ( $host( $remote['home'] ) === $host( home_url() ) ) {
-			return new WP_Error( 'livepull_self', 'The live site URL points at this same site. Only pull into a local or staging copy.' );
+			return new WP_Error( 'livepull_self', __( 'The live site URL points at this same site. Only pull into a local or staging copy.', 'livepull' ) );
 		}
 
 		if ( isset( $remote['site_key'] ) && $remote['site_key'] === LivePull_Config::site_key() ) {
@@ -117,7 +135,10 @@ final class LivePull_Puller {
 		}
 		$stored = get_option( 'livepull_remote_home' );
 		if ( $stored && $stored !== $remote['home'] && ! $allow_remote_change ) {
-			return new WP_Error( 'livepull_remote_changed', "Last pull was from {$stored}, but the live URL is now {$remote['home']}. Use catch-up mode (pick a date) to start fresh." );
+			return new WP_Error(
+				'livepull_remote_changed',
+				"Last pull was from {$stored}, but the live URL is now {$remote['home']}. Use catch-up mode (pick a date) to start fresh."
+			);
 		}
 		if ( ! get_option( 'livepull_full_synced' ) && ! get_option( 'livepull_clone_floor' ) && ! get_option( 'livepull_last_pull' ) ) {
 			$notices[] = self::first_pull_note( $remote );
@@ -126,7 +147,7 @@ final class LivePull_Puller {
 	}
 
 	/**
-	 * Said before the first pull: live's change log starts when LivePull was installed there.
+	 * Live's log only starts when LivePull was installed there, so say so on the first pull.
 	 *
 	 * @param array $remote Live status.
 	 * @return string
@@ -134,8 +155,11 @@ final class LivePull_Puller {
 	public static function first_pull_note( array $remote ) {
 		$since = ! empty( $remote['recording_since'] ) ? strtotime( $remote['recording_since'] . ' UTC' ) : false;
 		return ( $since
-			/* translators: %s: date and time */
-			? sprintf( __( 'Before your first pull: live has only noted changes since LivePull was installed there (%s).', 'livepull' ), wp_date( 'j M Y, H:i', $since ) )
+			? sprintf(
+				/* translators: %s: date and time */
+				__( 'Before your first pull: live has only noted changes since LivePull was installed there (%s).', 'livepull' ),
+				wp_date( 'j M Y, H:i', $since )
+			)
 			: __( 'Before your first pull: live has only noted changes since LivePull was installed there.', 'livepull' ) )
 			. ' ' . __( 'Anything edited on live before that won\'t show up as a change, so a normal pull may not be the full picture. If this copy was made before then, tick "Compare all content with live" under More options the first time.', 'livepull' );
 	}
@@ -152,7 +176,7 @@ final class LivePull_Puller {
 		$opts['include_held'] = array_values( array_filter( array_map( 'strval', (array) $opts['include_held'] ) ) );
 		$since = trim( (string) $opts['since'] );
 		if ( '' !== $since && ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', $since ) ) {
-			return new WP_Error( 'livepull_bad_date', 'Catch-up date must be YYYY-MM-DD.' );
+			return new WP_Error( 'livepull_bad_date', __( 'Catch-up date must be YYYY-MM-DD.', 'livepull' ) );
 		}
 
 		$notices = array();
@@ -166,16 +190,22 @@ final class LivePull_Puller {
 			$lock_token = self::lock_acquire( $opts['source'], (bool) $opts['force'] );
 			if ( '' === $lock_token ) {
 				$cur = self::lock_info();
-				return new WP_Error( 'livepull_locked', 'Another pull is already running (last active ' . human_time_diff( $cur ? (int) $cur['time'] : time() ) . ' ago). It unlocks automatically after 15 minutes without activity.' );
+				return new WP_Error(
+					'livepull_locked',
+					sprintf(
+						/* translators: %s: length of time */
+						__( 'Another pull is already running (last active %s ago). It unlocks automatically after 15 minutes without activity.', 'livepull' ),
+						human_time_diff( $cur ? (int) $cur['time'] : time() )
+					)
+				);
 			}
 		}
 
 		LivePull_Ids::maybe_backfill();
 		LivePull_Importer::reset_cache();
 
-		// Safety net: our position in live's change list is beyond live's newest change
-		// (live restored from a backup, or a mistaken copy detection). Rather than say
-		// "nothing to pull", check everything changed on live since the last pull.
+		// Our cursor is past the end of live's log, so live was probably restored from a backup.
+		// Go by date instead.
 		$cursor_now = (int) get_option( 'livepull_cursor', 0 );
 		$behind     = $cursor_now > 0 && ! empty( $remote['min_id'] ) && $cursor_now < (int) $remote['min_id'] - 1;
 		if ( '' === $since && null === $opts['from'] && ( $cursor_now > (int) $remote['last_id'] || $behind ) ) {
@@ -186,8 +216,7 @@ final class LivePull_Puller {
 				: "This site's place in live's change list was out of step, so this pull checks everything changed on live since {$since} instead.";
 		}
 
-		// Held-back items: a preview lists them all (so they can be picked); a pull fetches the
-		// ones picked this time.
+		// Previews list held-back items too. Pulls only fetch the ones picked.
 		$held       = self::held();
 		$held_queue = $opts['dry_run'] ? array_keys( $held ) : array_values( array_intersect( $opts['include_held'], array_keys( $held ) ) );
 
@@ -213,9 +242,8 @@ final class LivePull_Puller {
 	const BUDGET = 8;
 
 	/**
-	 * Do up to ~15 seconds of work: fetch a page of changes, import it a few items at a
-	 * time, then download its media files. The cursor only moves once a page is fully
-	 * done (items + files), so an interrupted pull simply repeats that page next time.
+	 * Do about 15 seconds of work. The cursor moves once a page is finished, so an
+	 * interrupted pull just repeats that page.
 	 *
 	 * @param float $budget Seconds to work before returning (0 = until finished, for WP-CLI).
 	 * @return array|WP_Error updated state
@@ -226,12 +254,27 @@ final class LivePull_Puller {
 		}
 		$t0  = microtime( true );
 		$dry = (bool) $state['opts']['dry_run'];
-		$state += array( 'lock' => '', 'held_queue' => array(), 'preview' => array(), 'pending' => array(), 'downloads' => array(), 'dl_total' => 0, 'dl_done' => 0, 'page_open' => false, 'page_last_id' => 0, 'page_has_more' => false, 'activity' => '' );
+		$state += array(
+			'lock'          => '',
+			'held_queue'    => array(),
+			'preview'       => array(),
+			'pending'       => array(),
+			'downloads'     => array(),
+			'dl_total'      => 0,
+			'dl_done'       => 0,
+			'page_open'     => false,
+			'page_last_id'  => 0,
+			'page_has_more' => false,
+			'activity'      => '',
+		);
 		$out = function () use ( $t0, $budget ) {
 			return $budget > 0 && ( microtime( true ) - $t0 ) >= $budget;
 		};
 		if ( ! $dry && ! $state['done'] && ! self::lock_renew( $state['lock'] ) ) {
-			return new WP_Error( 'livepull_locked', 'This pull was stopped (from the LivePull screen, or another pull or copy took over). Everything up to the last finished batch is kept.' );
+			return new WP_Error(
+				'livepull_locked',
+				__( 'This pull was stopped (from the LivePull screen, or another pull or copy took over). Everything up to the last finished batch is kept.', 'livepull' )
+			);
 		}
 
 		while ( ! $state['done'] ) {
@@ -325,7 +368,8 @@ final class LivePull_Puller {
 					$state['activity'] = 'Fetching items held back earlier…';
 					$obj = $client->get( 'object', array( 'type' => $type, 'id' => $sid ) );
 					if ( is_wp_error( $obj ) ) {
-						if ( in_array( $obj->get_error_code(), array( 'livepull_not_found', 'livepull_excluded' ), true ) || false !== strpos( $obj->get_error_message(), 'Not found' ) ) {
+						if ( in_array( $obj->get_error_code(), array( 'livepull_not_found', 'livepull_excluded' ), true )
+							|| false !== strpos( $obj->get_error_message(), 'Not found' ) ) {
 							$obj = array( 'type' => $type, 'sync_id' => $sid, 'deleted' => true ); // Gone from live since.
 						} else {
 							$state['report']['errors'][] = 'Could not fetch held-back item: ' . $obj->get_error_message();
@@ -357,7 +401,10 @@ final class LivePull_Puller {
 			$res = self::client()->get( $state['mode'], $params );
 			if ( is_wp_error( $res ) ) {
 				self::unlock( $state );
-				return new WP_Error( 'livepull_fetch', 'Fetching changes from live failed: ' . $res->get_error_message() . ( $state['page'] ? ' Progress so far is saved; pull again to continue.' : '' ) );
+				return new WP_Error(
+					'livepull_fetch',
+					'Fetching changes from live failed: ' . $res->get_error_message() . ( $state['page'] ? ' Progress so far is saved; pull again to continue.' : '' )
+				);
 			}
 			$state['page']++;
 			$state['page_open']     = true;
@@ -375,7 +422,10 @@ final class LivePull_Puller {
 		}
 
 		if ( ! $dry && ! $state['done'] && ! self::lock_renew( $state['lock'] ) ) {
-			return new WP_Error( 'livepull_locked', 'This pull was stopped because another pull or copy took over. Everything up to the last finished batch is kept.' );
+			return new WP_Error(
+				'livepull_locked',
+				__( 'This pull was stopped because another pull or copy took over. Everything up to the last finished batch is kept.', 'livepull' )
+			);
 		}
 		if ( $state['done'] ) {
 			$state['activity'] = 'Finished';
@@ -390,7 +440,14 @@ final class LivePull_Puller {
 		$file              = LivePull_Backup::create();
 		if ( is_wp_error( $file ) ) {
 			self::unlock( $state );
-			return new WP_Error( 'livepull_backup', 'Backup failed, so nothing was changed: ' . $file->get_error_message() );
+			return new WP_Error(
+				'livepull_backup',
+				sprintf(
+					/* translators: %s: error message */
+					__( 'Backup failed, so nothing was changed: %s', 'livepull' ),
+					$file->get_error_message()
+				)
+			);
 		}
 		$state['backup']      = false;
 		$state['backup_file'] = $file;
@@ -416,16 +473,12 @@ final class LivePull_Puller {
 		update_option( self::HELD, $h, false );
 	}
 
-	/**
-	 * Drop items this pull must not apply, holding them back for later: anything unticked in
-	 * the preview, and anything already held unless it was picked this time.
-	 */
+	/** Hold back anything unticked, or already held and not picked this time. */
 	private static function filter_chunk( array &$state, array $chunk ) {
 		// Optional kinds of content switched off on this site: skipped quietly.
 		$chunk = array_values( array_filter( $chunk, array( 'LivePull_Config', 'wanted' ) ) );
 		if ( $state['opts']['dry_run'] ) {
-			// A preview shows everything else, held-back items included. With --by, it marks what
-			// the pull would hold back because someone else changed it.
+			// Previews still show held items. With --by, mark what would be held.
 			if ( isset( $state['opts']['only_by'] ) ) {
 				foreach ( $chunk as $i => $item ) {
 					$chunk[ $i ]['_not_by'] = ! self::by_matches( $item, (string) $state['opts']['only_by'], $state );
@@ -457,10 +510,7 @@ final class LivePull_Puller {
 		return $keep;
 	}
 
-	/**
-	 * Whether this person changed the item on live (any of its editors; letter case, spacing and
-	 * HTML entities ignored). Notes every name seen, so the terminal can say who there was.
-	 */
+	/** Did this person change the item? Also notes every name seen, for the error message. */
 	private static function by_matches( array $item, $who, array &$state ) {
 		$norm  = function ( $s ) {
 			return strtolower( preg_replace( '/\s+/', ' ', trim( html_entity_decode( (string) $s, ENT_QUOTES, 'UTF-8' ) ) ) );
@@ -469,8 +519,7 @@ final class LivePull_Puller {
 		if ( ! empty( $item['by'] ) ) {
 			$names[] = $item['by'];
 		}
-		// An item this person edited counts as theirs for the whole pull, as in the pick list, even
-		// if someone else's later edit of it comes on a later page.
+		// Once theirs, theirs for the whole pull, even if someone else edits it on a later page.
 		$key = ( isset( $item['type'] ) ? $item['type'] : '' ) . ':' . ( isset( $item['sync_id'] ) ? $item['sync_id'] : '' );
 		$hit = ! empty( $state['by_keys'][ $key ] );
 		foreach ( $names as $n ) {
@@ -498,14 +547,17 @@ final class LivePull_Puller {
 
 	/** Preview: what this one item would do, for the pick list. */
 	private static function note_preview( array &$state, array $item, array $report ) {
-		$action = $report['conflicts'] ? 'conflict' : ( $report['created'] ? 'create' : ( $report['updated'] ? 'update' : ( $report['deleted'] ? 'delete' : '' ) ) );
+		$action = $report['conflicts']
+			? 'conflict'
+			: ( $report['created'] ? 'create' : ( $report['updated'] ? 'update' : ( $report['deleted'] ? 'delete' : '' ) ) );
 		if ( '' === $action ) {
 			return; // Nothing would change.
 		}
 		$d               = LivePull_Importer::describe( $item );
-		// Already here (same file, or same page/term slug) but not linked yet: the pull links
-		// the two instead of copying it again, so say so rather than listing it as new.
-		if ( in_array( $action, array( 'create', 'update' ), true ) && ! empty( $report['matched'] ) && in_array( $d['key'], $report['matched'], true ) ) {
+		// It'll be linked to the one already here, so don't list it as new.
+		if ( in_array( $action, array( 'create', 'update' ), true )
+			&& ! empty( $report['matched'] )
+			&& in_array( $d['key'], $report['matched'], true ) ) {
 			$action = 'match';
 		}
 		$d['action']     = $action;
@@ -524,15 +576,12 @@ final class LivePull_Puller {
 		$state['preview'][ $d['key'] ] = $d;
 	}
 
-	/* ------------------------------------------------------------------ Lock
-	 *
-	 * One pull or copy at a time. The lock is a row in the options table claimed with a
-	 * single INSERT, so two runs can't both get it. Each run holds its own token and renews
-	 * the lock as it goes; a run that finds the lock gone or taken stops at its next step.
-	 * A lock nobody has renewed for 15 minutes counts as abandoned.
-	 */
+	/* ------------------------------------------------------------------ Lock */
 
-	const LOCK_STALE = 900;  // Abandoned after 15 minutes without a sign of life.
+	// The lock is an options row claimed with a single INSERT, so only one run can get it.
+	// Runs renew it as they go, and stop if it's been taken.
+
+	const LOCK_STALE = 900;  // 15 minutes without being renewed.
 	const LOCK_QUIET = 180;  // "Unlock" is only allowed once a run has been quiet this long.
 
 	/** The lock row as stored (raw) and read (parsed), straight from the database. */
@@ -553,20 +602,26 @@ final class LivePull_Puller {
 		return $v;
 	}
 
-	/**
-	 * Every change below is "compare and swap": it only applies if the row still holds exactly
-	 * what was checked, so a takeover that lands in between is never overwritten or deleted.
-	 */
+	/** Only update the row if it still holds what we read, in case another run got there first. */
 	private static function lock_swap( $raw, $new ) {
 		global $wpdb;
 		if ( null === $new ) {
 			$n = $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", self::LOCK, $raw ) );
 		} elseif ( null === $raw ) {
-			$n = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", self::LOCK, $new ) );
+			$n = $wpdb->query(
+				$wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+				self::LOCK,
+				$new )
+			);
 		} elseif ( $raw === $new ) {
 			return true; // Renewed twice in the same second: nothing to change.
 		} else {
-			$n = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", $new, self::LOCK, $raw ) );
+			$n = $wpdb->query(
+				$wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
+				$new,
+				self::LOCK,
+				$raw )
+			);
 		}
 		wp_cache_delete( self::LOCK, 'options' );
 		return 1 === (int) $n;
@@ -610,9 +665,7 @@ final class LivePull_Puller {
 	}
 
 	/**
-	 * Stop a pull (admin Stop / Unlock). Your own run stops straight away. Someone else's
-	 * run (a scheduled pull, the terminal, another tab) is only unlocked once it has gone
-	 * quiet, so a pull that is really running is never doubled up.
+	 * Stop a pull. Someone else's can only be unlocked once it's gone quiet.
 	 *
 	 * @return true|WP_Error
 	 */
@@ -716,7 +769,7 @@ final class LivePull_Puller {
 	}
 
 	/**
-	 * Who changed a conflicted item on live and when, in words ('' if live didn't say).
+	 * "Changed by … on …" for a conflict, or '' if live didn't say.
 	 *
 	 * @param array $c Stored conflict (or LivePull_Importer::who_changed()).
 	 * @return string
@@ -726,8 +779,15 @@ final class LivePull_Puller {
 		$at   = ! empty( $c['at'] ) ? wp_date( 'j M Y, H:i', (int) $c['at'] ) : '';
 		$gone = ! empty( $c['gone'] );
 		if ( $by && $at ) {
-			/* translators: 1: person's name, 2: date and time */
-			$text = sprintf( $gone ? __( 'Deleted on live by %1$s on %2$s.', 'livepull' ) : __( 'Last changed on live by %1$s on %2$s.', 'livepull' ), $by, $at );
+			$text = sprintf(
+				$gone
+					/* translators: 1: person's name, 2: date and time */
+					? __( 'Deleted on live by %1$s on %2$s.', 'livepull' )
+					/* translators: 1: person's name, 2: date and time */
+					: __( 'Last changed on live by %1$s on %2$s.', 'livepull' ),
+				$by,
+				$at
+			);
 		} elseif ( $by ) {
 			/* translators: %s: person's name */
 			$text = sprintf( $gone ? __( 'Deleted on live by %s.', 'livepull' ) : __( 'Last changed on live by %s.', 'livepull' ), $by );
@@ -752,19 +812,19 @@ final class LivePull_Puller {
 	}
 
 	/**
-	 * Use live's version of several items at once (a menu and its links), with one backup.
+	 * Use live's version of several items (a menu and its links) with one backup.
 	 *
 	 * @param string[] $keys
 	 */
 	public static function take_many( array $keys ) {
 		$keys = array_values( array_unique( array_map( 'strval', $keys ) ) );
 		if ( ! $keys ) {
-			return new WP_Error( 'livepull_bad_key', 'Unknown item.' );
+			return new WP_Error( 'livepull_bad_key', __( 'Unknown item.', 'livepull' ) );
 		}
 		foreach ( $keys as $key ) {
 			list( $kind, $sid ) = array_pad( explode( ':', $key, 2 ), 2, '' );
 			if ( ! in_array( $kind, array( 'post', 'term', 'option', 'comment' ), true ) || ! preg_match( '/^[a-f0-9]{32}$/', $sid ) ) {
-				return new WP_Error( 'livepull_bad_key', 'Unknown item.' );
+				return new WP_Error( 'livepull_bad_key', __( 'Unknown item.', 'livepull' ) );
 			}
 		}
 		$notices = array();
@@ -777,13 +837,20 @@ final class LivePull_Puller {
 			list( $kind, $sid ) = explode( ':', $key, 2 );
 			$obj = self::client()->get( 'object', array( 'type' => $kind, 'id' => $sid ) );
 			if ( is_wp_error( $obj ) ) {
-				return new WP_Error( 'livepull_gone', 'Could not fetch it from live (' . $obj->get_error_message() . '). If it was deleted on live, delete it here too, then choose "Keep mine" to dismiss.' );
+				return new WP_Error(
+					'livepull_gone',
+					sprintf(
+						/* translators: %s: error message */
+						__( 'Could not fetch it from live (%s). If it was deleted on live, delete it here too, then choose "Keep mine" to dismiss.', 'livepull' ),
+						$obj->get_error_message()
+					)
+				);
 			}
 			$objs[] = $obj;
 		}
 		$lock = self::lock_acquire( 'take' );
 		if ( '' === $lock ) {
-			return new WP_Error( 'livepull_locked', 'A pull or copy is running. Try again when it has finished.' );
+			return new WP_Error( 'livepull_locked', __( 'A pull or copy is running. Try again when it has finished.', 'livepull' ) );
 		}
 		$file = LivePull_Backup::create();
 		if ( is_wp_error( $file ) ) {
@@ -803,9 +870,8 @@ final class LivePull_Puller {
 	}
 
 	/**
-	 * Live's version and this site's version of one item, field by field, for the side-by-side
-	 * view of a conflict. Live's addresses are switched to this site's first, so only real
-	 * differences show.
+	 * Live's and this site's version of an item, field by field. URLs are localised first so
+	 * they don't show as differences.
 	 *
 	 * @param string $key Item key.
 	 * @param string $who Set to who last changed it on live and when, in words.
@@ -816,7 +882,7 @@ final class LivePull_Puller {
 		$who    = isset( $stored[ $key ] ) ? self::who_when( (array) $stored[ $key ] ) : '';
 		list( $kind, $sid ) = array_pad( explode( ':', (string) $key, 2 ), 2, '' );
 		if ( ! in_array( $kind, array( 'post', 'term', 'option', 'comment' ), true ) || ! preg_match( '/^[a-f0-9]{32}$/', $sid ) ) {
-			return new WP_Error( 'livepull_bad_key', 'Unknown item.' );
+			return new WP_Error( 'livepull_bad_key', __( 'Unknown item.', 'livepull' ) );
 		}
 		$notices = array();
 		$remote  = self::connect( $notices, true );
@@ -825,7 +891,10 @@ final class LivePull_Puller {
 		}
 		$obj = self::client()->get( 'object', array( 'type' => $kind, 'id' => $sid ) );
 		if ( is_wp_error( $obj ) ) {
-			return new WP_Error( 'livepull_gone', 'It no longer exists on live, so there is nothing to compare.' . ( $who ? ' ' . $who : '' ) . ' Choose "Keep mine" to keep this site\'s version.' );
+			return new WP_Error(
+				'livepull_gone',
+				'It no longer exists on live, so there is nothing to compare.' . ( $who ? ' ' . $who : '' ) . ' Choose "Keep mine" to keep this site\'s version.'
+			);
 		}
 		if ( ! empty( $obj['last_change'] ) ) { // As it is on live right now, not when it was last checked.
 			$who = self::who_when( LivePull_Importer::who_changed( $obj ) );
@@ -881,14 +950,17 @@ final class LivePull_Puller {
 			$add( __( 'Comment', 'livepull' ), $loc( $o['comment_content'] ), $c ? $c->comment_content : '' );
 		} else {
 			$name = isset( $obj['option']['name'] ) ? (string) $obj['option']['name'] : '';
-			// Only settings LivePull pulls, matching the item asked for: never any other option
-			// (and never credentials, see LivePull_Config::option_forbidden()).
+			// Only options we pull, and only the one that was asked for.
 			if ( '' === $name || ! LivePull_Config::option_allowed( $name ) || LivePull_Config::option_sid( $name ) !== $sid ) {
-				return new WP_Error( 'livepull_bad_key', 'Unknown item.' );
+				return new WP_Error( 'livepull_bad_key', __( 'Unknown item.', 'livepull' ) );
 			}
 			$live  = $loc( LivePull_Payload::unserialize( $obj['option']['value'] ) );
 			$local = get_option( $name ); // Only reached for a setting option_allowed() approved above.
-			$add( $name, is_scalar( $live ) ? $live : wp_json_encode( $live, JSON_PRETTY_PRINT ), is_scalar( $local ) ? $local : wp_json_encode( $local, JSON_PRETTY_PRINT ) );
+			$add(
+				$name,
+				is_scalar( $live ) ? $live : wp_json_encode( $live, JSON_PRETTY_PRINT ),
+				is_scalar( $local ) ? $local : wp_json_encode( $local, JSON_PRETTY_PRINT )
+			);
 		}
 		return $rows;
 	}
@@ -896,8 +968,8 @@ final class LivePull_Puller {
 	const KEPT = 'livepull_kept';
 
 	/**
-	 * "Keep mine". Remembered until the next real pull has gone past that change on live, so
-	 * deciding before pulling (straight after a check) doesn't bring the same conflict back.
+	 * "Keep mine". Remembered until a pull has passed that change, or it would come straight
+	 * back.
 	 */
 	public static function keep( $key ) {
 		self::forget_conflict( $key );

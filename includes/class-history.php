@@ -1,7 +1,6 @@
 <?php
 /**
- * Pull history: a short record of every pull, copy and restore on this site, so you can see
- * what came across when, and what was skipped or held back.
+ * Record of recent pulls, copies and restores.
  *
  * @package LivePull
  */

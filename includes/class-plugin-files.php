@@ -1,12 +1,9 @@
 <?php
 /**
- * Plugin files from live: for plugins that don't come from WordPress.org (premium, custom, or a
- * version WordPress.org no longer has), staging can take live's own copy of the plugin, after an
- * administrator approves it on live with one click. Only over https (or between sites on this
- * computer), and only with LivePull's connection key plus that approval.
+ * Sends plugin files from live, for plugins that aren't on WordPress.org.
  *
- * Not part of the WordPress.org edition (the build leaves this file out): there, such plugins are
- * listed but have to be updated by hand.
+ * Needs https (or two local sites) and an admin's approval on live. Not included in the
+ * WordPress.org build.
  *
  * @package LivePull
  */
@@ -21,26 +18,39 @@ final class LivePull_Plugin_Files {
 	/* ================================================================ Live side */
 
 	/**
-	 * GET /plugin-zip: one plugin's files as a zip, streamed to the asking site. Needs the
-	 * connection key and a plugin-files grant (approved by an administrator on live).
+	 * GET /plugin-zip: send one plugin as a zip. Needs a plugin-files grant.
 	 *
 	 * @param WP_REST_Request $r Request.
 	 * @return WP_Error|void Sends the file and exits.
 	 */
 	public static function rest_zip( WP_REST_Request $r ) {
 		if ( ! self::allowed() ) {
-			return new WP_Error( 'livepull_plugin_files_off', 'Sending plugin files is switched off on live (LIVEPULL_ALLOW_PLUGIN_FILES in its wp-config.php).', array( 'status' => 403 ) );
+			return new WP_Error(
+				'livepull_plugin_files_off',
+				__( 'Sending plugin files is switched off on live (LIVEPULL_ALLOW_PLUGIN_FILES in its wp-config.php).', 'livepull' ),
+				array( 'status' => 403 )
+			);
 		}
 		if ( ! self::accept_grant( (string) $r->get_header( 'x-livepull-plugin-files' ) ) ) {
-			return new WP_Error( 'livepull_plugin_grant', 'Sending plugin files needs approval on live. Start again from the Plugins tab on your local site.', array( 'status' => 403 ) );
+			return new WP_Error(
+				'livepull_plugin_grant',
+				__( 'Sending plugin files needs approval on live. Start again from the Plugins tab on your local site.', 'livepull' ),
+				array( 'status' => 403 )
+			);
 		}
 		$file = (string) $r['plugin'];
 		$all  = LivePull_Plugins::installed();
-		if ( ! LivePull_Plugins::valid_file( $file ) || ! isset( $all[ $file ] ) || ( LivePull_Plugins::is_mu( $file ) && LivePull_Plugins::host_mu( $file ) ) ) {
-			return new WP_Error( 'livepull_plugin_unknown', 'That plugin isn\'t installed on live.', array( 'status' => 404 ) );
+		if ( ! LivePull_Plugins::valid_file( $file )
+			|| ! isset( $all[ $file ] )
+			|| ( LivePull_Plugins::is_mu( $file ) && LivePull_Plugins::host_mu( $file ) ) ) {
+			return new WP_Error( 'livepull_plugin_unknown', __( 'That plugin isn\'t installed on live.', 'livepull' ), array( 'status' => 404 ) );
 		}
 		if ( ! class_exists( 'ZipArchive' ) ) {
-			return new WP_Error( 'livepull_plugin_zip', 'The live server can\'t make zip files (its PHP has no zip extension).', array( 'status' => 500 ) );
+			return new WP_Error(
+				'livepull_plugin_zip',
+				__( 'The live server can\'t make zip files (its PHP has no zip extension).', 'livepull' ),
+				array( 'status' => 500 )
+			);
 		}
 		$out_dir = LivePull_Config::work_dir( 'plugin-out' );
 		foreach ( (array) glob( $out_dir . '/*.zip' ) as $old ) {
@@ -77,11 +87,8 @@ final class LivePull_Plugin_Files {
 	}
 
 	/**
-	 * Files never sent with a plugin. Code (.php) is always sent, so the plugin works; what's left
-	 * out is version control, dependencies being built, and files that hold data or secrets rather
-	 * than code: logs, database dumps, site backups, .env and key files, and anything other than
-	 * PHP in a data folder at the top of the plugin (backups, cache, logs, tmp, exports, storage,
-	 * uploads), where some plugins keep exports and backups.
+	 * Files to leave out of the zip: version control, logs, dumps, backups, keys, and
+	 * anything but PHP in a data folder.
 	 *
 	 * @param string $rel Path inside the plugin folder.
 	 * @return bool
@@ -101,7 +108,14 @@ final class LivePull_Plugin_Files {
 		} elseif ( preg_match( '/\.(log|sql|sql\.gz|sql\.zip|wpress|dump|bak|pem|key|p12|pfx)$/', $name ) ) {
 			$skip = true;
 		} else {
-			$skip = $dirs && in_array( $dirs[0], array( 'backup', 'backups', 'cache', 'caches', 'log', 'logs', 'tmp', 'temp', 'export', 'exports', 'storage', 'uploads' ), true );
+			$skip = $dirs && in_array(
+				$dirs[0],
+				array(
+					'backup', 'backups', 'cache', 'caches', 'log', 'logs', 'tmp', 'temp', 'export', 'exports',
+					'storage', 'uploads',
+				),
+				true
+			);
 		}
 		return (bool) apply_filters( 'livepull_plugin_file_left_out', $skip, $rel );
 	}
@@ -112,7 +126,7 @@ final class LivePull_Plugin_Files {
 	}
 
 	/**
-	 * Issue a one-hour plugin-files grant (after an administrator approved it) and return its code.
+	 * Issue a one-hour grant and return its code.
 	 *
 	 * @return string
 	 */
@@ -128,7 +142,7 @@ final class LivePull_Plugin_Files {
 	}
 
 	/**
-	 * Whether this is the current, unexpired plugin-files grant.
+	 * Is this the current grant?
 	 *
 	 * @param string $token Code sent by the asking site.
 	 * @return bool
@@ -143,7 +157,7 @@ final class LivePull_Plugin_Files {
 	/* ============================================================ Local side */
 
 	/**
-	 * Download live's copy of one plugin to $dest.
+	 * Download one plugin from live to $dest.
 	 *
 	 * @param string $file  Plugin file.
 	 * @param string $name  Plugin name (for messages).
@@ -153,15 +167,24 @@ final class LivePull_Plugin_Files {
 	 */
 	public static function fetch( $file, $name, $grant, $dest ) {
 		if ( '' === (string) $grant ) {
-			/* translators: %s: plugin name */
-			return new WP_Error( 'livepull_plugin_needs_approval', sprintf( __( '%s has to come from live\'s own files, which needs approval on live first.', 'livepull' ), $name ) );
+			return new WP_Error(
+				'livepull_plugin_needs_approval',
+				/* translators: %s: plugin name */
+				sprintf( __( '%s has to come from live\'s own files, which needs approval on live first.', 'livepull' ), $name )
+			);
 		}
 		$remote = LivePull_Config::remote();
 		if ( 'https' !== strtolower( (string) wp_parse_url( $remote, PHP_URL_SCHEME ) ) && ! LivePull_Client::local_host( $remote ) ) {
-			return new WP_Error( 'livepull_plugin_https', __( 'Plugin code is only taken from live over a secure (https) connection. Connect to live\'s https address, or update this plugin by hand.', 'livepull' ) );
+			return new WP_Error(
+				'livepull_plugin_https',
+				__( 'Plugin code is only taken from live over a secure (https) connection. Connect to live\'s https address, or update this plugin by hand.', 'livepull' )
+			);
 		}
 		if ( defined( 'LIVEPULL_SSL_VERIFY' ) && ! LIVEPULL_SSL_VERIFY && ! LivePull_Client::local_host( $remote ) ) {
-			return new WP_Error( 'livepull_plugin_https', __( 'Plugin code isn\'t taken from live while certificate checks are off (LIVEPULL_SSL_VERIFY in wp-config.php). Update this plugin by hand.', 'livepull' ) );
+			return new WP_Error(
+				'livepull_plugin_https',
+				__( 'Plugin code isn\'t taken from live while certificate checks are off (LIVEPULL_SSL_VERIFY in wp-config.php). Update this plugin by hand.', 'livepull' )
+			);
 		}
 		return LivePull_Puller::client()->with_header( 'X-LivePull-Plugin-Files', (string) $grant )->get_file( 'plugin-zip', array( 'plugin' => $file ), $dest );
 	}

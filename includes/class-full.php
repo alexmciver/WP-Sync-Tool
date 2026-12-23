@@ -1,15 +1,12 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-// LivePull's job is moving content between databases, so it reads and writes tables directly
-// (always through $wpdb with prepared values). Results are never cached on purpose: each read
-// must see the database as it is right now.
+// Direct queries on purpose, and nothing here should be cached.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
 /**
- * Search-replace inside values that may be PHP-serialized (any depth, including serialized
- * strings inside serialized data), recalculating string lengths so nothing gets corrupted.
- * Never unserializes, so no plugin classes are needed and nothing is executed.
+ * Search-replace that copes with serialized data (including nested) by fixing the string
+ * lengths, without unserializing anything.
  */
 final class LivePull_Serial {
 
@@ -29,9 +26,8 @@ final class LivePull_Serial {
 	}
 
 	/**
-	 * Replace URLs/paths in plain text, only where each one ends: "https://site.co" changes in
-	 * "https://site.co/page" or "https://site.co" but not in "https://site.co.uk" or
-	 * "https://site.co:8080". One pass, longest match first, so nothing is replaced twice.
+	 * Replace URLs only where they end, so "https://site.co" doesn't match
+	 * "https://site.co.uk". One pass, longest first.
 	 */
 	public static function text( $value, array $from, array $to ) {
 		if ( ! is_string( $value ) || '' === $value || ! $from ) {
@@ -123,18 +119,14 @@ final class LivePull_Serial {
 }
 
 /**
- * "Copy everything from live": a full copy of live's database and uploads into this site.
+ * Copy everything: replaces this site's database and uploads with live's.
  *
- * Live side: read-only endpoints listing tables, rows and upload files (key-protected,
- * can be switched off on live's LivePull screen).
+ * 1. Back up this database.
+ * 2. Load live's tables into temporary ones, with URLs, paths and prefix rewritten.
+ * 3. Download new and changed uploads.
+ * 4. Swap the tables in and restore this site's URL and connection.
  *
- * Local side: a resumable, time-budgeted job.
- *   1. Back up this whole database.
- *   2. Load every live table into temporary tables (URLs, paths and table prefix rewritten).
- *   3. Download missing/changed files from live's uploads folder.
- *   4. Swap the temporary tables in at once, then restore this site's URL, its LivePull
- *      connection and "discourage search engines", and mark the database as a fresh copy.
- * Nothing on this site changes until step 4, so stopping part-way is harmless.
+ * Runs in steps and can resume. Nothing changes here before step 4.
  */
 final class LivePull_Full {
 
@@ -143,11 +135,7 @@ final class LivePull_Full {
 
 	/* ============================================================== Live side */
 
-	/**
-	 * Full copies hand over the whole database (users, settings, API keys in plugin settings),
-	 * so they're off unless an administrator on live has issued a one-hour, one-use grant.
-	 * (LIVEPULL_ALLOW_FULL_COPY in wp-config.php still forces them on, without a grant code.)
-	 */
+	/** Off unless an admin on live has issued a grant, or LIVEPULL_ALLOW_FULL_COPY is set. */
 	public static function allowed() {
 		if ( defined( 'LIVEPULL_ALLOW_FULL_COPY' ) ) {
 			return (bool) LIVEPULL_ALLOW_FULL_COPY;
@@ -169,8 +157,7 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * Issue a new one-hour, one-use grant and return the code to paste on the local site.
-	 * Any earlier grant stops working.
+	 * Issue a new grant, replacing any earlier one, and return its code.
 	 *
 	 * @return string
 	 */
@@ -200,7 +187,7 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * Whether this grant code is the current, unexpired, unused one (or wp-config forces copies on).
+	 * Is this the current grant code?
 	 *
 	 * @param string $token The code from live.
 	 * @return bool
@@ -229,14 +216,18 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * Record that a copy finished, so History on live shows it, and this grant cannot be reused.
+	 * Record the copy in History and use up the grant.
 	 *
 	 * @param WP_REST_Request $r Incoming request (for the source site header).
 	 * @return array
 	 */
 	public static function rest_done( WP_REST_Request $r ) {
 		if ( ! self::allowed() || ! self::accept_token( (string) $r->get_header( 'x-livepull-full-copy' ) ) ) {
-			return new WP_Error( 'livepull_full_token', 'That grant code is not valid (it may have expired or already been used).', array( 'status' => 403 ) );
+			return new WP_Error(
+				'livepull_full_token',
+				__( 'That grant code is not valid (it may have expired or already been used).', 'livepull' ),
+				array( 'status' => 403 )
+			);
 		}
 		self::consume();
 		$site = (string) $r->get_header( 'X-LivePull-Site' );
@@ -263,9 +254,8 @@ final class LivePull_Full {
 	const REQUEST_TTL = 15 * MINUTE_IN_SECONDS;
 
 	/**
-	 * A connected site asks for plugin files (Plugins tab). Nothing is allowed yet: an administrator
-	 * on live has to approve it on the LivePull screen (the returned link). Only one request waits at
-	 * a time. Copy everything doesn't use this: it needs a grant code made on live.
+	 * The other site wants plugin files. Holds the request until an admin approves it, one
+	 * at a time.
 	 *
 	 * @param WP_REST_Request $r Incoming request (connection key already checked).
 	 * @return array|WP_Error
@@ -273,10 +263,18 @@ final class LivePull_Full {
 	public static function rest_request( WP_REST_Request $r ) {
 		$purpose = 'plugins';
 		if ( 'plugins' !== (string) $r['purpose'] ) {
-			return new WP_Error( 'livepull_full_request', 'Copy everything needs a grant code: on live, open LivePull and click "Allow for 1 hour" under "Copy everything from this site", then paste the code on your local site.', array( 'status' => 400 ) );
+			return new WP_Error(
+				'livepull_full_request',
+				__( 'Copy everything needs a grant code: on live, open LivePull and click "Allow for 1 hour" under "Copy everything from this site", then paste the code on your local site.', 'livepull' ),
+				array( 'status' => 400 )
+			);
 		}
 		if ( ! LivePull_Plugins::files_from_live() || ! LivePull_Plugin_Files::allowed() ) {
-			return new WP_Error( 'livepull_plugin_files_off', 'Live can\'t send plugin files (switched off with LIVEPULL_ALLOW_PLUGIN_FILES in its wp-config.php, or it\'s the WordPress.org version of LivePull).', array( 'status' => 403 ) );
+			return new WP_Error(
+				'livepull_plugin_files_off',
+				__( 'Live can\'t send plugin files (switched off with LIVEPULL_ALLOW_PLUGIN_FILES in its wp-config.php, or it\'s the WordPress.org version of LivePull).', 'livepull' ),
+				array( 'status' => 403 )
+			);
 		}
 		$id   = wp_generate_password( 32, false );
 		$site = esc_url_raw( substr( (string) $r['site'], 0, 200 ) );
@@ -301,8 +299,7 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * The asking site checks whether its request was approved. Once approved, it gets a fresh
-	 * one-hour, one-use grant code, once; the request is then finished.
+	 * Has the request been approved? Hands over the grant code once.
 	 *
 	 * @param WP_REST_Request $r Incoming request (connection key already checked).
 	 * @return array
@@ -332,7 +329,7 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * The waiting request with this ID, if any (the ID is checked against its stored hash).
+	 * The waiting request with this ID.
 	 *
 	 * @param string $id Request ID from the asking site or the approval link.
 	 * @return array|null
@@ -347,8 +344,7 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * An administrator on live approves or declines the waiting request (caller checks capability
-	 * and nonce). Approval only lets the asking site collect one grant code, once.
+	 * Approve or decline the waiting request. The caller checks capability and nonce.
 	 *
 	 * @param string $id      Request ID from the approval link.
 	 * @param bool   $approve True to approve, false to decline.
@@ -377,7 +373,7 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * The current grant, or null if none has been issued (legacy "always"/timestamp values do not count).
+	 * The current grant. Old "always" and timestamp values don't count.
 	 *
 	 * @return array|null
 	 */
@@ -396,14 +392,10 @@ final class LivePull_Full {
 		) );
 	}
 
-	/*
-	 * One site of a multisite network: only its own tables, uploads and people are copied. The
-	 * users tables are shared by the whole network, so they're narrowed down to this site's people.
-	 */
+	// On a network only this site's tables, uploads and people are copied.
 
 	/**
-	 * The full name of a table that belongs in a copy of this site, or '' if it doesn't (another
-	 * site's table, or one that belongs to the network as a whole).
+	 * Full table name, or '' if it isn't part of this site.
 	 *
 	 * @param string $name Table name without this site's prefix.
 	 * @return string
@@ -414,7 +406,8 @@ final class LivePull_Full {
 			if ( self::is_shared_users( $name ) ) {
 				return $wpdb->$name;
 			}
-			if ( $wpdb->prefix === $wpdb->base_prefix && ( preg_match( '/^\d+_/', $name ) || in_array( $name, array_merge( $wpdb->ms_global_tables, array( 'sitecategories' ) ), true ) ) ) {
+			if ( $wpdb->prefix === $wpdb->base_prefix
+				&& ( preg_match( '/^\d+_/', $name ) || in_array( $name, array_merge( $wpdb->ms_global_tables, array( 'sitecategories' ) ), true ) ) ) {
 				return '';
 			}
 		}
@@ -427,9 +420,8 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * Network administrators who need an administrator role in the copy, because they have none on
-	 * this site itself: whoever made the grant code, or all of them if this site has no
-	 * administrator of its own. Otherwise nobody could log in to the copy.
+	 * Network admins to make administrators in the copy: whoever made the grant, or all of
+	 * them if this site has no admin of its own. Otherwise nobody could log in.
 	 *
 	 * @return int[]
 	 */
@@ -457,15 +449,18 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * Which rows of the shared users table (as "u") are this site's people, as SQL: everyone with
-	 * a role here, everyone whose name is on its content, and any network administrator the copy
-	 * needs. Checked person by person with the tables' own indexes, so big networks stay quick.
+	 * SQL to pick this site's people from the shared users table ("u"): anyone with a role or
+	 * content here, plus any network admin the copy needs.
 	 *
 	 * @return string
 	 */
 	private static function site_people_sql() {
 		global $wpdb;
-		$sql = $wpdb->prepare( 'EXISTS ( SELECT 1 FROM %i m WHERE m.user_id = u.ID AND m.meta_key = %s )', $wpdb->usermeta, $wpdb->prefix . 'capabilities' )
+		$sql = $wpdb->prepare(
+			'EXISTS ( SELECT 1 FROM %i m WHERE m.user_id = u.ID AND m.meta_key = %s )',
+			$wpdb->usermeta,
+			$wpdb->prefix . 'capabilities'
+		)
 			. $wpdb->prepare( ' OR EXISTS ( SELECT 1 FROM %i p WHERE p.post_author = u.ID AND p.post_type <> %s )', $wpdb->posts, 'revision' );
 		foreach ( self::network_admins_needed() as $id ) {
 			$sql .= $wpdb->prepare( ' OR u.ID = %d', $id );
@@ -480,21 +475,26 @@ final class LivePull_Full {
 		if ( 'users' === $name ) {
 			return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i u WHERE ', $wpdb->users ) . self::site_people_sql() );
 		}
-		return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i um INNER JOIN %i u ON u.ID = um.user_id WHERE ', $wpdb->usermeta, $wpdb->users ) . self::site_people_sql() );
+		return (int) $wpdb->get_var( $wpdb->prepare(
+			'SELECT COUNT(*) FROM %i um INNER JOIN %i u ON u.ID = um.user_id WHERE ',
+			$wpdb->usermeta,
+			$wpdb->users
+		) . self::site_people_sql() );
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 	}
 
 	/**
-	 * Whether someone's whole account goes with the copy (so they can log in to it), or only their
-	 * name. Only the name for people with no role on this site, and for network administrators other
-	 * than the one who made the grant code: a site's own administrator can make a code, and must
-	 * never get a network administrator's login that way.
+	 * Can this person's login go in the copy, or just their name?
+	 *
+	 * A site admin can make a grant code, so they mustn't be able to use it to get a network
+	 * admin's password hash.
 	 */
 	private static function sends_account( $user ) {
 		global $wpdb;
 		if ( is_super_admin( $user ) ) {
 			$grant = self::grant_state();
-			return ( defined( 'LIVEPULL_ALLOW_FULL_COPY' ) && LIVEPULL_ALLOW_FULL_COPY ) || ( $grant && ! empty( $grant['by'] ) && (int) $grant['by'] === (int) $user );
+			return ( defined( 'LIVEPULL_ALLOW_FULL_COPY' ) && LIVEPULL_ALLOW_FULL_COPY )
+				|| ( $grant && ! empty( $grant['by'] ) && (int) $grant['by'] === (int) $user );
 		}
 		return metadata_exists( 'user', $user, $wpdb->prefix . 'capabilities' );
 	}
@@ -507,7 +507,18 @@ final class LivePull_Full {
 			return false;
 		}
 		if ( ! $account ) {
-			return in_array( $key, array( 'nickname', 'first_name', 'last_name', 'description', $wpdb->prefix . 'capabilities', $wpdb->prefix . 'user_level' ), true );
+			return in_array(
+				$key,
+				array(
+					'nickname',
+					'first_name',
+					'last_name',
+					'description',
+					$wpdb->prefix . 'capabilities',
+					$wpdb->prefix . 'user_level',
+				),
+				true
+			);
 		}
 		if ( $wpdb->prefix === $wpdb->base_prefix ) {
 			return ! preg_match( '/^' . preg_quote( $wpdb->base_prefix, '/' ) . '\d+_/', $key ); // Another site's.
@@ -516,8 +527,7 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * One page of a shared users table: only this site's people. Both tables page by person (the
-	 * cursor is the last user ID sent), so someone's settings are never split over two pages.
+	 * One page of a shared users table. Pages by user ID so nobody's meta is split.
 	 *
 	 * @param string $name   'users' or 'usermeta'.
 	 * @param int    $cursor Last user ID already sent.
@@ -531,12 +541,16 @@ final class LivePull_Full {
 		$most   = 'users' === $name ? $limit : min( 200, $limit );
 		// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- every part is prepared.
 		$people = $wpdb->get_results(
-			$wpdb->prepare( 'SELECT u.* FROM %i u WHERE u.ID > %d AND ', $wpdb->users, $cursor ) . self::site_people_sql() . $wpdb->prepare( ' ORDER BY u.ID ASC LIMIT %d', $most ),
+			$wpdb->prepare(
+				'SELECT u.* FROM %i u WHERE u.ID > %d AND ',
+				$wpdb->users,
+				$cursor
+			) . self::site_people_sql() . $wpdb->prepare( ' ORDER BY u.ID ASC LIMIT %d', $most ),
 			ARRAY_A
 		);
 		// phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 		if ( $wpdb->last_error ) {
-			return new WP_Error( 'livepull_people', 'Live could not read the list of this site\'s users.', array( 'status' => 500 ) );
+			return new WP_Error( 'livepull_people', __( 'Live could not read the list of this site\'s users.', 'livepull' ), array( 'status' => 500 ) );
 		}
 		update_meta_cache( 'user', wp_list_pluck( $people, 'ID' ) );
 		$top   = 'usermeta' === $name && $admins ? (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(umeta_id) FROM %i', $wpdb->usermeta ) ) : 0;
@@ -558,7 +572,10 @@ final class LivePull_Full {
 				$rows[] = $u;
 			} else {
 				$has_role = false;
-				foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE user_id = %d ORDER BY umeta_id ASC', $wpdb->usermeta, $id ), ARRAY_A ) as $m ) {
+				foreach ( $wpdb->get_results(
+					$wpdb->prepare( 'SELECT * FROM %i WHERE user_id = %d ORDER BY umeta_id ASC', $wpdb->usermeta, $id ),
+					ARRAY_A
+				) as $m ) {
 					if ( ! self::sends_user_setting( (string) $m['meta_key'], $account ) ) {
 						continue;
 					}
@@ -657,17 +674,14 @@ final class LivePull_Full {
 		return array( 'prefix' => $wpdb->prefix, 'tables' => $out );
 	}
 
-	/**
-	 * Rows of one table. Single-column numeric primary keys page by key (fast on big
-	 * tables); others page by offset. Stops at ~2 MB so responses stay small.
-	 */
+	/** Rows of one table, paged by primary key where possible. Stops at about 2 MB. */
 	public static function rest_rows( WP_REST_Request $r ) {
 		global $wpdb;
 		$name  = preg_replace( '/[^A-Za-z0-9_]/', '', (string) $r['table'] );
 		$full  = self::site_table( $name );
 		$limit = max( 1, min( 2000, (int) $r['limit'] ) );
 		if ( '' === $name || '' === $full || $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $full ) ) ) !== $full ) {
-			return new WP_Error( 'livepull_no_table', 'Unknown table.', array( 'status' => 404 ) );
+			return new WP_Error( 'livepull_no_table', __( 'Unknown table.', 'livepull' ), array( 'status' => 404 ) );
 		}
 		if ( self::is_shared_users( $name ) ) {
 			return self::people_rows( $name, (int) $r['cursor'], $limit );
@@ -689,8 +703,7 @@ final class LivePull_Full {
 		$consumed = 0;
 		foreach ( $rows as $row ) {
 			$consumed++;
-			// Logged-in sessions stay on live: copying them would let a copy of the database
-			// be used to hijack live logins.
+			// Leave sessions out, or a copy could be used to hijack live logins.
 			if ( 'usermeta' === $name && isset( $row['meta_key'] ) && 'session_tokens' === $row['meta_key'] ) {
 				$last = $row;
 				continue;
@@ -718,7 +731,14 @@ final class LivePull_Full {
 
 	/** Folders inside uploads that are caches or backups, not content. */
 	private static function skipped_dirs() {
-		return apply_filters( 'livepull_full_copy_skip_dirs', array( 'et-cache', 'cache', 'elementor/css', 'livepull-backups', 'backup', 'backups', 'ai1wm-backups', 'updraft', 'wp-staging', 'bb-plugin/cache', 'wc-logs', 'wpforms/cache', 'litespeed', 'sucuri', 'wflogs' ) );
+		return apply_filters(
+			'livepull_full_copy_skip_dirs',
+			array(
+				'et-cache', 'cache', 'elementor/css', 'livepull-backups', 'backup', 'backups', 'ai1wm-backups',
+				'updraft', 'wp-staging', 'bb-plugin/cache', 'wc-logs', 'wpforms/cache', 'litespeed', 'sucuri',
+				'wflogs',
+			)
+		);
 	}
 
 	public static function rest_files( WP_REST_Request $r ) {
@@ -729,10 +749,8 @@ final class LivePull_Full {
 		if ( ! is_dir( $base ) ) {
 			return array( 'files' => array(), 'next' => $offset, 'done' => true, 'baseurl' => $uploads['baseurl'] );
 		}
-		// The listing is written to a temporary file on the first page and read page by page
-		// after that, so even a huge media library never has to fit in memory.
-		// Each copy has its own listing (named by the token it sends), so two copies at once
-		// never share one, and a listing is never rebuilt part-way (that could change its order).
+		// List uploads to a temporary file and page through that, so a huge library doesn't have
+		// to fit in memory. Each copy gets its own list.
 		$token = preg_replace( '/[^A-Za-z0-9]/', '', (string) $r['token'] );
 		$lists = LivePull_Config::work_dir( 'lists' );
 		$index = $lists . '/files-' . md5( $base . '|' . LivePull_Config::secret() . '|' . $token ) . '.txt';
@@ -747,12 +765,20 @@ final class LivePull_Full {
 				return $total;
 			}
 		} elseif ( ! is_readable( $index ) ) {
-			return new WP_Error( 'livepull_listing_gone', 'The list of uploads on live has expired. Start the listing again.', array( 'status' => 410 ) );
+			return new WP_Error(
+				'livepull_listing_gone',
+				__( 'The list of uploads on live has expired. Start the listing again.', 'livepull' ),
+				array( 'status' => 410 )
+			);
 		}
 		// Plain line-by-line reading (SplFileObject::seek() returns the wrong line before PHP 8.0.1).
 		$fh = fopen( $index, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 		if ( ! $fh ) {
-			return new WP_Error( 'livepull_listing_gone', 'The list of uploads on live could not be read. Start the listing again.', array( 'status' => 410 ) );
+			return new WP_Error(
+				'livepull_listing_gone',
+				__( 'The list of uploads on live could not be read. Start the listing again.', 'livepull' ),
+				array( 'status' => 410 )
+			);
 		}
 		$total = (int) trim( (string) fgets( $fh ) ); // Then: how many files.
 		for ( $i = 0; $i < $offset && false !== fgets( $fh ); $i++ ) {
@@ -789,7 +815,7 @@ final class LivePull_Full {
 		$tmp  = $index . '.part';
 		$out  = fopen( $tmp, 'wb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 		if ( ! $out ) {
-			return new WP_Error( 'livepull_files', 'Could not write a temporary file listing on live.', array( 'status' => 500 ) );
+			return new WP_Error( 'livepull_files', __( 'Could not write a temporary file listing on live.', 'livepull' ), array( 'status' => 500 ) );
 		}
 		$count = 0;
 		// A network's main site: the other sites' uploads are in folders inside its own.
@@ -829,8 +855,8 @@ final class LivePull_Full {
 			wp_delete_file( $tmp );
 			return self::listing_error();
 		}
-		// Count goes first: write it, then the list. Every step is checked, and a listing that
-		// can't be written completely is deleted, so a short list is never mistaken for a whole one.
+		// Count first, then the list. Delete it if anything fails, so a short list can't pass
+		// for a full one.
 		$final = fopen( $index, 'wb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 		$in    = fopen( $tmp, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 		$head  = $count . "\n";
@@ -851,7 +877,7 @@ final class LivePull_Full {
 	}
 
 	private static function listing_error() {
-		return new WP_Error( 'livepull_files', 'Could not write the list of uploads on live (is its disk full?).', array( 'status' => 500 ) );
+		return new WP_Error( 'livepull_files', __( 'Could not write the list of uploads on live (is its disk full?).', 'livepull' ), array( 'status' => 500 ) );
 	}
 
 	/* ============================================================= Local side */
@@ -880,18 +906,21 @@ final class LivePull_Full {
 			return $remote;
 		}
 		if ( empty( $remote['full_copy'] ) ) {
-			return new WP_Error( 'livepull_full_off', 'Live needs to allow this copy first (it shares the whole database). 1) Open LivePull on live. 2) Under "Copy everything from this site", click "Allow for 1 hour". 3) Click Copy next to the grant code. 4) Paste it into "Grant code from live" here and try again. A code works for one copy, within the hour, so a used or expired code needs a new one. Nothing on this site was changed.' );
+			return new WP_Error(
+				'livepull_full_off',
+				__( 'Live needs to allow this copy first (it shares the whole database). 1) Open LivePull on live. 2) Under "Copy everything from this site", click "Allow for 1 hour". 3) Click Copy next to the grant code. 4) Paste it into "Grant code from live" here and try again. A code works for one copy, within the hour, so a used or expired code needs a new one. Nothing on this site was changed.', 'livepull' )
+			);
 		}
 		$list = self::client()->get( 'db-tables' );
 		if ( is_wp_error( $list ) ) {
 			return $list;
 		}
 		if ( ! self::resume_placing( 0 ) ) {
-			return new WP_Error( 'livepull_placing', 'Files from the last copy are still being moved into place. Try again in a moment.' );
+			return new WP_Error( 'livepull_placing', __( 'Files from the last copy are still being moved into place. Try again in a moment.', 'livepull' ) );
 		}
 		$lock = LivePull_Puller::lock_acquire( 'copy' );
 		if ( '' === $lock ) {
-			return new WP_Error( 'livepull_locked', 'A pull is running. Wait for it to finish, or cancel it.' );
+			return new WP_Error( 'livepull_locked', __( 'A pull is running. Wait for it to finish, or cancel it.', 'livepull' ) );
 		}
 		self::clear_cancel();
 		self::drop_temp_tables();
@@ -899,7 +928,14 @@ final class LivePull_Full {
 
 		// Settings that belong to THIS site and must survive the copy.
 		$keep = array();
-		$own  = array( 'siteurl', 'home', 'blog_public', 'livepull_block_tracking', 'livepull_hold_email', 'livepull_held_emails', 'livepull_copy_home', 'livepull_remote', 'livepull_remote_secret', 'livepull_secret', 'livepull_remote_url_style', 'livepull_history', 'livepull_schedule', 'livepull_groups', 'livepull_role', 'livepull_backup_suffix', 'livepull_push_remote', 'livepull_push_undone_since', 'livepull_push', 'livepull_pushes', 'livepull_full_copy_grant', 'livepull_stats_on', 'livepull_stats_id', 'livepull_stats_asked', 'livepull_stats_last' );
+		$own  = array(
+			'siteurl', 'home', 'blog_public', 'livepull_block_tracking', 'livepull_hold_email',
+			'livepull_held_emails', 'livepull_copy_home', 'livepull_remote', 'livepull_remote_secret',
+			'livepull_secret', 'livepull_remote_url_style', 'livepull_history', 'livepull_schedule',
+			'livepull_groups', 'livepull_role', 'livepull_backup_suffix', 'livepull_push_remote',
+			'livepull_push_undone_since', 'livepull_push', 'livepull_pushes', 'livepull_full_copy_grant',
+			'livepull_stats_on', 'livepull_stats_id', 'livepull_stats_asked', 'livepull_stats_last',
+		);
 		if ( ! empty( $remote['network'] ) ) {
 			$own = array_merge( $own, self::UPLOAD_PLACE ); // On a network these can point at the site's folder there.
 		}
@@ -944,8 +980,7 @@ final class LivePull_Full {
 			'files_done'   => 0,
 			'files_got'    => 0,
 			'queue'        => array(),
-			// Downloaded files wait here until the database has switched over, so cancelling
-			// or a failure leaves this site's uploads untouched too.
+			// Files wait here until the database has switched, so cancelling leaves uploads alone.
 			'stage'        => self::stage_dir(),
 			'staged'       => 0,
 			'rows_total'   => array_sum( wp_list_pluck( $tables, 'rows' ) ),
@@ -979,8 +1014,7 @@ final class LivePull_Full {
 			}
 			$pairs = array_merge( $pairs, self::address_pairs( $remote[ $k ], $local ) );
 		}
-		// A site on a network keeps its uploads in a folder of its own (uploads/sites/2), here
-		// they go in the normal uploads folder.
+		// Network sites use uploads/sites/2 etc. Here they go in the normal folder.
 		if ( ! empty( $remote['network'] ) && ! empty( $remote['upload_baseurl'] ) ) {
 			$pairs = array_merge( $pairs, self::address_pairs( $remote['upload_baseurl'], wp_get_upload_dir()['baseurl'] ) );
 		}
@@ -988,7 +1022,9 @@ final class LivePull_Full {
 		$here = LivePull_Config::paths();
 		if ( ! empty( $remote['paths'] ) && is_array( $remote['paths'] ) ) {
 			foreach ( $here as $k => $local ) {
-				if ( ! empty( $remote['paths'][ $k ] ) && is_string( $remote['paths'][ $k ] ) && untrailingslashit( $remote['paths'][ $k ] ) !== untrailingslashit( $local ) ) {
+				if ( ! empty( $remote['paths'][ $k ] )
+					&& is_string( $remote['paths'][ $k ] )
+					&& untrailingslashit( $remote['paths'][ $k ] ) !== untrailingslashit( $local ) ) {
 					$pairs[ untrailingslashit( $remote['paths'][ $k ] ) ] = untrailingslashit( $local );
 				}
 			}
@@ -1019,14 +1055,12 @@ final class LivePull_Full {
 		$wpdb->query( "SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO'" );
 
 		while ( ! $state['done'] ) {
-			// Once the database has switched over there's no going back: whatever state this
-			// request was handed (even a stale "swap"), carry on moving the files into place.
+			// There's no going back once the database has switched, so ignore a stale "swap".
 			if ( 'place' === $state['phase'] || self::placing() ) {
 				$state['phase']    = 'place';
 				$state['activity'] = sprintf( 'Moving %d downloaded files into the uploads folder…', $state['staged'] );
-				// Moves are renames on the same disk, so allow a little longer than a normal step:
-				// after the switch the person may be logged out and the next request may not come.
-				// If it does run out of time, any admin page load finishes the job (resume_placing()).
+				// Allow longer here. The switch may log the person out, so there might not be another
+				// request. If there isn't, resume_placing() finishes it.
 				$place_out = function () use ( $t0, $budget ) {
 					return $budget > 0 && ( microtime( true ) - $t0 ) >= max( $budget, 20 );
 				};
@@ -1034,14 +1068,21 @@ final class LivePull_Full {
 					$state['done']     = true;
 					$state['activity'] = 'Finished';
 					LivePull_Puller::lock_release( isset( $state['lock'] ) ? $state['lock'] : '' );
-					LivePull_History::add( 'copy', array( 'errors' => $state['errors'], 'files' => (int) $state['files_got'] ), array( 'backup' => isset( $state['backup_file'] ) ? $state['backup_file'] : '', 'note' => sprintf( '%d tables copied from live', count( $state['tables'] ) ) ) );
+					LivePull_History::add(
+						'copy',
+						array( 'errors' => $state['errors'], 'files' => (int) $state['files_got'] ),
+						array(
+							'backup' => isset( $state['backup_file'] ) ? $state['backup_file'] : '',
+							'note'   => sprintf( '%d tables copied from live', count( $state['tables'] ) ),
+						)
+					);
 				}
 				break;
 			}
 			if ( self::cancelled() ) {
 				self::clear_cancel();
 				self::abort();
-				return new WP_Error( 'livepull_cancelled', 'Cancelled. Nothing on this site was changed.' );
+				return new WP_Error( 'livepull_cancelled', __( 'Cancelled. Nothing on this site was changed.', 'livepull' ) );
 			}
 			if ( 'backup' === $state['phase'] ) {
 				if ( defined( 'WP_CLI' ) && WP_CLI ) {
@@ -1049,7 +1090,14 @@ final class LivePull_Full {
 					$file              = LivePull_Backup::create( true );
 					if ( is_wp_error( $file ) ) {
 						self::abort();
-						return new WP_Error( 'livepull_backup', 'Backup failed, so nothing was changed: ' . $file->get_error_message() );
+						return new WP_Error(
+							'livepull_backup',
+							sprintf(
+								/* translators: %s: error message */
+								__( 'Backup failed, so nothing was changed: %s', 'livepull' ),
+								$file->get_error_message()
+							)
+						);
 					}
 					$state['backup_file'] = $file;
 					$state['phase']       = 'tables';
@@ -1058,11 +1106,22 @@ final class LivePull_Full {
 					if ( empty( $state['bk'] ) ) {
 						$state['bk'] = LivePull_Backup::chunk_start( true );
 					}
-					$state['activity'] = sprintf( 'Backing up this site\'s database (table %d of %d)…', min( $state['bk']['ti'] + 1, count( $state['bk']['tables'] ) ), count( $state['bk']['tables'] ) );
+					$state['activity'] = sprintf(
+						'Backing up this site\'s database (table %d of %d)…',
+						min( $state['bk']['ti'] + 1, count( $state['bk']['tables'] ) ),
+						count( $state['bk']['tables'] )
+					);
 					$r = LivePull_Backup::chunk_step( $state['bk'], $out );
 					if ( is_wp_error( $r ) ) {
 						self::abort();
-						return new WP_Error( 'livepull_backup', 'Backup failed, so nothing was changed: ' . $r->get_error_message() );
+						return new WP_Error(
+							'livepull_backup',
+							sprintf(
+								/* translators: %s: error message */
+								__( 'Backup failed, so nothing was changed: %s', 'livepull' ),
+								$r->get_error_message()
+							)
+						);
 					}
 					if ( true === $r ) {
 						$state['backup_file'] = $state['bk']['file'];
@@ -1103,13 +1162,12 @@ final class LivePull_Full {
 				break;
 			}
 		}
-		// Until the switch-over, stop if the lock was taken away (someone pressed Stop/Unlock,
-		// or it was abandoned and another run claimed it). After it, the lock went with the old
-		// database and only moving files into place is left.
+		// Stop if someone took the lock. After the switch the lock has gone with the old
+		// database, so don't check.
 		if ( ! $state['done'] && in_array( $state['phase'], array( 'backup', 'tables', 'files', 'swap' ), true )
 			&& ! LivePull_Puller::lock_renew( isset( $state['lock'] ) ? $state['lock'] : '' ) ) {
 			self::abort();
-			return new WP_Error( 'livepull_locked', 'Copy everything was stopped because another pull took over. Nothing on this site was changed.' );
+			return new WP_Error( 'livepull_locked', __( 'Copy everything was stopped because another pull took over. Nothing on this site was changed.', 'livepull' ) );
 		}
 		return $state;
 	}
@@ -1151,8 +1209,8 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * Finish moving files after a copy whose request ended early (time limit, closed tab, logged
-	 * out by the switch). Runs on admin page loads and before any new copy. @return bool done.
+	 * Finish moving files if the last request died. Runs on admin page loads and before a
+	 * new copy.
 	 */
 	public static function resume_placing( $seconds = 20 ) {
 		$stage = self::placing();
@@ -1173,10 +1231,7 @@ final class LivePull_Full {
 	/** Access-rule files written into each staging folder (never moved into uploads). */
 	const STAGE_GUARDS = array( '.htaccess', 'web.config', 'index.php', 'index.html' );
 
-	/**
-	 * A new, unguessable staging folder next to uploads (same disk, so moving is instant), with
-	 * the same deny rules as the backups folder.
-	 */
+	/** New staging folder next to uploads, on the same disk so moves are instant. */
 	private static function stage_dir() {
 		return LivePull_Config::work_dir( 'stage-' . strtolower( wp_generate_password( 24, false ) ) );
 	}
@@ -1198,8 +1253,7 @@ final class LivePull_Full {
 	}
 
 	/**
-	 * Move staged files into uploads, resumably: each moved file leaves the staging folder, so
-	 * a later call carries on where this one stopped.
+	 * Move staged files into uploads. Can be called again to carry on.
 	 *
 	 * @return bool true when finished (false: out of time, call again).
 	 */
@@ -1240,7 +1294,11 @@ final class LivePull_Full {
 			// Keep what couldn't be moved, under a name the clean-up never deletes, and say where.
 			$kept = dirname( $stage ) . '/unplaced-' . substr( basename( $stage ), 6 );
 			$fs->move( $stage, $kept, false );
-			$state['errors'][] = sprintf( '%d file(s) could not be moved into the uploads folder. They are kept in %s: copy them into uploads by hand.', $failed, $kept );
+			$state['errors'][] = sprintf(
+				'%d file(s) could not be moved into the uploads folder. They are kept in %s: copy them into uploads by hand.',
+				$failed,
+				$kept
+			);
 		} else {
 			$fs->delete( $stage, true );
 		}
@@ -1276,11 +1334,22 @@ final class LivePull_Full {
 
 		if ( ! $state['created'] ) {
 			if ( empty( $t['schema'] ) || ! is_array( $t['schema'] ) ) {
-				return new WP_Error( 'livepull_create', 'Live\'s copy of LivePull is too old for Copy everything. Update LivePull on live, then try again. Nothing here was changed.' );
+				return new WP_Error(
+					'livepull_create',
+					__( 'Live\'s copy of LivePull is too old for Copy everything. Update LivePull on live, then try again. Nothing here was changed.', 'livepull' )
+				);
 			}
 			$made = LivePull_Schema::create( $tmp, $t['schema'] );
 			if ( is_wp_error( $made ) ) {
-				return new WP_Error( 'livepull_create', sprintf( 'Could not make a copy of table %s (%s), so nothing was changed.', $t['name'], $made->get_error_message() ) );
+				return new WP_Error(
+					'livepull_create',
+					sprintf(
+						/* translators: 1: table name, 2: error message */
+						__( 'Could not make a copy of table %1$s (%2$s), so nothing was changed.', 'livepull' ),
+						$t['name'],
+						$made->get_error_message()
+					)
+				);
 			}
 			$state['created'] = true;
 		}
@@ -1289,9 +1358,7 @@ final class LivePull_Full {
 		$state['activity'] = sprintf( 'Copying table %s (%d of %d)', $t['name'], $state['ti'] + 1, count( $state['tables'] ) );
 		$res = self::client()->get( 'db-rows', array( 'table' => $t['name'], 'pk' => $pk, 'cursor' => $state['cursor'], 'limit' => 1000 ) );
 		if ( is_wp_error( $res ) && $pk && in_array( (string) $state['cursor'], array( '', '0' ), true ) ) {
-			// A key that can't be paged by key (e.g. not a number): page by offset instead. Only
-			// on the table's first page, and from an empty copy, so no row is written twice.
-			// (A failure later on, e.g. live timing out, is reported and the page is tried again.)
+			// Can't page by this key after all. Switch to offsets while the table is still empty.
 			$t['keys'] = $t['pk']; // Still the copy's primary key, so a repeated page replaces its rows.
 			$t['pk']   = array();
 			$state['tables'][ $state['ti'] ] = $t;
@@ -1300,7 +1367,15 @@ final class LivePull_Full {
 			$res = self::client()->get( 'db-rows', array( 'table' => $t['name'], 'pk' => '', 'cursor' => '0', 'limit' => 1000 ) );
 		}
 		if ( is_wp_error( $res ) ) {
-			return new WP_Error( 'livepull_rows', 'Copying ' . $t['name'] . ' failed: ' . $res->get_error_message() );
+			return new WP_Error(
+				'livepull_rows',
+				sprintf(
+					/* translators: 1: table name, 2: error message */
+					__( 'Copying %1$s failed: %2$s', 'livepull' ),
+					$t['name'],
+					$res->get_error_message()
+				)
+			);
 		}
 
 		if ( $res['rows'] ) {
@@ -1344,16 +1419,23 @@ final class LivePull_Full {
 			}
 			$out[] = $vals;
 		}
-		// A page written again after a timeout (its rows went in, but the request ended before
-		// that was noted): those rows are replaced, not an error. Only for tables with a primary
-		// key, where a repeat is the same row; any other clash is still reported.
+		// A timed out page may already be written, so replace those rows. Without a primary key
+		// we can't tell, so report it.
 		$t    = $state['tables'][ $state['ti'] ];
 		$keys = ! empty( $t['keys'] ) ? $t['keys'] : $t['pk'];
 		$ok   = $keys ? LivePull_Schema::forget( $tmp, (array) $keys, $cols, $out ) : true;
 		if ( true === $ok ) {
 			$ok = LivePull_Schema::insert( $tmp, $cols, $out );
 		}
-		return is_wp_error( $ok ) ? new WP_Error( 'livepull_insert', 'Writing ' . $name . ' failed: ' . $ok->get_error_message() ) : true;
+		return is_wp_error( $ok ) ? new WP_Error(
+			'livepull_insert',
+			sprintf(
+				/* translators: 1: table name, 2: error message */
+				__( 'Writing %1$s failed: %2$s', 'livepull' ),
+				$name,
+				$ok->get_error_message()
+			)
+		) : true;
 	}
 
 	private static function files_chunk( array $state, callable $out ) {
@@ -1397,8 +1479,7 @@ final class LivePull_Full {
 			// The client reports live's "list expired" answer as HTTP 410.
 			$gone = is_wp_error( $res ) && in_array( $res->get_error_code(), array( 'livepull_listing_gone', 'livepull_http_410' ), true );
 			if ( $gone && empty( $state['files_relisted'] ) ) {
-				// Live lost its list part-way: list again from the start (once). Files already
-				// downloaded are skipped, so nothing is copied twice.
+				// Live lost its list. Start it again once (files we have are skipped).
 				$state['files_relisted'] = true;
 				$state['files_token']    = wp_generate_password( 20, false );
 				$state['files_offset']   = 0;
@@ -1438,15 +1519,14 @@ final class LivePull_Full {
 			$moves[ $tmp ] = $live;
 		}
 		if ( ! $moves ) {
-			return new WP_Error( 'livepull_swap', 'Nothing was copied.' );
+			return new WP_Error( 'livepull_swap', __( 'Nothing was copied.', 'livepull' ) );
 		}
 		$renames = array_merge( $renames, $moves ); // Current tables out of the way first.
 		if ( self::cancelled() ) {
-			return new WP_Error( 'livepull_cancelled', 'Cancelled. Nothing on this site was changed.' );
+			return new WP_Error( 'livepull_cancelled', __( 'Cancelled. Nothing on this site was changed.', 'livepull' ) );
 		}
-		// Note "files still to move" inside the copied options table, so it is part of the
-		// database the instant it switches in: a request that dies right after the switch can
-		// always be resumed, and nothing will mistake the staged files for leftovers.
+		// Saved in the copied options table, so it goes live with the switch and a dead request
+		// can be resumed.
 		$tmp_options = self::tmp_name( 'options' );
 		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $tmp_options ) ) ) === $tmp_options ) {
 			$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE option_name = %s', $tmp_options, self::PLACING ) );
@@ -1455,7 +1535,14 @@ final class LivePull_Full {
 		// One statement, so every table switches at the same instant.
 		$switched = LivePull_Schema::rename( $renames );
 		if ( is_wp_error( $switched ) ) {
-			return new WP_Error( 'livepull_swap', 'Switching tables failed: ' . $switched->get_error_message() . ' This site was left as it was.' );
+			return new WP_Error(
+				'livepull_swap',
+				sprintf(
+					/* translators: %s: error message */
+					__( 'Switching tables failed: %s This site was left as it was.', 'livepull' ),
+					$switched->get_error_message()
+				)
+			);
 		}
 		foreach ( $drops as $d ) {
 			$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $d ) );
@@ -1464,7 +1551,14 @@ final class LivePull_Full {
 		// Put back what belongs to this site.
 		foreach ( $state['keep'] as $name => $value ) {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", $name ) );
-			$wpdb->insert( $wpdb->options, array( 'option_name' => $name, 'option_value' => $value, 'autoload' => in_array( $name, array( 'siteurl', 'home', 'blog_public' ), true ) ? 'yes' : 'no' ) );
+			$wpdb->insert(
+				$wpdb->options,
+				array(
+					'option_name'  => $name,
+					'option_value' => $value,
+					'autoload'     => in_array( $name, array( 'siteurl', 'home', 'blog_public' ), true ) ? 'yes' : 'no',
+				)
+			);
 		}
 		if ( ! empty( $state['remote']['network'] ) ) {
 			foreach ( array_diff( self::UPLOAD_PLACE, array_keys( $state['keep'] ) ) as $o ) {
@@ -1474,15 +1568,22 @@ final class LivePull_Full {
 		if ( ! isset( $state['keep']['livepull_secret'] ) ) {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", 'livepull_secret' ) ); // Don't keep live's key here.
 		}
-		// Never live's push key or push history: this site only accepts pushes if it allowed them itself.
-		// Same for the usage stats choice and random ID: this site keeps its own, never live's.
-		// Nor live's open approvals and grants (they're live's, not this site's).
-		foreach ( array( 'livepull_push', 'livepull_pushes', 'livepull_push_state', 'livepull_stats_on', 'livepull_stats_id', 'livepull_stats_asked', 'livepull_stats_last', 'livepull_allow_plugin_files', 'livepull_full_copy_request', 'livepull_allow_full_copy' ) as $o ) {
+		// Keep this site's own push settings, stats choice and grants, not live's.
+		foreach ( array(
+			'livepull_push', 'livepull_pushes', 'livepull_push_state', 'livepull_stats_on', 'livepull_stats_id',
+			'livepull_stats_asked', 'livepull_stats_last', 'livepull_allow_plugin_files',
+			'livepull_full_copy_request', 'livepull_allow_full_copy',
+		) as $o ) {
 			if ( ! isset( $state['keep'][ $o ] ) ) {
 				$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", $o ) );
 			}
 		}
-		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE option_name LIKE %s OR option_name LIKE %s', $wpdb->options, $wpdb->esc_like( '_transient_' ) . '%', $wpdb->esc_like( '_site_transient_' ) . '%' ) );
+		$wpdb->query( $wpdb->prepare(
+			'DELETE FROM %i WHERE option_name LIKE %s OR option_name LIKE %s',
+			$wpdb->options,
+			$wpdb->esc_like( '_transient_' ) . '%',
+			$wpdb->esc_like( '_site_transient_' ) . '%'
+		) );
 		// Live's site activity never stays here (an older live may still send it).
 		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE source = %s', LivePull_Config::table(), 'event' ) );
 		// Copies kept for "Put back" belonged to this site's old change log, now replaced.
@@ -1492,11 +1593,13 @@ final class LivePull_Full {
 		if ( ! function_exists( 'get_plugins' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
-		// Live's list of active plugins came across. Keep only plugins installed here (otherwise
-		// WordPress switches each missing one off with a warning), use this site's own LivePull
-		// folder instead of live's, and list what live runs that isn't installed here.
+		// Drop active plugins that aren't installed here, and use this site's LivePull folder.
 		$installed = get_plugins();
-		$active    = maybe_unserialize( $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', $wpdb->options, 'active_plugins' ) ) );
+		$active    = maybe_unserialize( $wpdb->get_var( $wpdb->prepare(
+			'SELECT option_value FROM %i WHERE option_name = %s',
+			$wpdb->options,
+			'active_plugins'
+		) ) );
 		$active    = is_array( $active ) ? $active : array();
 		$base      = plugin_basename( LIVEPULL_FILE );
 		$keep      = array();
@@ -1519,13 +1622,15 @@ final class LivePull_Full {
 		if ( $missing ) {
 			// Also shown on LivePull's screen after logging in again, in case this message is lost.
 			update_option( 'livepull_copy_missing_plugins', $missing, false );
-			$state['errors'][] = sprintf( 'Live also runs plugins that aren\'t installed here, so they were left off: %s. Install them here if you need them.', implode( ', ', $missing ) );
+			$state['errors'][] = sprintf(
+				'Live also runs plugins that aren\'t installed here, so they were left off: %s. Install them here if you need them.',
+				implode( ', ', $missing )
+			);
 		}
 
 		wp_cache_flush();
 
-		// Live may run a different WordPress version: bring the copied database in line with
-		// this site's WordPress (exactly what "Update WordPress Database" would do).
+		// Live may be on a different WordPress version.
 		global $wp_db_version;
 		$copied_db = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT option_value FROM %i WHERE option_name = %s', $wpdb->options, 'db_version' ) );
 		if ( $copied_db && (int) $wp_db_version !== $copied_db ) {
@@ -1534,7 +1639,11 @@ final class LivePull_Full {
 			wp_cache_flush();
 		}
 		if ( ! empty( $state['remote']['wp_version'] ) && version_compare( $state['remote']['wp_version'], get_bloginfo( 'version' ), '>' ) ) {
-			$state['errors'][] = sprintf( 'Live runs WordPress %s but this site runs %s. Update WordPress here (Dashboard → Updates) so they match.', $state['remote']['wp_version'], get_bloginfo( 'version' ) );
+			$state['errors'][] = sprintf(
+				'Live runs WordPress %s but this site runs %s. Update WordPress here (Dashboard → Updates) so they match.',
+				$state['remote']['wp_version'],
+				get_bloginfo( 'version' )
+			);
 		}
 
 		// This database is now a fresh copy of live: pulls continue from this exact point.
@@ -1566,18 +1675,11 @@ final class LivePull_Full {
 		return true;
 	}
 
-	/* ====================================================== Keeping local edits
-	 *
-	 * Copy everything replaces the whole database, but anything changed on this site since the
-	 * last pull is saved first and put back afterwards, exactly as you left it. Items live also
-	 * changed in the meantime keep your version and are listed as conflicts, as in a pull.
-	 */
+	/* ====================================================== Keeping local edits */
 
 	/**
-	 * Content only (posts, pages, media, menus, categories, comments). Settings come from live:
-	 * themes and plugins rewrite their own settings on their own, so "changed here" isn't a
-	 * reliable sign of an edit, and putting them back can undo live's (menu locations, theme
-	 * options).
+	 * Content only. Plugins rewrite their own settings, so "changed here" doesn't mean much
+	 * for options.
 	 *
 	 * @return array{file:string,count:int}|WP_Error
 	 */
@@ -1596,7 +1698,9 @@ final class LivePull_Full {
 			if ( 'delete' !== $action ) {
 				if ( isset( $maps[ $type ][ $sid ] ) ) {
 					$id   = $maps[ $type ][ $sid ];
-					$item = 'post' === $type ? LivePull_Exporter::post( $id ) : ( 'term' === $type ? LivePull_Exporter::term( $id ) : LivePull_Exporter::comment( $id ) );
+					$item = 'post' === $type
+						? LivePull_Exporter::post( $id )
+						: ( 'term' === $type ? LivePull_Exporter::term( $id ) : LivePull_Exporter::comment( $id ) );
 				}
 			}
 			$items[] = $item ? $item : array( 'type' => $type, 'sync_id' => $sid, 'deleted' => true );
@@ -1605,7 +1709,10 @@ final class LivePull_Full {
 		$file = $dir . '/local-edits-' . wp_generate_password( 16, false ) . '.json';
 		$json = wp_json_encode( $items );
 		if ( ! $dir || false === $json || strlen( $json ) !== (int) file_put_contents( $file, $json ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-			return new WP_Error( 'livepull_keep_local', 'Couldn\'t save your local changes before copying (is the disk full?), so nothing was copied.' );
+			return new WP_Error(
+				'livepull_keep_local',
+				__( 'Couldn\'t save your local changes before copying (is the disk full?), so nothing was copied.', 'livepull' )
+			);
 		}
 		return array( 'file' => $file, 'count' => count( $items ) );
 	}
@@ -1623,17 +1730,23 @@ final class LivePull_Full {
 		$items = json_decode( (string) @file_get_contents( $file ), true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
 		wp_delete_file( $file );
 		if ( ! is_array( $items ) ) {
-			return new WP_Error( 'livepull_keep_local', 'Your local changes couldn\'t be read back after the copy. They are in the backup taken before it (Backups tab).' );
+			return new WP_Error(
+				'livepull_keep_local',
+				__( 'Your local changes couldn\'t be read back after the copy. They are in the backup taken before it (Backups tab).', 'livepull' )
+			);
 		}
 		// The copied change log is live's: rows after this site's old position are live edits.
 		$live_changed = array();
-		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT object_type, sync_id, user_id, created_at FROM %i WHERE source = 'local' AND id > %d ORDER BY id ASC", LivePull_Config::table(), $cursor0 ) ) as $r ) {
+		foreach ( $wpdb->get_results( $wpdb->prepare(
+			"SELECT object_type, sync_id, user_id, created_at FROM %i WHERE source = 'local' AND id > %d ORDER BY id ASC",
+			LivePull_Config::table(),
+			$cursor0
+		) ) as $r ) {
 			$live_changed[ $r->object_type . ':' . $r->sync_id ] = $r; // The latest one.
 		}
 
-		// Putting content back must not change any settings, but themes and plugins still hold
-		// this site's old settings in memory from before the copy and may save them while posts
-		// are written (Divi does). Note every setting now, and undo any such change afterwards.
+		// Themes still have the old settings in memory and may save them while posts are
+		// written (Divi does). Note them all and undo any change afterwards.
 		$opts_before = array();
 		foreach ( $wpdb->get_results( $wpdb->prepare( 'SELECT option_name, option_value FROM %i', $wpdb->options ) ) as $o ) {
 			$opts_before[ $o->option_name ] = $o->option_value;
@@ -1669,22 +1782,34 @@ final class LivePull_Full {
 		}
 		LivePull_Logger::resume();
 
-		// Still your edits: record them as local changes again (after the importer's own
-		// "synced" rows), so pulls keep protecting them, and list the ones live also changed.
-		$maps      = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ), 'comment' => LivePull_Ids::map( 'comment' ) );
+		// Log them as local changes again so pulls keep protecting them.
+		$maps      = array(
+			'post'    => LivePull_Ids::map( 'post' ),
+			'term'    => LivePull_Ids::map( 'term' ),
+			'comment' => LivePull_Ids::map( 'comment' ),
+		);
 		$conflicts = array();
 		foreach ( $items as $i ) {
 			$key = $i['type'] . ':' . $i['sync_id'];
 			$id  = isset( $maps[ $i['type'] ][ $i['sync_id'] ] ) ? $maps[ $i['type'] ][ $i['sync_id'] ] : 0;
 			$what = LivePull_Importer::describe( $i );
-			LivePull_Logger::insert( $i['type'], $i['sync_id'], $id, empty( $i['deleted'] ) ? 'upsert' : 'delete', 'local', array( 'kept', 'label:' . $what['label'] ) );
+			LivePull_Logger::insert(
+				$i['type'],
+				$i['sync_id'],
+				$id,
+				empty( $i['deleted'] ) ? 'upsert' : 'delete',
+				'local',
+				array( 'kept', 'label:' . $what['label'] )
+			);
 			if ( isset( $live_changed[ $key ] ) ) {
 				$d                 = LivePull_Importer::describe( $i );
 				$conflicts[ $key ] = array(
 					'key'      => $key,
 					'label'    => $d['label'],
 					'local_id' => $id,
-					'reason'   => empty( $i['deleted'] ) ? 'changed on live and on this site (Copy everything kept yours)' : 'changed on live, but you deleted it locally',
+					'reason'   => empty( $i['deleted'] )
+						? 'changed on live and on this site (Copy everything kept yours)'
+						: 'changed on live, but you deleted it locally',
 				) + LivePull_Importer::who_changed( array( 'last_change' => LivePull_Rest::last_change( $live_changed[ $key ] ) ) );
 			}
 		}
@@ -1709,7 +1834,10 @@ final class LivePull_Full {
 		return array(
 			'kept'      => count( $items ),
 			'conflicts' => count( $conflicts ),
-			'errors'    => array_merge( (array) $rep['errors'], array_map( function ( $s ) { return 'Not put back: ' . $s; }, (array) $rep['skipped'] ) ),
+			'errors'    => array_merge(
+				(array) $rep['errors'],
+				array_map( function ( $s ) { return 'Not put back: ' . $s; }, (array) $rep['skipped'] )
+			),
 		);
 	}
 }

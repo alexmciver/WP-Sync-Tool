@@ -1,15 +1,9 @@
 <?php
 /**
- * Put back: undo a deletion from the change log.
+ * "Put back" in the change log.
  *
- * When a page, post, product, category, tag, menu link or whole menu is deleted, LivePull keeps
- * a copy of it as it was (the same description of an item that pulls use) for 30 days. The change
- * log row then has a "Put back" button, which brings it back exactly as it was: same address,
- * content, custom fields, categories, featured image, and for a menu, every link in its place.
- * A menu location changed to show a different menu (or none) can be put back the same way.
- *
- * Media files themselves aren't kept (WordPress deletes them from the disk), so media isn't
- * offered; a post put back still points at any image that's still in the library.
+ * Deleted items are kept for 30 days in the same format pulls use. Media isn't, because
+ * WordPress deletes the files.
  *
  * @package LivePull
  */
@@ -36,7 +30,7 @@ final class LivePull_Undo {
 	/* -------------------------------------------------------------- Keeping */
 
 	/**
-	 * The item's description, taken just before it's deleted (or null if it can't be described).
+	 * Copy of an item just before it's deleted.
 	 *
 	 * @param string $type 'post' or 'term'.
 	 * @param int    $id   Its ID.
@@ -82,10 +76,7 @@ final class LivePull_Undo {
 	/** Rows kept in this request, by post ID (so children deleted after their parent join it). */
 	private static $rows = array();
 
-	/**
-	 * A product variation about to be deleted: kept with its product. WooCommerce deletes the
-	 * product first, so a variation joins the product's kept copy if it's already there.
-	 */
+	/** WooCommerce deletes the product before its variations, so add them to its copy. */
 	public static function note_child( $parent_id, array $item ) {
 		$row = isset( self::$rows[ (int) $parent_id ] ) ? self::$rows[ (int) $parent_id ] : 0;
 		if ( $row && file_exists( self::file( $row ) ) ) {
@@ -122,7 +113,7 @@ final class LivePull_Undo {
 	}
 
 	/**
-	 * Keep copies for a change log row, so it can be put back.
+	 * Keep copies for a change log row.
 	 *
 	 * @param int   $row_id Change log row.
 	 * @param array $items  Item descriptions (the item itself first; a menu's links after it).
@@ -136,8 +127,7 @@ final class LivePull_Undo {
 		if ( ! $items ) {
 			return;
 		}
-		// Which row it belongs to, checked before putting back: row numbers can be reused (a
-		// Copy everything brings live's change log, with its own numbers).
+		// Row numbers can be reused after Copy everything, so check it's the same item.
 		$json = wp_json_encode( array( 'row' => (int) $row_id, 'type' => (string) $type, 'sync_id' => (string) $sid, 'items' => $items ) );
 		if ( false !== $json ) {
 			file_put_contents( self::file( $row_id ), $json ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- LivePull's own protected folder.
@@ -173,8 +163,7 @@ final class LivePull_Undo {
 	/* ------------------------------------------------------------ Putting back */
 
 	/**
-	 * Whether this change log row can be put back now: a kept copy exists, it's recent enough,
-	 * and the item isn't already here again.
+	 * Can this row be put back? Needs a recent copy, and the item mustn't already be here.
 	 *
 	 * @param object $r Log row.
 	 * @return bool
@@ -210,7 +199,7 @@ final class LivePull_Undo {
 	}
 
 	/**
-	 * The kept copies for a row, if the file belongs to it (same row, item and kind).
+	 * The copies for a row, if the file really belongs to it.
 	 *
 	 * @return array[]|null
 	 */
@@ -220,7 +209,11 @@ final class LivePull_Undo {
 			return null;
 		}
 		$d = json_decode( (string) file_get_contents( $f ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- LivePull's own protected folder.
-		if ( ! is_array( $d ) || empty( $d['items'] ) || (int) $d['row'] !== (int) $r->id || (string) $d['sync_id'] !== (string) $r->sync_id || (string) $d['type'] !== (string) $r->object_type ) {
+		if ( ! is_array( $d )
+			|| empty( $d['items'] )
+			|| (int) $d['row'] !== (int) $r->id
+			|| (string) $d['sync_id'] !== (string) $r->sync_id
+			|| (string) $d['type'] !== (string) $r->object_type ) {
 			return null; // Not this row's copy.
 		}
 		return array_values( array_filter( (array) $d['items'], 'is_array' ) );
@@ -236,7 +229,10 @@ final class LivePull_Undo {
 		global $wpdb;
 		$r = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d', LivePull_Config::table(), (int) $row_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- LivePull's own log table.
 		if ( ! $r || ! self::can( $r ) ) {
-			return new WP_Error( 'livepull_undo_gone', __( 'That can\'t be put back any more (it\'s already back, or the copy is over 30 days old).', 'livepull' ) );
+			return new WP_Error(
+				'livepull_undo_gone',
+				__( 'That can\'t be put back any more (it\'s already back, or the copy is over 30 days old).', 'livepull' )
+			);
 		}
 		if ( 'event' === $r->source ) {
 			return self::put_back_location( $r );
@@ -250,10 +246,15 @@ final class LivePull_Undo {
 			return ! empty( $i['sync_id'] ) && ! empty( $i['type'] ) && ! self::here( $i['type'], $i['sync_id'] );
 		} ) );
 		foreach ( $items as $k => $i ) {
-			// A category or menu someone has made since with the same name keeps its own: this one
-			// comes back alongside it with its own address, never taking it over.
-			if ( 'term' === $i['type'] && ! empty( $i['term']['slug'] ) && ! empty( $i['term']['taxonomy'] ) && term_exists( $i['term']['slug'], $i['term']['taxonomy'] ) ) {
-				$items[ $k ]['term']['slug'] = wp_unique_term_slug( $i['term']['slug'], (object) array( 'taxonomy' => $i['term']['taxonomy'], 'parent' => 0 ) );
+			// The slug's been taken since, so this one gets its own.
+			if ( 'term' === $i['type']
+				&& ! empty( $i['term']['slug'] )
+				&& ! empty( $i['term']['taxonomy'] )
+				&& term_exists( $i['term']['slug'], $i['term']['taxonomy'] ) ) {
+				$items[ $k ]['term']['slug'] = wp_unique_term_slug(
+					$i['term']['slug'],
+					(object) array( 'taxonomy' => $i['term']['taxonomy'], 'parent' => 0 )
+				);
 			}
 		}
 		LivePull_Importer::reset_cache();
@@ -263,7 +264,11 @@ final class LivePull_Undo {
 			'upload_baseurl' => wp_get_upload_dir()['baseurl'],
 		);
 		// Offline: only what was kept, never anything fetched from live.
-		$imp = new LivePull_Importer( LivePull_Puller::client(), $here, array( 'theirs' => true, 'url_replace' => false, 'match' => false, 'offline' => true ) );
+		$imp = new LivePull_Importer(
+			LivePull_Puller::client(),
+			$here,
+			array( 'theirs' => true, 'url_replace' => false, 'match' => false, 'offline' => true )
+		);
 		$rep = $imp->run( $items );
 		LivePull_Importer::reset_cache();
 		$maps = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
@@ -271,16 +276,31 @@ final class LivePull_Undo {
 		self::here( 'term', '', true );
 		self::record( $items, $maps ); // Whatever came back, even if the main item didn't.
 		if ( ! isset( $maps[ $r->object_type ][ $r->sync_id ] ) ) {
-			$why = ! empty( $rep['errors'] ) ? implode( '; ', (array) $rep['errors'] ) : ( ! empty( $rep['skipped'] ) ? implode( '; ', (array) $rep['skipped'] ) : '' );
-			/* translators: %s: the reason */
-			return new WP_Error( 'livepull_undo_failed', '' !== $why ? sprintf( __( 'It couldn\'t be put back: %s', 'livepull' ), $why ) : __( 'It couldn\'t be put back.', 'livepull' ) );
+			$why = ! empty( $rep['errors'] )
+				? implode( '; ', (array) $rep['errors'] )
+				: ( ! empty( $rep['skipped'] ) ? implode( '; ', (array) $rep['skipped'] ) : '' );
+			return new WP_Error(
+				'livepull_undo_failed',
+				'' !== $why
+					/* translators: %s: the reason */
+					? sprintf( __( 'It couldn\'t be put back: %s', 'livepull' ), $why )
+					: __( 'It couldn\'t be put back.', 'livepull' )
+			);
 		}
 		// A category or tag gets back the posts that were in it (those still here).
 		foreach ( $items as $i ) {
-			if ( 'term' === $i['type'] && ! empty( $i['_members'] ) && isset( $maps['term'][ $i['sync_id'] ] ) && ! empty( $i['term']['taxonomy'] ) ) {
+			if ( 'term' === $i['type']
+				&& ! empty( $i['_members'] )
+				&& isset( $maps['term'][ $i['sync_id'] ] )
+				&& ! empty( $i['term']['taxonomy'] ) ) {
 				foreach ( (array) $i['_members'] as $psid ) {
 					if ( isset( $maps['post'][ $psid ] ) ) {
-						wp_set_object_terms( (int) $maps['post'][ $psid ], array( (int) $maps['term'][ $i['sync_id'] ] ), $i['term']['taxonomy'], true );
+						wp_set_object_terms(
+							(int) $maps['post'][ $psid ],
+							array( (int) $maps['term'][ $i['sync_id'] ] ),
+							$i['term']['taxonomy'],
+							true
+						);
 					}
 				}
 			}
@@ -295,8 +315,12 @@ final class LivePull_Undo {
 			$type = isset( $i['type'] ) ? $i['type'] : '';
 			if ( isset( $maps[ $type ][ $i['sync_id'] ] ) ) {
 				$id   = $maps[ $type ][ $i['sync_id'] ];
-				$name = 'post' === $type ? LivePull_Logger::post_name( get_post( $id ) ) : ( get_term( $id ) && ! is_wp_error( get_term( $id ) ) ? get_term( $id )->name : '' );
-				$kind = 'post' === $type ? get_post_type( $id ) : ( get_term( $id ) && ! is_wp_error( get_term( $id ) ) ? get_term( $id )->taxonomy : '' );
+				$name = 'post' === $type
+					? LivePull_Logger::post_name( get_post( $id ) )
+					: ( get_term( $id ) && ! is_wp_error( get_term( $id ) ) ? get_term( $id )->name : '' );
+				$kind = 'post' === $type
+					? get_post_type( $id )
+					: ( get_term( $id ) && ! is_wp_error( get_term( $id ) ) ? get_term( $id )->taxonomy : '' );
 				LivePull_Logger::insert( $type, $i['sync_id'], $id, 'upsert', 'local', array( 'restored', 'was:' . $kind . ':' . $name ) );
 			}
 		}
@@ -328,7 +352,10 @@ final class LivePull_Undo {
 	private static function put_back_location( $r ) {
 		$loc = self::menu_location( $r );
 		if ( ! $loc ) {
-			return new WP_Error( 'livepull_undo_gone', __( 'That menu location is already as it was, or its menu is gone (put the menu back first).', 'livepull' ) );
+			return new WP_Error(
+				'livepull_undo_gone',
+				__( 'That menu location is already as it was, or its menu is gone (put the menu back first).', 'livepull' )
+			);
 		}
 		$all            = (array) get_theme_mod( 'nav_menu_locations' );
 		$all[ $loc[0] ] = $loc[1];

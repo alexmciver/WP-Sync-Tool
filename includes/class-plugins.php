@@ -1,16 +1,10 @@
 <?php
 /**
- * Plugins: see which plugins differ from live, and bring the chosen ones in line.
+ * Compares plugins with live and installs live's version of the ones you pick.
  *
- * Live lists its plugins and versions. The local/staging site compares them with its own and,
- * for the plugins you tick, installs live's exact version:
- * - plugins from WordPress.org are downloaded from WordPress.org at that version;
- * - anything else (premium, custom, or a version WordPress.org no longer has) comes from live's
- *   own files (LivePull_Plugin_Files, not in the WordPress.org edition), which needs one click to
- *   approve on live, and only over https (or between sites on this computer).
- * Every download is checked before it's installed: it must unpack to that plugin's own folder
- * and be the plugin live has (same name and version). The version here is zipped into LivePull's
- * backups first. LivePull itself, and plugins kept in Git here, are never touched.
+ * Uses WordPress.org when it has that version, otherwise live's own files (see
+ * LivePull_Plugin_Files). The current version is backed up first. LivePull and plugins
+ * kept in Git are left alone.
  *
  * @package LivePull
  */
@@ -25,7 +19,7 @@ class LivePull_Plugins {
 	/* ================================================================ Live side */
 
 	/**
-	 * GET /plugins: live's plugins, versions and whether each is switched on.
+	 * GET /plugins: live's plugins and versions.
 	 *
 	 * @return array
 	 */
@@ -39,9 +33,8 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * This site's plugins (never LivePull itself), keyed by plugin file. Must-use plugins are
-	 * included as "mu:file.php" (they're always on). Drop-ins (object-cache.php and the like)
-	 * never are: they tie a site to its own server.
+	 * This site's plugins by file. Must-use ones are "mu:file.php". Drop-ins are left out as
+	 * they belong to the server.
 	 *
 	 * @param bool $with_source Also work out which come from WordPress.org (live side).
 	 * @return array
@@ -90,13 +83,13 @@ class LivePull_Plugins {
 		return 0 === strpos( (string) $file, 'mu:' );
 	}
 
-	/**
-	 * A must-use plugin your host puts on live (WP Engine, Kinsta, GoDaddy, SiteGround…): it
-	 * belongs to live's server, and a copy elsewhere can break the site, so it's never copied.
-	 */
+	/** Hosts' own must-use plugins. Copying these elsewhere can break the site. */
 	public static function host_mu( $file ) {
 		$name = strtolower( basename( substr( (string) $file, 3 ), '.php' ) );
-		$host = (bool) preg_match( '/^(mu-plugin|wpengine|wpe-|wpe_|slt-force-strong|force-strong-passwords|kinsta|gd-system-plugin|wpaas|godaddy|endurance|bluehost|sg-|siteground|sg_|pantheon|flywheel|local-by-flywheel|pressable|wpcomsh|wpcom|jetpack-mu|pressidium|wp-stash|cloudways|hostinger|nexcess|liquidweb|savvii|imh-|dreampress|dreamhost|wordfence-waf|rocket-loader|sucuri|20i|stackcp|guru|krystal|pagely|presslabs|servebolt|rapyd|convesio|cpanel|bh-|mojo|ionos|one-com|wp-cron-control|health-check-troubleshooting-mode)/', $name );
+		$host = (bool) preg_match(
+			'/^(mu-plugin|wpengine|wpe-|wpe_|slt-force-strong|force-strong-passwords|kinsta|gd-system-plugin|wpaas|godaddy|endurance|bluehost|sg-|siteground|sg_|pantheon|flywheel|local-by-flywheel|pressable|wpcomsh|wpcom|jetpack-mu|pressidium|wp-stash|cloudways|hostinger|nexcess|liquidweb|savvii|imh-|dreampress|dreamhost|wordfence-waf|rocket-loader|sucuri|20i|stackcp|guru|krystal|pagely|presslabs|servebolt|rapyd|convesio|cpanel|bh-|mojo|ionos|one-com|wp-cron-control|health-check-troubleshooting-mode)/',
+			$name
+		);
 		/**
 		 * Whether a must-use plugin belongs to the host (listed, but never copied).
 		 *
@@ -107,7 +100,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * The WordPress.org slug of a plugin, if WordPress's own update check says it comes from there.
+	 * WordPress.org slug, going by WordPress's own update check.
 	 *
 	 * @param string $file    Plugin file.
 	 * @param array  $data    Plugin header data.
@@ -128,7 +121,9 @@ class LivePull_Plugins {
 			}
 			$u    = (object) $updates->{$k}[ $file ];
 			$from = ( isset( $u->url ) ? (string) $u->url : '' ) . ' ' . ( isset( $u->package ) ? (string) $u->package : '' ) . ' ' . ( isset( $u->id ) ? (string) $u->id : '' );
-			if ( ! empty( $u->slug ) && preg_match( '/^[a-z0-9-]+$/', (string) $u->slug ) && ( false !== strpos( $from, 'wordpress.org' ) || false !== strpos( $from, 'w.org' ) ) ) {
+			if ( ! empty( $u->slug )
+				&& preg_match( '/^[a-z0-9-]+$/', (string) $u->slug )
+				&& ( false !== strpos( $from, 'wordpress.org' ) || false !== strpos( $from, 'w.org' ) ) ) {
 				return (string) $u->slug;
 			}
 		}
@@ -136,10 +131,8 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * Whether a plugin's files are kept in Git on this site: its own folder is a Git working copy,
-	 * or a folder above it (wp-content, or the whole site, up to the folder that holds WordPress)
-	 * is one that doesn't ignore the plugin in its .gitignore. Overwriting tracked files would
-	 * leave Git out of step.
+	 * Is this plugin tracked in Git here? Checks its folder and the ones above it, allowing
+	 * for .gitignore.
 	 *
 	 * @param string $file Plugin file.
 	 * @return bool
@@ -168,7 +161,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * The nearest folder at or above $dir, up to the one holding WordPress, that is a Git working copy.
+	 * Nearest Git folder at or above $dir, no higher than the WordPress folder.
 	 *
 	 * @param string $dir Folder to start from.
 	 * @return string Folder, or ''.
@@ -193,8 +186,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * Whether the repository's top-level .gitignore leaves out this path (simple folder and file
-	 * patterns, including "!" exceptions; anything with other wildcards counts as no match).
+	 * Does the top-level .gitignore cover this path? Simple patterns and "!" only.
 	 *
 	 * @param string $repo Repository folder.
 	 * @param string $rel  Path inside it.
@@ -233,7 +225,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * Zip one installed plugin (its folder, or its single file) so it unpacks as WordPress expects.
+	 * Zip a plugin the way WordPress expects to unpack it.
 	 *
 	 * @param string        $file     Plugin file, relative to the plugins folder.
 	 * @param string        $zip_path Where to write the zip.
@@ -242,7 +234,10 @@ class LivePull_Plugins {
 	 */
 	public static function zip_plugin( $file, $zip_path, $skip = null ) {
 		if ( ! class_exists( 'ZipArchive' ) ) {
-			return new WP_Error( 'livepull_plugin_zip', __( 'This server can\'t make zip files (its PHP has no zip extension). Ask your host to add it.', 'livepull' ) );
+			return new WP_Error(
+				'livepull_plugin_zip',
+				__( 'This server can\'t make zip files (its PHP has no zip extension). Ask your host to add it.', 'livepull' )
+			);
 		}
 		$zip = new ZipArchive();
 		if ( true !== $zip->open( $zip_path, ZipArchive::CREATE | ZipArchive::OVERWRITE ) ) {
@@ -305,7 +300,10 @@ class LivePull_Plugins {
 		$res = LivePull_Puller::client()->get( 'plugins' );
 		if ( is_wp_error( $res ) ) {
 			if ( 'livepull_http_404' === $res->get_error_code() ) {
-				return new WP_Error( 'livepull_plugins_old', __( 'Live has a LivePull older than 1.6.0, which can\'t list its plugins. Update LivePull on live first.', 'livepull' ) );
+				return new WP_Error(
+					'livepull_plugins_old',
+					__( 'Live has a LivePull older than 1.6.0, which can\'t list its plugins. Update LivePull on live first.', 'livepull' )
+				);
 			}
 			return $res;
 		}
@@ -343,7 +341,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * Why this plugin can't be brought in line here, or ''.
+	 * Why this plugin can't be updated here, or ''.
 	 *
 	 * @param string     $file Plugin file.
 	 * @param array|null $mine   This site's row for it, if installed.
@@ -388,7 +386,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * A plugin file path as WordPress stores it: folder/file.php or file.php, nothing else.
+	 * Only folder/file.php or file.php.
 	 *
 	 * @param string $file Path from live.
 	 * @return bool
@@ -403,13 +401,13 @@ class LivePull_Plugins {
 
 	/** Whether this site lets WordPress install plugins at all (DISALLOW_FILE_MODS). */
 	public static function can_install() {
-		return function_exists( 'wp_is_file_mod_allowed' ) ? wp_is_file_mod_allowed( 'livepull_plugins' ) : ! ( defined( 'DISALLOW_FILE_MODS' ) && DISALLOW_FILE_MODS );
+		return function_exists( 'wp_is_file_mod_allowed' )
+			? wp_is_file_mod_allowed( 'livepull_plugins' )
+			: ! ( defined( 'DISALLOW_FILE_MODS' ) && DISALLOW_FILE_MODS );
 	}
 
 	/**
-	 * Bring one plugin in line with live: download live's version, check it, back up the current
-	 * one, install. Switches it on afterwards if it's on at live (unless $activate is false, so a
-	 * batch can be installed first and switched on in dependency order with activate()).
+	 * Install live's version of one plugin, backing up the current one first.
 	 *
 	 * @param string $file     Plugin file (from compare()).
 	 * @param string $grant    Plugin-files grant from live (needed for plugins not from WordPress.org).
@@ -418,7 +416,10 @@ class LivePull_Plugins {
 	 */
 	public static function update( $file, $grant = '', $activate = true ) {
 		if ( ! self::can_install() ) {
-			return new WP_Error( 'livepull_plugin_mods_off', __( 'This site blocks installing plugins, so LivePull can\'t update them here (DISALLOW_FILE_MODS in wp-config.php). Update them by hand, or ask your host.', 'livepull' ) );
+			return new WP_Error(
+				'livepull_plugin_mods_off',
+				__( 'This site blocks installing plugins, so LivePull can\'t update them here (DISALLOW_FILE_MODS in wp-config.php). Update them by hand, or ask your host.', 'livepull' )
+			);
 		}
 		$row = null;
 		$cmp = self::compare();
@@ -437,7 +438,9 @@ class LivePull_Plugins {
 			return new WP_Error( 'livepull_plugin_blocked', $row['name'] . ': ' . $row['blocked'] );
 		}
 		$tmp = LivePull_Config::work_dir( 'plugin-in' ) . '/' . wp_generate_password( 20, false ) . '.zip';
-		$got = 'org' === $row['source'] ? self::download_org( $row['org_slug'], $row['live'], $tmp ) : new WP_Error( 'livepull_plugin_from_live', '' );
+		$got = 'org' === $row['source']
+			? self::download_org( $row['org_slug'], $row['live'], $tmp )
+			: new WP_Error( 'livepull_plugin_from_live', '' );
 		if ( ! is_wp_error( $got ) ) {
 			$got = self::check_zip( $tmp, $file, $row['name'], $row['live'] );
 			if ( is_wp_error( $got ) ) {
@@ -448,8 +451,15 @@ class LivePull_Plugins {
 			// Not on WordPress.org at that version (or not from there at all): live's own files.
 			if ( ! self::files_from_live() ) {
 				wp_delete_file( $tmp );
-				/* translators: 1: plugin name, 2: version */
-				return new WP_Error( 'livepull_plugin_not_org', sprintf( __( 'WordPress.org doesn\'t have %1$s %2$s, so update it by hand.', 'livepull' ), $row['name'], $row['live'] ) );
+				return new WP_Error(
+					'livepull_plugin_not_org',
+					sprintf(
+						/* translators: 1: plugin name, 2: version */
+						__( 'WordPress.org doesn\'t have %1$s %2$s, so update it by hand.', 'livepull' ),
+						$row['name'],
+						$row['live']
+					)
+				);
 			}
 			$got = LivePull_Plugin_Files::fetch( $file, $row['name'], (string) $grant, $tmp );
 			if ( ! is_wp_error( $got ) ) {
@@ -468,12 +478,20 @@ class LivePull_Plugins {
 			$made   = self::zip_plugin( $file, $backup );
 			if ( is_wp_error( $made ) ) {
 				wp_delete_file( $tmp );
-				/* translators: %s: why the backup failed */
-				return new WP_Error( 'livepull_plugin_backup', sprintf( __( 'Couldn\'t back up the current version first, so nothing was changed: %s', 'livepull' ), $made->get_error_message() ) );
+				return new WP_Error(
+					'livepull_plugin_backup',
+					sprintf(
+						/* translators: %s: why the backup failed */
+						__( 'Couldn\'t back up the current version first, so nothing was changed: %s', 'livepull' ),
+						$made->get_error_message()
+					)
+				);
 			}
 			self::prune_backups( $dir, $stem );
 		}
-		$done = self::is_mu( $file ) ? self::install_mu( $tmp, $file ) : ( '.' === dirname( $file ) ? self::install_single( $tmp, $file ) : self::install( $tmp ) );
+		$done = self::is_mu( $file )
+			? self::install_mu( $tmp, $file )
+			: ( '.' === dirname( $file ) ? self::install_single( $tmp, $file ) : self::install( $tmp ) );
 		wp_delete_file( $tmp );
 		if ( is_wp_error( $done ) ) {
 			// WordPress's installer clears the old folder first: put this site's version back.
@@ -483,8 +501,12 @@ class LivePull_Plugins {
 				/* translators: %s: why the install failed */
 				$msg = sprintf( __( '%s The version that was here has been put back.', 'livepull' ), $msg );
 			} elseif ( $backup ) {
-				/* translators: 1: why the install failed, 2: backup file name */
-				$msg = sprintf( __( '%1$s The version that was here couldn\'t be put back automatically: its backup is %2$s in LivePull\'s backups folder.', 'livepull' ), $msg, basename( $backup ) );
+				$msg = sprintf(
+					/* translators: 1: why the install failed, 2: backup file name */
+					__( '%1$s The version that was here couldn\'t be put back automatically: its backup is %2$s in LivePull\'s backups folder.', 'livepull' ),
+					$msg,
+					basename( $backup )
+				);
 			}
 			return new WP_Error( $done->get_error_code(), $msg );
 		}
@@ -503,7 +525,12 @@ class LivePull_Plugins {
 			'plugins',
 			array(),
 			array(
-				'note'   => sprintf( '%s: %s → %s', $row['name'], '' !== $row['here'] ? $row['here'] : ( 'differs' === $row['state'] ? 'no version' : 'not installed' ), $row['live'] ) . ( $note ? ' (' . $note . ')' : '' ),
+				'note'   => sprintf(
+					'%s: %s → %s',
+					$row['name'],
+					'' !== $row['here'] ? $row['here'] : ( 'differs' === $row['state'] ? 'no version' : 'not installed' ),
+					$row['live']
+				) . ( $note ? ' (' . $note . ')' : '' ),
 				'backup' => $backup,
 			)
 		);
@@ -519,8 +546,8 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * Switch on plugins that are on at live, in an order that works: plugins that need others
-	 * ("Requires Plugins") go after them, so this simply retries until nothing more can be done.
+	 * Activate plugins that are on at live. Keeps retrying, so ones that need others get
+	 * their turn.
 	 *
 	 * @param string[] $files Plugin files.
 	 * @return array file => true or an error message.
@@ -553,7 +580,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * Put a plugin back from its backup zip (after a failed install).
+	 * Restore a plugin from its backup zip.
 	 *
 	 * @param string $backup Backup zip.
 	 * @param string $file   Plugin file.
@@ -566,7 +593,7 @@ class LivePull_Plugins {
 			return $fs;
 		}
 		if ( ! self::valid_file( $file ) ) {
-			return new WP_Error( 'livepull_plugin_restore', 'Not a plugin file.' );
+			return new WP_Error( 'livepull_plugin_restore', __( 'Not a plugin file.', 'livepull' ) );
 		}
 		// Unpack next to LivePull's backups, then move it into place.
 		$tmp = LivePull_Config::work_dir( 'plugin-in' ) . '/' . wp_generate_password( 12, false );
@@ -585,7 +612,7 @@ class LivePull_Plugins {
 		$wp_filesystem->delete( $dest, true ); // No half-installed files left mixed in.
 		$moved = $wp_filesystem->move( $tmp . '/' . $name, $dest, true );
 		$wp_filesystem->delete( $tmp, true );
-		return $moved ? true : new WP_Error( 'livepull_plugin_restore', 'Couldn\'t move the backup into place.' );
+		return $moved ? true : new WP_Error( 'livepull_plugin_restore', __( 'Couldn\'t move the backup into place.', 'livepull' ) );
 	}
 
 	/** Keep the newest few backups of one plugin. */
@@ -603,7 +630,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * WordPress.org's download address for one version of a plugin.
+	 * Download URL for one version.
 	 *
 	 * @param string $slug    Plugin slug.
 	 * @param string $version Version.
@@ -614,7 +641,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * Download a plugin version from WordPress.org.
+	 * Download from WordPress.org.
 	 *
 	 * @return true|WP_Error
 	 */
@@ -631,9 +658,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * The zip must unpack to exactly this plugin's folder (or single file), so installing it
-	 * replaces the right plugin rather than adding another, and must be the plugin live has:
-	 * its main file says the same name and version.
+	 * Check the zip holds this plugin, in the right folder, at the right version.
 	 *
 	 * @param string $zip_path Downloaded zip.
 	 * @param string $file     Plugin file it should contain.
@@ -643,7 +668,10 @@ class LivePull_Plugins {
 	 */
 	private static function check_zip( $zip_path, $file, $name = '', $version = '' ) {
 		if ( ! class_exists( 'ZipArchive' ) ) {
-			return new WP_Error( 'livepull_plugin_zip', __( 'This server can\'t open zip files (its PHP has no zip extension). Ask your host to add it.', 'livepull' ) );
+			return new WP_Error(
+				'livepull_plugin_zip',
+				__( 'This server can\'t open zip files (its PHP has no zip extension). Ask your host to add it.', 'livepull' )
+			);
 		}
 		$zip = new ZipArchive();
 		if ( true !== $zip->open( $zip_path ) ) {
@@ -660,36 +688,67 @@ class LivePull_Plugins {
 			$bad   = false !== strpos( $entry, '..' ) || false !== strpos( $entry, '\\' ) || 0 === strpos( $entry, '/' ) || preg_match( '/^[A-Za-z]:/', $entry )
 				|| ( '' !== $want && 0 !== strpos( $entry, $want ) && rtrim( $want, '/' ) !== rtrim( $entry, '/' ) )
 				|| ( '' === $want && ! $mu && basename( $plain ) !== $entry )
-				|| ( $mu && basename( $plain ) !== $entry && 0 !== strpos( $entry, basename( $plain, '.php' ) . '/' ) ); // A must-use file and its own folder only.
+				|| ( $mu
+					&& basename( $plain ) !== $entry
+					&& 0 !== strpos( $entry, basename( $plain, '.php' ) . '/' ) ); // A must-use file and its own folder only.
 			if ( $bad ) {
 				$zip->close();
-				/* translators: %s: plugin name */
-				return new WP_Error( 'livepull_plugin_zip', sprintf( __( 'The download for %s unpacks to a different place than the plugin here, so it wasn\'t installed.', 'livepull' ), $label ) );
+				return new WP_Error(
+					'livepull_plugin_zip',
+					sprintf(
+						/* translators: %s: plugin name */
+						__( 'The download for %s unpacks to a different place than the plugin here, so it wasn\'t installed.', 'livepull' ),
+						$label
+					)
+				);
 			}
 		}
 		$head = $zip->getFromName( $main, 8192 );
 		$zip->close();
 		if ( false === $head ) {
-			/* translators: %s: plugin name */
-			return new WP_Error( 'livepull_plugin_zip', sprintf( __( 'The download for %s is missing the plugin\'s main file, so it wasn\'t installed.', 'livepull' ), $label ) );
+			return new WP_Error(
+				'livepull_plugin_zip',
+				sprintf(
+					/* translators: %s: plugin name */
+					__( 'The download for %s is missing the plugin\'s main file, so it wasn\'t installed.', 'livepull' ),
+					$label
+				)
+			);
 		}
 		$got = function ( $field ) use ( $head ) {
-			return preg_match( '/^[ \t\/*#@]*' . preg_quote( $field, '/' ) . ':(.*)$/mi', $head, $m ) ? trim( wp_strip_all_tags( preg_replace( '/\s*(?:\*\/|\?>).*/', '', $m[1] ) ) ) : '';
+			return preg_match( '/^[ \t\/*#@]*' . preg_quote( $field, '/' ) . ':(.*)$/mi', $head, $m )
+				? trim( wp_strip_all_tags( preg_replace( '/\s*(?:\*\/|\?>).*/', '', $m[1] ) ) )
+				: '';
 		};
 		if ( '' !== $version && $got( 'Version' ) !== $version ) {
-			/* translators: 1: plugin name, 2: version downloaded, 3: live's version */
-			return new WP_Error( 'livepull_plugin_zip', sprintf( __( 'The download for %1$s is version %2$s, not live\'s %3$s, so it wasn\'t installed.', 'livepull' ), $label, $got( 'Version' ), $version ) );
+			return new WP_Error(
+				'livepull_plugin_zip',
+				sprintf(
+					/* translators: 1: plugin name, 2: version downloaded, 3: live's version */
+					__( 'The download for %1$s is version %2$s, not live\'s %3$s, so it wasn\'t installed.', 'livepull' ),
+					$label,
+					$got( 'Version' ),
+					$version
+				)
+			);
 		}
 		$headerless = $mu && trim( $name ) === basename( $plain ); // A must-use file with no header: WordPress names it by its file.
 		if ( '' !== $name && ! $headerless && 0 !== strcasecmp( $got( 'Plugin Name' ), trim( $name ) ) ) {
-			/* translators: 1: plugin name, 2: name of the plugin that was downloaded */
-			return new WP_Error( 'livepull_plugin_zip', sprintf( __( 'The download for %1$s is a different plugin (%2$s), so it wasn\'t installed.', 'livepull' ), $label, $got( 'Plugin Name' ) ) );
+			return new WP_Error(
+				'livepull_plugin_zip',
+				sprintf(
+					/* translators: 1: plugin name, 2: name of the plugin that was downloaded */
+					__( 'The download for %1$s is a different plugin (%2$s), so it wasn\'t installed.', 'livepull' ),
+					$label,
+					$got( 'Plugin Name' )
+				)
+			);
 		}
 		return true;
 	}
 
 	/**
-	 * Install a plugin folder zip over the current version with WordPress's own installer.
+	 * Install over the current version with WordPress's own upgrader.
 	 *
 	 * @return true|WP_Error
 	 */
@@ -717,8 +776,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * Install a single-file plugin (one .php file in the plugins folder): WordPress's installer
-	 * would put it in a new folder, so unzip it and put the file in place.
+	 * Single-file plugins: the upgrader would put them in a new folder, so do it by hand.
 	 *
 	 * @return true|WP_Error
 	 */
@@ -740,7 +798,7 @@ class LivePull_Plugins {
 	}
 
 	/**
-	 * Install a must-use plugin: its file, and its folder if it has one, into the must-use folder.
+	 * Install a must-use plugin and its folder, if it has one.
 	 *
 	 * @return true|WP_Error
 	 */
@@ -775,7 +833,9 @@ class LivePull_Plugins {
 				return new WP_Error( 'livepull_plugin_install', __( 'Couldn\'t put the must-use plugin\'s folder in place.', 'livepull' ) );
 			}
 		}
-		return $wp_filesystem->move( $from . '/' . $name, WPMU_PLUGIN_DIR . '/' . $name, true ) ? true : new WP_Error( 'livepull_plugin_install', __( 'Couldn\'t put the must-use plugin in place.', 'livepull' ) );
+		return $wp_filesystem->move( $from . '/' . $name, WPMU_PLUGIN_DIR . '/' . $name, true )
+			? true
+			: new WP_Error( 'livepull_plugin_install', __( 'Couldn\'t put the must-use plugin in place.', 'livepull' ) );
 	}
 
 	/** WordPress's file access, loaded for installing. */
@@ -785,7 +845,10 @@ class LivePull_Plugins {
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
 		if ( ! WP_Filesystem() ) {
-			return new WP_Error( 'livepull_plugin_fs', __( 'WordPress can\'t write to the plugins folder on this site without FTP details. Ask your host to make wp-content/plugins writable, or update these plugins by hand.', 'livepull' ) );
+			return new WP_Error(
+				'livepull_plugin_fs',
+				__( 'WordPress can\'t write to the plugins folder on this site without FTP details. Ask your host to make wp-content/plugins writable, or update these plugins by hand.', 'livepull' )
+			);
 		}
 		return true;
 	}

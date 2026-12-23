@@ -1,17 +1,10 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-// LivePull's job is moving content between databases, so it reads and writes tables directly
-// (always through $wpdb with prepared values). Results are never cached on purpose: each read
-// must see the database as it is right now.
+// Direct queries on purpose, and nothing here should be cached.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
-/**
- * LivePull screen.
- *
- * Live site:  shows the URL + key to paste into the local site.
- * Local site: connect to live, preview, pull, resolve conflicts, see local changes.
- */
+/** The LivePull admin screen, for both the live site and the local copy. */
 final class LivePull_Admin {
 
 	const SLUG = 'livepull';
@@ -20,18 +13,31 @@ final class LivePull_Admin {
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue' ) );
-		// Finish a "Copy everything" whose last request ended while moving files into place.
+		// Finish a copy whose last request died while moving files.
 		add_action( 'admin_init', array( __CLASS__, 'resume_copy' ) );
 		add_action( 'admin_post_livepull_save', array( __CLASS__, 'save' ) );
 		add_action( 'admin_post_livepull_schedule', array( __CLASS__, 'save_schedule' ) );
-		foreach ( array( 'status', 'pull', 'resolve', 'local_changes', 'cancel', 'restore', 'full', 'forget_held', 'compare', 'health', 'diagnostics', 'push_plan', 'push', 'full_request', 'full_request_status', 'plugins_compare', 'plugins_update', 'plugins_activate' ) as $a ) {
+		foreach ( array(
+			'status', 'pull', 'resolve', 'local_changes', 'cancel', 'restore', 'full', 'forget_held', 'compare',
+			'health', 'diagnostics', 'push_plan', 'push', 'full_request', 'full_request_status', 'plugins_compare',
+			'plugins_update', 'plugins_activate',
+		) as $a ) {
 			add_action( 'wp_ajax_livepull_' . $a, array( __CLASS__, 'ajax_' . $a ) );
 		}
 	}
 
-	/** Echo translated text that contains simple formatting (bold, italics, code, links). */
+	/** Echo translated text with basic formatting. */
 	private static function kses_e( $html ) {
-		echo wp_kses( $html, array( 'strong' => array(), 'em' => array(), 'code' => array(), 'br' => array(), 'a' => array( 'href' => array(), 'target' => array(), 'rel' => array() ) ) );
+		echo wp_kses(
+			$html,
+			array(
+				'strong' => array(),
+				'em'     => array(),
+				'code'   => array(),
+				'br'     => array(),
+				'a'      => array( 'href' => array(), 'target' => array(), 'rel' => array() ),
+			)
+		);
 	}
 
 	public static function resume_copy() {
@@ -48,11 +54,7 @@ final class LivePull_Admin {
 		}
 	}
 
-	/**
-	 * Old links to Tools → LivePull (bookmarks, emails, other sites' links): WordPress would still
-	 * draw the screen at tools.php, under the Tools menu. Send them to the same screen in its new
-	 * place instead (runs before any output).
-	 */
+	/** Old Tools → LivePull links would still load at tools.php, so redirect them. */
 	public static function old_link() {
 		global $pagenow;
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only reads which screen was asked for.
@@ -63,10 +65,10 @@ final class LivePull_Admin {
 		}
 	}
 
-	/** Screen hook of the LivePull page, set when the menu is added. */
+	/** Screen hook, set when the menu is added. */
 	private static $hook = '';
 
-	/** admin_enqueue_scripts: load the page's files on the LivePull screen only. */
+	/** Only load our files on our own screen. */
 	public static function enqueue( $hook_suffix ) {
 		if ( self::$hook && $hook_suffix === self::$hook ) {
 			self::assets();
@@ -78,7 +80,7 @@ final class LivePull_Admin {
 	}
 
 	public static function assets() {
-		// Works whether installed as a normal plugin or a must-use plugin.
+		// plugins_url() also works for a must-use install.
 		$base = plugins_url( 'assets/', LIVEPULL_FILE );
 		wp_enqueue_style( 'livepull-admin', $base . 'admin.css', array(), LivePull_Config::VERSION );
 		wp_enqueue_script( 'livepull-admin', $base . 'admin.js', array( 'wp-i18n' ), LivePull_Config::VERSION, true );
@@ -91,7 +93,7 @@ final class LivePull_Admin {
 		) );
 	}
 
-	/** If the script fails to load, say so instead of spinning forever (printed before it, so it runs either way). */
+	/** Printed before the script, so there's a message if it never loads. */
 	private static function noscript_note() {
 		return 'window.addEventListener("load",function(){if(!window.LIVEPULL_LOADED){var s=document.getElementById("livepull-status");if(s&&s.classList.contains("is-loading")){s.className="livepull-statusline is-error";var t=s.querySelector(".livepull-status-text")||s;t.textContent=' . wp_json_encode( __( 'The LivePull script did not load (check the plugin files are complete, and that no optimisation plugin is blocking assets/admin.js).', 'livepull' ) ) . ';}}});';
 	}
@@ -141,14 +143,18 @@ final class LivePull_Admin {
 			wp_safe_redirect( self::url( array( 'tab' => 'settings', 'msg' => 'saved' ) ) . '#livepull-quiet' );
 			exit;
 		} elseif ( 'undo' === $do ) {
-			// Put back what a change log row removed (a deleted item, or a menu's place).
+			// Put back something from the change log.
 			$row  = isset( $_POST['row'] ) ? absint( wp_unslash( $_POST['row'] ) ) : 0;
 			$tab  = isset( $_POST['tab'] ) ? sanitize_key( wp_unslash( $_POST['tab'] ) ) : '';
 			$done = LivePull_Undo::put_back( $row );
 			if ( is_wp_error( $done ) ) {
 				set_transient( 'livepull_undo_error_' . get_current_user_id(), $done->get_error_message(), 5 * MINUTE_IN_SECONDS );
 			}
-			wp_safe_redirect( self::url( array_filter( array( 'tab' => $tab, 'msg' => is_wp_error( $done ) ? 'undo_failed' : 'undone', 'lp_log' => '1' ) ) ) . '#livepull-log' );
+			wp_safe_redirect( self::url( array_filter( array(
+				'tab'    => $tab,
+				'msg'    => is_wp_error( $done ) ? 'undo_failed' : 'undone',
+				'lp_log' => '1',
+			) ) ) . '#livepull-log' );
 			exit;
 		} elseif ( 'fullcopy' === $do && ! defined( 'LIVEPULL_ALLOW_FULL_COPY' ) ) {
 			$allow = isset( $_POST['allow'] ) ? sanitize_key( wp_unslash( $_POST['allow'] ) ) : 'off';
@@ -158,7 +164,7 @@ final class LivePull_Admin {
 			} else {
 				LivePull_Full::revoke();
 			}
-			wp_safe_redirect( self::url( array( 'msg' => 'saved' ) ) . '#livepull-copy-code' ); // Straight to the code.
+			wp_safe_redirect( self::url( array( 'msg' => 'saved' ) ) . '#livepull-copy-code' ); // Jump straight to the code.
 			exit;
 		} elseif ( 'role' === $do ) {
 			$role = isset( $_POST['role'] ) && 'live' === $_POST['role'] ? 'live' : 'local';
@@ -169,7 +175,7 @@ final class LivePull_Admin {
 			$msg = '';
 		} elseif ( 'stats' === $do ) {
 			$on = isset( $_POST['stats'] ) && 'on' === sanitize_key( wp_unslash( $_POST['stats'] ) ) && ! LivePull_Stats::forced_off();
-			if ( ! LivePull_Stats::forced_off() ) { // LIVEPULL_DISABLE_STATS leaves the saved choice alone.
+			if ( ! LivePull_Stats::forced_off() ) { // LIVEPULL_DISABLE_STATS shouldn't overwrite the saved choice.
 				LivePull_Stats::set( $on );
 			}
 			$back = isset( $_POST['from'] ) && 'settings' === sanitize_key( wp_unslash( $_POST['from'] ) ) ? array( 'tab' => 'settings' ) : array();
@@ -189,7 +195,7 @@ final class LivePull_Admin {
 			$when = isset( $_POST['expires'] ) ? sanitize_key( wp_unslash( $_POST['expires'] ) ) : '1h';
 			$code = LivePull_Push::enable( isset( $ttls[ $when ] ) ? $ttls[ $when ] : HOUR_IN_SECONDS, ! empty( $_POST['allow_scripts'] ) );
 			if ( ! is_wp_error( $code ) ) {
-				// Shown once, on the next screen, to this administrator only.
+				// Shown once, to this admin only.
 				set_transient( 'livepull_push_code_' . get_current_user_id(), $code, 10 * MINUTE_IN_SECONDS );
 			}
 			$msg = 'pushon';
@@ -209,7 +215,15 @@ final class LivePull_Admin {
 			$id = isset( $_POST['push'] ) ? sanitize_text_field( wp_unslash( $_POST['push'] ) ) : '';
 			$r  = LivePull_Push::undo( $id, ! empty( $_POST['force'] ) );
 			if ( is_wp_error( $r ) ) {
-				set_transient( 'livepull_push_msg_' . get_current_user_id(), array( 'push' => $id, 'error' => $r->get_error_message(), 'changed' => 'livepull_push_undo_changed' === $r->get_error_code() ), 10 * MINUTE_IN_SECONDS );
+				set_transient(
+					'livepull_push_msg_' . get_current_user_id(),
+					array(
+						'push'    => $id,
+						'error'   => $r->get_error_message(),
+						'changed' => 'livepull_push_undo_changed' === $r->get_error_code(),
+					),
+					10 * MINUTE_IN_SECONDS
+				);
 				$msg = '';
 			} else {
 				$msg = 'pushundone';
@@ -244,7 +258,7 @@ final class LivePull_Admin {
 		exit;
 	}
 
-	/** A connection code carries the live URL and key in one paste: "livepull1:" + base64(JSON). */
+	/** "livepull1:" + base64 JSON of the URL and key. */
 	public static function make_code() {
 		return 'livepull1:' . base64_encode( wp_json_encode( array( 'u' => home_url(), 'k' => LivePull_Config::secret() ) ) ); // phpcs:ignore
 	}
@@ -252,12 +266,17 @@ final class LivePull_Admin {
 	/** @return array{0:string,1:string}|null [ url, key ] */
 	public static function parse_code( $code ) {
 		$code = trim( (string) $code );
-		// "wpsync1:" codes come from the plugin's earlier name (WP Sync).
+		// "wpsync1:" is from when the plugin was called WP Sync.
 		if ( ! preg_match( '/^(?:livepull1|wpsync1):(.+)$/s', $code, $m ) ) {
 			return null;
 		}
 		$data = json_decode( (string) base64_decode( $m[1], true ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- decoding the connection code the user pasted.
-		if ( ! is_array( $data ) || empty( $data['u'] ) || empty( $data['k'] ) || ! is_string( $data['u'] ) || ! is_string( $data['k'] ) || strlen( $data['k'] ) < 32 ) {
+		if ( ! is_array( $data )
+			|| empty( $data['u'] )
+			|| empty( $data['k'] )
+			|| ! is_string( $data['u'] )
+			|| ! is_string( $data['k'] )
+			|| strlen( $data['k'] ) < 32 ) {
 			return null;
 		}
 		$url = esc_url_raw( $data['u'] );
@@ -266,14 +285,14 @@ final class LivePull_Admin {
 
 	/* ============================================================== Render */
 
-	/** Which tab to open first (from the address, e.g. after saving settings). */
+	/** Which tab to open first. */
 	private static function current_tab() {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only picks which tab is open.
 		$tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : 'pull';
 		return in_array( $tab, array( 'pull', 'push', 'conflicts', 'history', 'plugins', 'copy', 'backups', 'settings' ), true ) ? $tab : 'pull';
 	}
 
-	/** "live", "local" or "" (not chosen yet). A site connected to live is always local. */
+	/** "live", "local", or "" if not chosen yet. */
 	public static function role() {
 		return LivePull_Config::role();
 	}
@@ -323,7 +342,29 @@ final class LivePull_Admin {
 			<?php LivePull_Changelog::notice(); ?>
 			<?php LivePull_Stats::maybe_ask(); ?>
 			<?php if ( LivePull_Quiet::is_copy() && ( LivePull_Quiet::blocking_tracking() || LivePull_Quiet::holding_email() ) ) : ?>
-				<p class="livepull-quiet-note description"><?php self::kses_e( sprintf( /* translators: 1: what's switched on, 2: Settings link */ __( 'Quiet copy: %1$s. <a href="%2$s">Change</a>', 'livepull' ), esc_html( implode( ', ', array_filter( array( LivePull_Quiet::blocking_tracking() ? __( 'tracking taken out of pages', 'livepull' ) : '', LivePull_Quiet::holding_email() ? sprintf( /* translators: %d: emails held */ _n( 'email held (%d so far)', 'email held (%d so far)', count( LivePull_Quiet::held() ), 'livepull' ), count( LivePull_Quiet::held() ) ) : '' ) ) ) ), esc_url( self::url( array( 'tab' => 'settings' ) ) . '#livepull-quiet' ) ) ); ?></p>
+				<p class="livepull-quiet-note description"><?php self::kses_e( sprintf(
+					/* translators: 1: what's switched on, 2: Settings link */
+					__( 'Quiet copy: %1$s. <a href="%2$s">Change</a>', 'livepull' ),
+					esc_html( implode(
+						', ',
+						array_filter( array(
+							LivePull_Quiet::blocking_tracking() ? __( 'tracking taken out of pages', 'livepull' ) : '',
+							LivePull_Quiet::holding_email()
+								? sprintf(
+									/* translators: %d: emails held */
+									_n(
+										'email held (%d so far)',
+										'email held (%d so far)',
+										count( LivePull_Quiet::held() ),
+										'livepull'
+									),
+									count( LivePull_Quiet::held() )
+								)
+								: '',
+						) )
+					) ),
+					esc_url( self::url( array( 'tab' => 'settings' ) ) . '#livepull-quiet' )
+				) ); ?></p>
 			<?php endif; ?>
 			<?php do_action( 'livepull_admin_notices' ); ?>
 			<?php
@@ -351,7 +392,11 @@ final class LivePull_Admin {
 			if ( is_array( $missing_plugins ) && $missing_plugins ) :
 				delete_option( 'livepull_copy_missing_plugins' );
 				?>
-				<div class="notice notice-info is-dismissible"><p><?php echo esc_html( sprintf( /* translators: %s: plugin folder names */ __( 'Copy everything: live also runs plugins that aren\'t installed here, so they were left off: %s. Install them here if you need them.', 'livepull' ), implode( ', ', array_map( 'sanitize_text_field', $missing_plugins ) ) ) ); ?></p></div>
+				<div class="notice notice-info is-dismissible"><p><?php echo esc_html( sprintf(
+					/* translators: %s: plugin folder names */
+					__( 'Copy everything: live also runs plugins that aren\'t installed here, so they were left off: %s. Install them here if you need them.', 'livepull' ),
+					implode( ', ', array_map( 'sanitize_text_field', $missing_plugins ) )
+				) ); ?></p></div>
 			<?php endif; ?>
 			<?php
 			if ( ! function_exists( 'get_plugins' ) ) {
@@ -359,15 +404,23 @@ final class LivePull_Admin {
 			}
 			$copies = array();
 			foreach ( get_plugins() as $file => $data ) {
-				// LivePull itself, under any folder name: not other plugins whose names start with
-				// "LivePull" (such as LivePull Stats Receiver).
+				// Match on text domain, so LivePull Stats Receiver doesn't count as a copy.
 				if ( isset( $data['TextDomain'] ) && 'livepull' === $data['TextDomain'] ) {
 					$copies[ $file ] = $data['Version'];
 				}
 			}
 			if ( count( $copies ) > 1 ) :
 				?>
-				<div class="notice notice-warning"><p><?php self::kses_e( sprintf( /* translators: 1: list of copies, 2: folder name, 3: Plugins screen URL */ __( '<strong>LivePull is installed more than once</strong> (%1$s). Only the copy in <code>%2$s</code> is running. Delete the others on the <a href="%3$s">Plugins</a> screen (deactivate first) so updates go to the right one.', 'livepull' ), esc_html( implode( ', ', array_map( function ( $f, $v ) { return dirname( $f ) . ' v' . $v; }, array_keys( $copies ), $copies ) ) ), esc_html( dirname( plugin_basename( LIVEPULL_FILE ) ) ), esc_url( admin_url( 'plugins.php' ) ) ) ); ?></p></div>
+				<div class="notice notice-warning"><p><?php self::kses_e( sprintf(
+					/* translators: 1: list of copies, 2: folder name, 3: Plugins screen URL */
+					__( '<strong>LivePull is installed more than once</strong> (%1$s). Only the copy in <code>%2$s</code> is running. Delete the others on the <a href="%3$s">Plugins</a> screen (deactivate first) so updates go to the right one.', 'livepull' ),
+					esc_html( implode(
+						', ',
+						array_map( function ( $f, $v ) { return dirname( $f ) . ' v' . $v; }, array_keys( $copies ), $copies )
+					) ),
+					esc_html( dirname( plugin_basename( LIVEPULL_FILE ) ) ),
+					esc_url( admin_url( 'plugins.php' ) )
+				) ); ?></p></div>
 			<?php endif; ?>
 			<?php
 			$place_errors = get_option( 'livepull_full_place_errors' );
@@ -395,7 +448,7 @@ final class LivePull_Admin {
 		<?php
 	}
 
-	/** A small form that switches which kind of site this is. */
+	/** Form to switch between live and local. */
 	private static function role_button( $role, $label, $class = 'button-link' ) {
 		?>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="livepull-inline">
@@ -408,7 +461,7 @@ final class LivePull_Admin {
 		<?php
 	}
 
-	/** First visit: one question. */
+	/** First visit. */
 	private static function render_choose() {
 		?>
 		<p class="livepull-lead"><?php esc_html_e( 'LivePull brings the changes your client makes on their live site into your local or staging copy, without overwriting your own work.', 'livepull' ); ?></p>
@@ -428,7 +481,7 @@ final class LivePull_Admin {
 		<?php
 	}
 
-	/** Local copy, not connected yet: three steps. */
+	/** Local, not connected yet. */
 	private static function render_connect() {
 		?>
 		<div class="livepull-card livepull-setup">
@@ -444,7 +497,7 @@ final class LivePull_Admin {
 		<?php
 	}
 
-	/** Live site: only what's needed here. */
+	/** Live site. */
 	private static function render_live() {
 		global $wpdb;
 		$secret = LivePull_Config::secret();
@@ -452,7 +505,16 @@ final class LivePull_Admin {
 		?>
 		<div class="livepull-card livepull-setup">
 			<h2><?php esc_html_e( 'This is the live site', 'livepull' ); ?></h2>
-			<p class="livepull-statusline is-ok"><span class="livepull-dot"></span> <?php echo esc_html( sprintf( /* translators: %d: number of changes */ _n( 'Noting changes as they happen: %d recorded so far.', 'Noting changes as they happen: %d recorded so far.', $count, 'livepull' ), $count ) ); ?></p>
+			<p class="livepull-statusline is-ok"><span class="livepull-dot"></span> <?php echo esc_html( sprintf(
+				/* translators: %d: number of changes */
+				_n(
+					'Noting changes as they happen: %d recorded so far.',
+					'Noting changes as they happen: %d recorded so far.',
+					$count,
+					'livepull'
+				),
+				$count
+			) ); ?></p>
 			<?php if ( strlen( $secret ) >= 32 ) : ?>
 				<p><?php self::kses_e( __( 'Copy this code into <strong>LivePull</strong> on your local or staging copy. That\'s all.', 'livepull' ) ); ?></p>
 				<p class="livepull-copy livepull-copy-big"><input type="password" readonly class="large-text code" value="<?php echo esc_attr( self::make_code() ); ?>" aria-label="<?php esc_attr_e( 'Connection code', 'livepull' ); ?>"><button type="button" class="button livepull-reveal"><?php esc_html_e( 'Show', 'livepull' ); ?></button><button type="button" class="button button-primary livepull-copy-btn"><?php esc_html_e( 'Copy', 'livepull' ); ?></button></p>
@@ -471,7 +533,7 @@ final class LivePull_Admin {
 		self::render_source( true, __( 'Key and full copies', 'livepull' ) );
 	}
 
-	/** Live: allow pushes from staging, and the pushes received (with undo). */
+	/** Allow pushes, and list the ones received. */
 	private static function render_push_live() {
 		LivePull_Push::cleanup_stale();
 		$s       = LivePull_Push::settings();
@@ -553,11 +615,23 @@ final class LivePull_Admin {
 				<?php foreach ( $records as $r ) : ?>
 					<?php
 					$rep   = isset( $r['report'] ) ? (array) $r['report'] : array();
-					$items = array_merge( isset( $rep['created'] ) ? (array) $rep['created'] : array(), isset( $rep['updated'] ) ? (array) $rep['updated'] : array(), isset( $rep['deleted'] ) ? (array) $rep['deleted'] : array() );
+					$items = array_merge(
+						isset( $rep['created'] ) ? (array) $rep['created'] : array(),
+						isset( $rep['updated'] ) ? (array) $rep['updated'] : array(),
+						isset( $rep['deleted'] ) ? (array) $rep['deleted'] : array()
+					);
 					$what  = array(
-						'done'   => LivePull_History::summary( array( 'created_count' => count( isset( $rep['created'] ) ? (array) $rep['created'] : array() ), 'updated_count' => count( isset( $rep['updated'] ) ? (array) $rep['updated'] : array() ), 'deleted_count' => count( isset( $rep['deleted'] ) ? (array) $rep['deleted'] : array() ), 'files' => isset( $rep['files'] ) ? (int) $rep['files'] : 0 ) ),
-						/* translators: %s: when it was undone */
-						'undone' => sprintf( __( 'Undone %s ago', 'livepull' ), isset( $r['undone_at'] ) ? human_time_diff( (int) $r['undone_at'] ) : '' ),
+						'done'   => LivePull_History::summary( array(
+							'created_count' => count( isset( $rep['created'] ) ? (array) $rep['created'] : array() ),
+							'updated_count' => count( isset( $rep['updated'] ) ? (array) $rep['updated'] : array() ),
+							'deleted_count' => count( isset( $rep['deleted'] ) ? (array) $rep['deleted'] : array() ),
+							'files'         => isset( $rep['files'] ) ? (int) $rep['files'] : 0,
+						) ),
+						'undone' => sprintf(
+							/* translators: %s: when it was undone */
+							__( 'Undone %s ago', 'livepull' ),
+							isset( $r['undone_at'] ) ? human_time_diff( (int) $r['undone_at'] ) : ''
+						),
 						'failed' => __( 'Stopped and put back: ', 'livepull' ) . ( isset( $r['error'] ) ? $r['error'] : '' ),
 						'open'   => __( 'In progress…', 'livepull' ),
 					);
@@ -588,7 +662,7 @@ final class LivePull_Admin {
 		<?php
 	}
 
-	/** Staging: the Push to live tab. */
+	/** The Push to live tab. */
 	private static function render_push_local() {
 		$remote = LivePull_Pusher::remote();
 		?>
@@ -627,7 +701,10 @@ final class LivePull_Admin {
 				<div id="livepull-push-result"></div>
 				<p class="description">
 					<?php
-					echo esc_html( sprintf( /* translators: %s: live site address */ __( 'Pushing to %s.', 'livepull' ), preg_replace( '#^https?://#', '', $remote['url'] ) ) );
+					echo esc_html( sprintf(
+						/* translators: %s: live site address */ __( 'Pushing to %s.', 'livepull' ),
+						preg_replace( '#^https?://#', '', $remote['url'] )
+					) );
 					if ( ! empty( $remote['expires'] ) ) {
 						echo ' ' . esc_html( (int) $remote['expires'] > time()
 							/* translators: %s: time left */
@@ -646,7 +723,7 @@ final class LivePull_Admin {
 		<?php
 	}
 
-	/** The pick list for a push. */
+	/** Pick list for a push. */
 	public static function push_plan_table( array $plan ) {
 		$rows = $plan['items'];
 		if ( ! empty( $plan['unsaved'] ) ) {
@@ -662,7 +739,7 @@ final class LivePull_Admin {
 			echo '<p class="livepull-empty">' . esc_html__( 'Nothing changed here since your last pull, so there\'s nothing to push.', 'livepull' ) . '</p>';
 			return;
 		}
-		// Menus are one row: the menu and its links go together.
+		// A menu and its links are one row.
 		$menus = array();
 		$other = array();
 		foreach ( $rows as $r ) {
@@ -672,7 +749,7 @@ final class LivePull_Admin {
 				$other[] = $r;
 			}
 		}
-		// A menu deleted here: the menu and its links are one deletion, unticked like the rest.
+		// Same for a deleted menu. Unticked, like other deletions.
 		$gone_menu = array();
 		foreach ( $other as $i => $r ) {
 			if ( 'delete' === $r['action'] && 0 === strpos( $r['key'], 'term:' ) && isset( $menus[ substr( $r['key'], 5 ) ] ) ) {
@@ -711,8 +788,15 @@ final class LivePull_Admin {
 					}
 				}
 				if ( isset( $gone_menu[ $sid ] ) ) {
-					/* translators: %s: menu name */
-					self::push_row( $keys, sprintf( __( '%s (deleted here, with all its links)', 'livepull' ), $gone_menu[ $sid ] ), 'delete', $conflict, '', array() );
+					self::push_row(
+						$keys,
+						/* translators: %s: menu name */
+						sprintf( __( '%s (deleted here, with all its links)', 'livepull' ), $gone_menu[ $sid ] ),
+						'delete',
+						$conflict,
+						'',
+						array()
+					);
 					continue;
 				}
 				/* translators: %s: menu name */
@@ -729,12 +813,17 @@ final class LivePull_Admin {
 
 	private static function push_row( array $keys, $label, $action, $conflict, $blocked, array $links = array() ) {
 		$checked = ! $conflict && ! $blocked && 'delete' !== $action;
-		$note    = $blocked ? $blocked : ( $conflict ? __( 'Changed on live too since your last pull. Left out so the client\'s edit isn\'t lost: pull first, or tick "Replace live\'s version".', 'livepull' ) : '' );
+		$note    = $blocked
+			? $blocked
+			: ( $conflict ? __( 'Changed on live too since your last pull. Left out so the client\'s edit isn\'t lost: pull first, or tick "Replace live\'s version".', 'livepull' ) : '' );
 		echo '<tr data-keys="' . esc_attr( implode( ',', $keys ) ) . '"' . ( 1 === count( $keys ) ? ' data-key="' . esc_attr( $keys[0] ) . '"' : '' ) . ( $conflict ? ' class="is-conflict"' : '' ) . '>';
 		echo '<td class="check-column"><input type="checkbox" class="livepull-push-pick"' . ( $checked ? ' checked' : '' ) . ( $blocked || $conflict ? ' disabled' : '' ) . ' aria-label="' . esc_attr( $label ) . '"></td>';
 		echo '<td>' . esc_html( $label );
 		if ( $links ) {
-			echo '<details class="livepull-menu-links"><summary>' . esc_html( sprintf( /* translators: %d: number of links */ _n( '%d link changed', '%d links changed', count( $links ), 'livepull' ), count( $links ) ) ) . '</summary><ul>';
+			echo '<details class="livepull-menu-links"><summary>' . esc_html( sprintf(
+				/* translators: %d: number of links */ _n( '%d link changed', '%d links changed', count( $links ), 'livepull' ),
+				count( $links )
+			) ) . '</summary><ul>';
 			foreach ( $links as $l ) {
 				echo '<li>' . esc_html( $l ) . '</li>';
 			}
@@ -778,7 +867,11 @@ final class LivePull_Admin {
 		}
 		if ( is_wp_error( $state ) ) {
 			$data = $state->get_error_data();
-			wp_send_json_error( array( 'message' => $state->get_error_message(), 'code' => $state->get_error_code(), 'conflicts' => isset( $data['conflicts'] ) ? $data['conflicts'] : array() ) );
+			wp_send_json_error( array(
+				'message'   => $state->get_error_message(),
+				'code'      => $state->get_error_code(),
+				'conflicts' => isset( $data['conflicts'] ) ? $data['conflicts'] : array(),
+			) );
 		}
 		wp_send_json_success( array(
 			'done'     => ! empty( $state['done'] ),
@@ -790,7 +883,7 @@ final class LivePull_Admin {
 		) );
 	}
 
-	/** Local copy connected to live: status line, then tabs. */
+	/** Connected local site: status line and tabs. */
 	private static function render_local() {
 		$tab       = self::current_tab();
 		$conflicts = LivePull_Puller::conflicts();
@@ -821,63 +914,11 @@ final class LivePull_Admin {
 			<?php endforeach; ?>
 		</nav>
 
-		<?php // ---------------------------------------------------------------- Pull ?>
 		<section class="livepull-panel" data-panel="pull" <?php echo 'pull' === $tab ? '' : 'hidden'; ?>>
-			<?php if ( ! $history && ! get_option( 'livepull_last_pull' ) ) : ?>
-				<div class="livepull-firstrun">
-					<strong><?php esc_html_e( 'You\'re connected. Here\'s how it works:', 'livepull' ); ?></strong>
-					<ol>
-						<li><?php self::kses_e( __( '<strong>Check for changes</strong> shows everything that changed on live, with a tick box for each.', 'livepull' ) ); ?></li>
-						<li><?php self::kses_e( __( 'Untick anything you don\'t want yet, then <strong>Pull</strong>. A backup is taken first, so you can always undo.', 'livepull' ) ); ?></li>
-						<li><?php self::kses_e( __( 'If something changed on live <em>and</em> here, your version is kept and it\'s listed under <strong>Conflicts</strong> for you to decide.', 'livepull' ) ); ?></li>
-					</ol>
-					<p id="livepull-recording" class="description" hidden></p>
-				</div>
-			<?php else : ?>
-				<p id="livepull-recording" class="description" hidden></p>
-			<?php endif; ?>
-			<div id="livepull-notices"></div>
-
-			<div class="livepull-actions">
-				<button type="button" class="button button-primary button-hero" id="livepull-preview" disabled><?php esc_html_e( 'Check for changes', 'livepull' ); ?></button>
-				<button type="button" class="button-link" id="livepull-pull" disabled><?php esc_html_e( 'or pull everything now without checking', 'livepull' ); ?></button>
-				<button type="button" class="button-link livepull-danger" id="livepull-cancel" hidden><?php esc_html_e( 'Stop', 'livepull' ); ?></button>
-			</div>
-
-			<div id="livepull-progress" class="livepull-progress" hidden>
-				<div class="livepull-bar"><span></span></div>
-				<p class="livepull-progress-text"></p>
-			</div>
-			<div id="livepull-result"></div>
-
-			<details class="livepull-advanced">
-				<summary><?php esc_html_e( 'More options', 'livepull' ); ?></summary>
-				<p>
-					<label><input type="checkbox" id="livepull-all"> <?php self::kses_e( __( '<strong>Compare all content with live</strong> (first sync)', 'livepull' ) ); ?></label><br>
-					<span class="description"><?php esc_html_e( 'Looks at every post, page, image and category on live, not just changes noted since LivePull was installed there. Your local edits are still kept.', 'livepull' ); ?></span>
-				</p>
-				<p>
-					<label><strong><?php esc_html_e( 'Or catch up from a date', 'livepull' ); ?></strong><br>
-					<input type="date" id="livepull-since"></label><br>
-					<span class="description"><?php esc_html_e( 'Everything changed on live since that date, for example the day you made this copy.', 'livepull' ); ?></span>
-				</p>
-				<p>
-					<label><input type="checkbox" id="livepull-theirs"> <?php esc_html_e( 'Let live win every conflict', 'livepull' ); ?></label><br>
-					<span class="description"><?php esc_html_e( 'Overwrites your local edits wherever live changed the same thing.', 'livepull' ); ?></span>
-				</p>
-				<p>
-					<label><input type="checkbox" id="livepull-redownload"> <?php esc_html_e( 'Download media files again even if they\'re already here', 'livepull' ); ?></label>
-				</p>
-			</details>
-
-			<details class="livepull-advanced livepull-what">
-				<summary><?php esc_html_e( 'What does a pull bring across?', 'livepull' ); ?></summary>
-				<?php self::what_gets_pulled(); ?>
-			</details>
+			<?php self::render_pull_tab( ! $history ); ?>
 		</section>
 
-		<?php // ----------------------------------------------------------- Conflicts ?>
- <section class="livepull-panel" data-panel="push" <?php echo 'push' === $tab ? '' : 'hidden'; ?>>
+		<section class="livepull-panel" data-panel="push" <?php echo 'push' === $tab ? '' : 'hidden'; ?>>
 			<?php self::render_push_local(); ?>
 		</section>
 
@@ -889,73 +930,144 @@ final class LivePull_Admin {
 			<div id="livepull-local" data-lazy="1"><p><span class="spinner is-active"></span></p></div>
 		</section>
 
-		<?php // ------------------------------------------------------------- History ?>
 		<section class="livepull-panel" data-panel="history" <?php echo 'history' === $tab ? '' : 'hidden'; ?>>
 			<div id="livepull-history"><?php self::history_table( $history ); ?></div>
 			<?php self::recent_changes( false, 'history' ); ?>
 		</section>
 
-		<?php // ----------------------------------------------------- Copy everything ?>
 		<section class="livepull-panel" data-panel="plugins" <?php echo 'plugins' === $tab ? '' : 'hidden'; ?>>
-			<h2><?php esc_html_e( 'Plugins', 'livepull' ); ?></h2>
-			<p class="description"><?php esc_html_e( 'Plugins whose version here differs from live, and plugins live has that this site doesn\'t. Tick the ones that should match live and LivePull installs live\'s exact version, and switches it on if it\'s on at live (it never switches plugins off). Free plugins come from WordPress.org; others come from live\'s own files, which you approve on live with one click. Must-use plugins are included (they\'re always on), except your host\'s own ones on live, which belong to live\'s server. Drop-ins such as object-cache.php are never copied.', 'livepull' ); ?></p>
-			<p class="description"><?php esc_html_e( 'The version here is zipped first (the last 5 of each plugin are kept in LivePull\'s backups folder, wp-content/uploads/livepull-…/plugin-backups). If installing fails, it\'s put back automatically. To go back later, download that zip by FTP or your host\'s file manager and upload it under Plugins → Add New Plugin → Upload Plugin.', 'livepull' ); ?></p>
-			<p><button type="button" class="button" id="livepull-plugins-check"><?php esc_html_e( 'Check plugins', 'livepull' ); ?></button></p>
-			<div id="livepull-plugins-list"></div>
-			<div id="livepull-plugins-result"></div>
+			<?php self::render_plugins_tab(); ?>
 		</section>
 
 		<section class="livepull-panel" data-panel="copy" <?php echo 'copy' === $tab ? '' : 'hidden'; ?>>
-			<h2><?php esc_html_e( 'Copy everything from live', 'livepull' ); ?></h2>
-			<p><?php self::kses_e( sprintf( /* translators: %s: this site's address */ __( 'Replaces this site\'s <strong>whole database</strong> with a copy of live: posts, pages, menus, settings, Divi Theme Builder and Library, widgets, users and plugin data. Live URLs are switched to <code>%s</code>. Use it to start fresh, or when this copy has drifted too far from live.', 'livepull' ), esc_html( home_url() ) ) ); ?></p>
-				<ul class="livepull-bullets">
-					<li><?php self::kses_e( __( 'Your current database is backed up first (restore it any time from the <em>Backups</em> tab).', 'livepull' ) ); ?></li>
-					<li><?php esc_html_e( 'Nothing here changes until the very end, so you can cancel safely while it runs.', 'livepull' ); ?></li>
-					<li><?php esc_html_e( 'Kept as they are here: this site\'s address, its LivePull connection and "Discourage search engines".', 'livepull' ); ?></li>
-					<li><?php self::kses_e( __( 'Theme and plugin <em>files</em> aren\'t copied – keep those in Git.', 'livepull' ) ); ?></li>
-					<li><?php self::kses_e( __( 'Afterwards, log in with your <strong>live site\'s</strong> username and password.', 'livepull' ) ); ?></li>
-				</ul>
-				<p><label><input type="checkbox" id="livepull-full-keep" checked> <?php self::kses_e( __( '<strong>Keep my changes on this site</strong> since the last pull (pages, posts, media, menus, categories and comments). They\'re put back after the copy; anything live also changed keeps your version and is listed under <em>Conflicts</em>. Settings (theme, plugin and site settings) come from live.', 'livepull' ) ); ?></label></p>
-				<p><label><input type="checkbox" id="livepull-full-files" checked> <?php esc_html_e( 'Also copy the uploads folder (images and other files; only missing or changed files are downloaded)', 'livepull' ); ?></label></p>
-				<?php $live_admin = LivePull_Config::remote() ? trailingslashit( LivePull_Config::remote() ) . 'wp-admin/admin.php?page=livepull#livepull-copy-code' : ''; ?>
-				<h3><?php esc_html_e( 'Get a grant code from live', 'livepull' ); ?></h3>
-				<p class="description"><?php esc_html_e( 'Live has to allow each copy, so nobody can take a copy of its database with the connection key alone. A grant code lasts an hour and works for one copy.', 'livepull' ); ?></p>
-				<ol class="livepull-steps">
-					<li>
-						<?php if ( $live_admin ) : ?>
-							<a class="button" href="<?php echo esc_url( $live_admin ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'Open LivePull on live', 'livepull' ); ?></a>
-							<?php esc_html_e( '(opens in a new tab; log in to live if it asks).', 'livepull' ); ?>
-						<?php else : ?>
-							<?php esc_html_e( 'Log in to your live site and open LivePull in its admin sidebar.', 'livepull' ); ?>
-						<?php endif; ?>
-					</li>
-					<li><?php self::kses_e( __( 'Under <strong>Copy everything from this site</strong>, click <strong>Allow for 1 hour</strong>.', 'livepull' ) ); ?></li>
-					<li><?php self::kses_e( __( 'Click <strong>Copy</strong> next to the grant code that appears (it\'s only shown once).', 'livepull' ) ); ?></li>
-					<li><?php self::kses_e( __( 'Come back to this tab, paste it below, and click <strong>Copy everything from live</strong>.', 'livepull' ) ); ?></li>
-				</ol>
-				<p class="description"><?php self::kses_e( __( 'Terminal instead: on live run <code>wp livepull copy-allow</code>, then here run <code>wp livepull clone --grant=&lt;code&gt;</code>.', 'livepull' ) ); ?></p>
-				<p><label for="livepull-full-grant"><strong><?php esc_html_e( 'Grant code from live', 'livepull' ); ?></strong></label><br>
-				<input type="text" id="livepull-full-grant" class="regular-text code" autocomplete="off" value="<?php echo esc_attr( (string) get_option( 'livepull_full_copy_grant', '' ) ); ?>" placeholder="<?php esc_attr_e( 'Paste the code from live here', 'livepull' ); ?>"></p>
-				<p><button type="button" class="button" id="livepull-full-start"><?php esc_html_e( 'Copy everything from live…', 'livepull' ); ?></button>
-				<button type="button" class="button-link livepull-danger" id="livepull-full-cancel" hidden><?php esc_html_e( 'Cancel', 'livepull' ); ?></button></p>
-				<div id="livepull-full-progress" class="livepull-progress" hidden>
-					<div class="livepull-bar"><span></span></div>
-					<p class="livepull-progress-text"></p>
-				</div>
-				<div id="livepull-full-result"></div>
+			<?php self::render_copy_tab(); ?>
 		</section>
 
-		<?php // ------------------------------------------------------------- Backups ?>
 		<section class="livepull-panel" data-panel="backups" <?php echo 'backups' === $tab ? '' : 'hidden'; ?>>
 			<?php self::backups_table(); ?>
 		</section>
 
-		<?php // ------------------------------------------------------------ Settings ?>
 		<section class="livepull-panel" data-panel="settings" <?php echo 'settings' === $tab ? '' : 'hidden'; ?>>
 			<?php self::render_settings(); ?>
 		</section>
 		<?php
 	}
+	/** The Pull tab. */
+	private static function render_pull_tab( $first_run ) {
+		?>
+		<?php if ( $first_run && ! get_option( 'livepull_last_pull' ) ) : ?>
+			<div class="livepull-firstrun">
+				<strong><?php esc_html_e( 'You\'re connected. Here\'s how it works:', 'livepull' ); ?></strong>
+				<ol>
+					<li><?php self::kses_e( __( '<strong>Check for changes</strong> shows everything that changed on live, with a tick box for each.', 'livepull' ) ); ?></li>
+					<li><?php self::kses_e( __( 'Untick anything you don\'t want yet, then <strong>Pull</strong>. A backup is taken first, so you can always undo.', 'livepull' ) ); ?></li>
+					<li><?php self::kses_e( __( 'If something changed on live <em>and</em> here, your version is kept and it\'s listed under <strong>Conflicts</strong> for you to decide.', 'livepull' ) ); ?></li>
+				</ol>
+				<p id="livepull-recording" class="description" hidden></p>
+			</div>
+		<?php else : ?>
+			<p id="livepull-recording" class="description" hidden></p>
+		<?php endif; ?>
+		<div id="livepull-notices"></div>
+
+		<div class="livepull-actions">
+			<button type="button" class="button button-primary button-hero" id="livepull-preview" disabled><?php esc_html_e( 'Check for changes', 'livepull' ); ?></button>
+			<button type="button" class="button-link" id="livepull-pull" disabled><?php esc_html_e( 'or pull everything now without checking', 'livepull' ); ?></button>
+			<button type="button" class="button-link livepull-danger" id="livepull-cancel" hidden><?php esc_html_e( 'Stop', 'livepull' ); ?></button>
+		</div>
+
+		<div id="livepull-progress" class="livepull-progress" hidden>
+			<div class="livepull-bar"><span></span></div>
+			<p class="livepull-progress-text"></p>
+		</div>
+		<div id="livepull-result"></div>
+
+		<details class="livepull-advanced">
+			<summary><?php esc_html_e( 'More options', 'livepull' ); ?></summary>
+			<p>
+				<label><input type="checkbox" id="livepull-all"> <?php self::kses_e( __( '<strong>Compare all content with live</strong> (first sync)', 'livepull' ) ); ?></label><br>
+				<span class="description"><?php esc_html_e( 'Looks at every post, page, image and category on live, not just changes noted since LivePull was installed there. Your local edits are still kept.', 'livepull' ); ?></span>
+			</p>
+			<p>
+				<label><strong><?php esc_html_e( 'Or catch up from a date', 'livepull' ); ?></strong><br>
+				<input type="date" id="livepull-since"></label><br>
+				<span class="description"><?php esc_html_e( 'Everything changed on live since that date, for example the day you made this copy.', 'livepull' ); ?></span>
+			</p>
+			<p>
+				<label><input type="checkbox" id="livepull-theirs"> <?php esc_html_e( 'Let live win every conflict', 'livepull' ); ?></label><br>
+				<span class="description"><?php esc_html_e( 'Overwrites your local edits wherever live changed the same thing.', 'livepull' ); ?></span>
+			</p>
+			<p>
+				<label><input type="checkbox" id="livepull-redownload"> <?php esc_html_e( 'Download media files again even if they\'re already here', 'livepull' ); ?></label>
+			</p>
+		</details>
+
+		<details class="livepull-advanced livepull-what">
+			<summary><?php esc_html_e( 'What does a pull bring across?', 'livepull' ); ?></summary>
+			<?php self::what_gets_pulled(); ?>
+		</details>
+		<?php
+	}
+
+	/** The Plugins tab. */
+	private static function render_plugins_tab() {
+		?>
+		<h2><?php esc_html_e( 'Plugins', 'livepull' ); ?></h2>
+		<p class="description"><?php esc_html_e( 'Plugins whose version here differs from live, and plugins live has that this site doesn\'t. Tick the ones that should match live and LivePull installs live\'s exact version, and switches it on if it\'s on at live (it never switches plugins off). Free plugins come from WordPress.org; others come from live\'s own files, which you approve on live with one click. Must-use plugins are included (they\'re always on), except your host\'s own ones on live, which belong to live\'s server. Drop-ins such as object-cache.php are never copied.', 'livepull' ); ?></p>
+		<p class="description"><?php esc_html_e( 'The version here is zipped first (the last 5 of each plugin are kept in LivePull\'s backups folder, wp-content/uploads/livepull-…/plugin-backups). If installing fails, it\'s put back automatically. To go back later, download that zip by FTP or your host\'s file manager and upload it under Plugins → Add New Plugin → Upload Plugin.', 'livepull' ); ?></p>
+		<p><button type="button" class="button" id="livepull-plugins-check"><?php esc_html_e( 'Check plugins', 'livepull' ); ?></button></p>
+		<div id="livepull-plugins-list"></div>
+		<div id="livepull-plugins-result"></div>
+		<?php
+	}
+
+	/** The Copy everything tab. */
+	private static function render_copy_tab() {
+		?>
+		<h2><?php esc_html_e( 'Copy everything from live', 'livepull' ); ?></h2>
+		<p><?php self::kses_e( sprintf(
+			/* translators: %s: this site's address */
+			__( 'Replaces this site\'s <strong>whole database</strong> with a copy of live: posts, pages, menus, settings, Divi Theme Builder and Library, widgets, users and plugin data. Live URLs are switched to <code>%s</code>. Use it to start fresh, or when this copy has drifted too far from live.', 'livepull' ),
+			esc_html( home_url() )
+		) ); ?></p>
+		<ul class="livepull-bullets">
+			<li><?php self::kses_e( __( 'Your current database is backed up first (restore it any time from the <em>Backups</em> tab).', 'livepull' ) ); ?></li>
+			<li><?php esc_html_e( 'Nothing here changes until the very end, so you can cancel safely while it runs.', 'livepull' ); ?></li>
+			<li><?php esc_html_e( 'Kept as they are here: this site\'s address, its LivePull connection and "Discourage search engines".', 'livepull' ); ?></li>
+			<li><?php self::kses_e( __( 'Theme and plugin <em>files</em> aren\'t copied – keep those in Git.', 'livepull' ) ); ?></li>
+			<li><?php self::kses_e( __( 'Afterwards, log in with your <strong>live site\'s</strong> username and password.', 'livepull' ) ); ?></li>
+		</ul>
+		<p><label><input type="checkbox" id="livepull-full-keep" checked> <?php self::kses_e( __( '<strong>Keep my changes on this site</strong> since the last pull (pages, posts, media, menus, categories and comments). They\'re put back after the copy; anything live also changed keeps your version and is listed under <em>Conflicts</em>. Settings (theme, plugin and site settings) come from live.', 'livepull' ) ); ?></label></p>
+		<p><label><input type="checkbox" id="livepull-full-files" checked> <?php esc_html_e( 'Also copy the uploads folder (images and other files; only missing or changed files are downloaded)', 'livepull' ); ?></label></p>
+		<?php $live_admin = LivePull_Config::remote() ? trailingslashit( LivePull_Config::remote() ) . 'wp-admin/admin.php?page=livepull#livepull-copy-code' : ''; ?>
+		<h3><?php esc_html_e( 'Get a grant code from live', 'livepull' ); ?></h3>
+		<p class="description"><?php esc_html_e( 'Live has to allow each copy, so nobody can take a copy of its database with the connection key alone. A grant code lasts an hour and works for one copy.', 'livepull' ); ?></p>
+		<ol class="livepull-steps">
+			<li>
+				<?php if ( $live_admin ) : ?>
+					<a class="button" href="<?php echo esc_url( $live_admin ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'Open LivePull on live', 'livepull' ); ?></a>
+					<?php esc_html_e( '(opens in a new tab; log in to live if it asks).', 'livepull' ); ?>
+				<?php else : ?>
+					<?php esc_html_e( 'Log in to your live site and open LivePull in its admin sidebar.', 'livepull' ); ?>
+				<?php endif; ?>
+			</li>
+			<li><?php self::kses_e( __( 'Under <strong>Copy everything from this site</strong>, click <strong>Allow for 1 hour</strong>.', 'livepull' ) ); ?></li>
+			<li><?php self::kses_e( __( 'Click <strong>Copy</strong> next to the grant code that appears (it\'s only shown once).', 'livepull' ) ); ?></li>
+			<li><?php self::kses_e( __( 'Come back to this tab, paste it below, and click <strong>Copy everything from live</strong>.', 'livepull' ) ); ?></li>
+		</ol>
+		<p class="description"><?php self::kses_e( __( 'Terminal instead: on live run <code>wp livepull copy-allow</code>, then here run <code>wp livepull clone --grant=&lt;code&gt;</code>.', 'livepull' ) ); ?></p>
+		<p><label for="livepull-full-grant"><strong><?php esc_html_e( 'Grant code from live', 'livepull' ); ?></strong></label><br>
+		<input type="text" id="livepull-full-grant" class="regular-text code" autocomplete="off" value="<?php echo esc_attr( (string) get_option( 'livepull_full_copy_grant', '' ) ); ?>" placeholder="<?php esc_attr_e( 'Paste the code from live here', 'livepull' ); ?>"></p>
+		<p><button type="button" class="button" id="livepull-full-start"><?php esc_html_e( 'Copy everything from live…', 'livepull' ); ?></button>
+		<button type="button" class="button-link livepull-danger" id="livepull-full-cancel" hidden><?php esc_html_e( 'Cancel', 'livepull' ); ?></button></p>
+		<div id="livepull-full-progress" class="livepull-progress" hidden>
+			<div class="livepull-bar"><span></span></div>
+			<p class="livepull-progress-text"></p>
+		</div>
+		<div id="livepull-full-result"></div>
+		<?php
+	}
+
 
 	private static function what_gets_pulled() {
 		$groups = LivePull_Config::groups();
@@ -1035,14 +1147,22 @@ final class LivePull_Admin {
 			$details = '';
 			foreach ( $lists as $k => $label ) {
 				if ( ! empty( $e[ $k ] ) ) {
-					$more     = $e[ $k . '_count' ] > count( $e[ $k ] ) ? '<li>' . esc_html( sprintf( /* translators: %d: number of further items */ __( '…and %d more', 'livepull' ), $e[ $k . '_count' ] - count( $e[ $k ] ) ) ) . '</li>' : '';
+					$more     = $e[ $k . '_count' ] > count( $e[ $k ] )
+						? '<li>' . esc_html( sprintf(
+							/* translators: %d: number of further items */ __( '…and %d more', 'livepull' ),
+							$e[ $k . '_count' ] - count( $e[ $k ] )
+						) ) . '</li>'
+						: '';
 					$details .= '<p><strong>' . esc_html( $label ) . '</strong></p><ul class="livepull-bullets"><li>' . implode( '</li><li>', array_map( 'esc_html', $e[ $k ] ) ) . '</li>' . $more . '</ul>';
 				}
 			}
 			printf(
 				'<tr><td>%1$s<br><span class="description">%2$s</span></td><td>%3$s%4$s</td><td>%5$s</td></tr>',
 				esc_html( wp_date( 'D j M, H:i', $e['time'] ) ),
-				esc_html( sprintf( /* translators: %s: time span, e.g. "5 mins" */ __( '%s ago', 'livepull' ), human_time_diff( $e['time'] ) ) ) . ( $e['user'] ? ' · ' . esc_html( $e['user'] ) : '' ),
+				esc_html( sprintf(
+					/* translators: %s: time span, e.g. "5 mins" */ __( '%s ago', 'livepull' ),
+					human_time_diff( $e['time'] )
+				) ) . ( $e['user'] ? ' · ' . esc_html( $e['user'] ) : '' ),
 				esc_html( $what ),
 				$e['note'] ? '<br><span class="description">' . esc_html( $e['note'] ) . '</span>' : '',
 				$details ? '<details><summary>' . esc_html( $summary ) . '</summary>' . $details . '</details>' : esc_html( $summary ) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- every part escaped above.
@@ -1062,7 +1182,12 @@ final class LivePull_Admin {
 		<table class="widefat striped livepull-table"><thead><tr><th><?php esc_html_e( 'Backup taken', 'livepull' ); ?></th><th><?php esc_html_e( 'Size', 'livepull' ); ?></th><th></th></tr></thead><tbody>
 		<?php foreach ( array_slice( $backups, 0, 10 ) as $b ) : ?>
 			<tr>
-				<td><?php echo esc_html( wp_date( 'D j M Y, H:i:s', $b['time'] ) ); ?> <span class="description">(<?php echo esc_html( sprintf( 'copy' === $b['kind'] ? /* translators: %s: time span, e.g. "5 mins" */ __( '%s ago, before a full copy', 'livepull' ) : /* translators: %s: time span, e.g. "5 mins" */ __( '%s ago, before a pull', 'livepull' ), human_time_diff( $b['time'] ) ) ); ?>)</span></td>
+				<td><?php echo esc_html( wp_date( 'D j M Y, H:i:s', $b['time'] ) ); ?> <span class="description">(<?php echo esc_html( sprintf(
+					'copy' === $b['kind']
+						? /* translators: %s: time span, e.g. "5 mins" */ __( '%s ago, before a full copy', 'livepull' )
+						: /* translators: %s: time span, e.g. "5 mins" */ __( '%s ago, before a pull', 'livepull' ),
+					human_time_diff( $b['time'] )
+				) ); ?>)</span></td>
 				<td><?php echo esc_html( size_format( $b['size'] ) ); ?></td>
 				<td class="livepull-row-actions"><button type="button" class="button livepull-restore" data-file="<?php echo esc_attr( $b['name'] ); ?>"><?php esc_html_e( 'Restore', 'livepull' ); ?></button></td>
 			</tr>
@@ -1071,7 +1196,17 @@ final class LivePull_Admin {
 		<?php endif; ?>
 		<details class="livepull-advanced">
 			<summary><?php esc_html_e( 'Where backups are kept', 'livepull' ); ?></summary>
-			<p class="description"><?php self::kses_e( sprintf( /* translators: 1: backups folder, 2: latest backup note (may be empty) */ __( 'In <code>%1$s</code>%2$s. You can also restore one from the terminal with <code>wp livepull restore</code>.', 'livepull' ), esc_html( LivePull_Backup::dir() ), $latest ? ' (' . sprintf( /* translators: %s: file name */ __( 'latest: <code>%s</code>', 'livepull' ), esc_html( basename( $latest ) ) ) . ')' : '' ) ); ?></p>
+			<p class="description"><?php self::kses_e( sprintf(
+				/* translators: 1: backups folder, 2: latest backup note (may be empty) */
+				__( 'In <code>%1$s</code>%2$s. You can also restore one from the terminal with <code>wp livepull restore</code>.', 'livepull' ),
+				esc_html( LivePull_Backup::dir() ),
+				$latest
+					? ' (' . sprintf(
+						/* translators: %s: file name */ __( 'latest: <code>%s</code>', 'livepull' ),
+						esc_html( basename( $latest ) )
+					) . ')'
+					: ''
+			) ); ?></p>
 			<?php if ( LivePull_Backup::in_web_root() ) : ?>
 				<p class="description"><?php self::kses_e( __( 'Backups are kept in a protected LivePull folder in uploads: it has an unguessable name and deny rules, and each backup file stops if it is ever requested over the web, so it can\'t be downloaded. To keep them somewhere else, add <code>define( \'LIVEPULL_BACKUP_DIR\', \'/a/folder/of/your/choice\' );</code> to wp-config.php.', 'livepull' ) ); ?></p>
 			<?php endif; ?>
@@ -1079,7 +1214,7 @@ final class LivePull_Admin {
 		<?php
 	}
 
-	/** The "Share anonymous usage stats" setting (off by default), on the live and the local screen. */
+	/** Usage stats checkbox, used on both screens. */
 	private static function render_stats_card( $from = '' ) {
 		?>
 		<div class="livepull-card" id="livepull-stats">
@@ -1095,7 +1230,10 @@ final class LivePull_Admin {
 				<?php if ( LivePull_Stats::forced_off() ) : ?>
 					<p class="description"><strong><?php esc_html_e( 'Switched off by LIVEPULL_DISABLE_STATS in wp-config.php.', 'livepull' ); ?></strong></p>
 				<?php elseif ( LivePull_Stats::enabled() && LivePull_Stats::last_sent() ) : ?>
-					<p class="description"><?php echo esc_html( sprintf( /* translators: %s: time span, e.g. "5 mins" */ __( 'Last sent %s ago.', 'livepull' ), human_time_diff( LivePull_Stats::last_sent() ) ) ); ?></p>
+					<p class="description"><?php echo esc_html( sprintf(
+						/* translators: %s: time span, e.g. "5 mins" */ __( 'Last sent %s ago.', 'livepull' ),
+						human_time_diff( LivePull_Stats::last_sent() )
+					) ); ?></p>
 				<?php endif; ?>
 				<p><button class="button"<?php disabled( LivePull_Stats::forced_off() ); ?>><?php esc_html_e( 'Save', 'livepull' ); ?></button></p>
 			</form>
@@ -1124,7 +1262,11 @@ final class LivePull_Admin {
 				</form>
 				<?php $held = LivePull_Quiet::held(); ?>
 				<?php if ( $held ) : ?>
-					<details><summary><?php echo esc_html( sprintf( /* translators: %d: number of emails */ _n( '%d email held', '%d emails held (newest first, last 50)', count( $held ), 'livepull' ), count( $held ) ) ); ?></summary>
+					<details><summary><?php echo esc_html( sprintf(
+						/* translators: %d: number of emails */
+						_n( '%d email held', '%d emails held (newest first, last 50)', count( $held ), 'livepull' ),
+						count( $held )
+					) ); ?></summary>
 						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>"><?php wp_nonce_field( 'livepull_save' ); ?><input type="hidden" name="action" value="livepull_save"><input type="hidden" name="do" value="quiet_clear"><button class="button button-small"><?php esc_html_e( 'Clear the list', 'livepull' ); ?></button></form>
 						<table class="widefat striped livepull-table"><thead><tr><th><?php esc_html_e( 'When', 'livepull' ); ?></th><th><?php esc_html_e( 'To', 'livepull' ); ?></th><th><?php esc_html_e( 'Subject', 'livepull' ); ?></th></tr></thead><tbody>
 						<?php foreach ( $held as $h ) : ?>
@@ -1160,7 +1302,11 @@ final class LivePull_Admin {
 								<option value="<?php echo esc_attr( $k ); ?>" <?php selected( $sched['every'], $k ); ?>><?php echo esc_html( $label ); ?></option>
 							<?php endforeach; ?>
 						</select></p>
-					<p><label><input type="checkbox" name="email" value="1" <?php checked( $sched['email'] ); ?>> <?php echo esc_html( sprintf( /* translators: %s: email address */ __( 'Email %s when something came across or needs a decision', 'livepull' ), get_option( 'admin_email' ) ) ); ?></label></p>
+					<p><label><input type="checkbox" name="email" value="1" <?php checked( $sched['email'] ); ?>> <?php echo esc_html( sprintf(
+						/* translators: %s: email address */
+						__( 'Email %s when something came across or needs a decision', 'livepull' ),
+						get_option( 'admin_email' )
+					) ); ?></label></p>
 					<p><button class="button"><?php esc_html_e( 'Save', 'livepull' ); ?></button></p>
 				</form>
 				<p class="description">
@@ -1172,7 +1318,11 @@ final class LivePull_Admin {
 						<br><?php echo esc_html( sprintf( /* translators: %s: date and time */ __( 'Next one: %s.', 'livepull' ), wp_date( 'D j M, H:i', $next ) ) ); ?>
 					<?php endif; ?>
 					<?php if ( $sched['last_run'] ) : ?>
-						<br><?php echo esc_html( sprintf( /* translators: 1: time span, 2: result */ __( 'Last one: %1$s ago (%2$s).', 'livepull' ), human_time_diff( (int) $sched['last_run'] ), $sched['last_result'] ) ); ?>
+						<br><?php echo esc_html( sprintf(
+							/* translators: 1: time span, 2: result */ __( 'Last one: %1$s ago (%2$s).', 'livepull' ),
+							human_time_diff( (int) $sched['last_run'] ),
+							$sched['last_result']
+						) ); ?>
 					<?php endif; ?>
 					<?php if ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) : ?>
 						<br><strong><?php esc_html_e( 'WordPress\'s scheduler is switched off on this site (DISABLE_WP_CRON), so scheduled pulls only run if a server cron job calls wp-cron.php.', 'livepull' ); ?></strong>
@@ -1266,9 +1416,13 @@ final class LivePull_Admin {
 			echo '<p class="livepull-empty">No conflicts.</p>';
 			return;
 		}
-		printf( '<table class="widefat striped livepull-table"><thead><tr><th>%s</th><th>%s</th><th></th></tr></thead><tbody>', esc_html__( 'Item', 'livepull' ), esc_html__( 'What happened', 'livepull' ) );
+		printf(
+			'<table class="widefat striped livepull-table"><thead><tr><th>%s</th><th>%s</th><th></th></tr></thead><tbody>',
+			esc_html__( 'Item', 'livepull' ),
+			esc_html__( 'What happened', 'livepull' )
+		);
 
-		// A menu and its links are one decision: show them as one row per menu.
+		// A menu and its links are one row.
 		$menus = array();
 		foreach ( $conflicts as $key => $c ) {
 			$menu_id = 0;
@@ -1295,7 +1449,11 @@ final class LivePull_Admin {
 				}
 			}
 			$what = $links
-				? sprintf( /* translators: %d: number of links */ _n( 'The menu and %d of its links', 'The menu and %d of its links', count( $links ), 'livepull' ), count( $links ) )
+				? sprintf(
+					/* translators: %d: number of links */
+					_n( 'The menu and %d of its links', 'The menu and %d of its links', count( $links ), 'livepull' ),
+					count( $links )
+				)
 				: __( 'The menu', 'livepull' );
 			printf(
 				'<tr data-key="%1$s"><td><a href="%2$s">%3$s</a><details class="livepull-menu-links"><summary>%4$s</summary><ul>%5$s</ul></details></td><td>%6$s%9$s</td><td class="livepull-row-actions"><button type="button" class="button livepull-take">%7$s</button> <button type="button" class="button-link livepull-keep">%8$s</button></td></tr>',
@@ -1303,7 +1461,10 @@ final class LivePull_Admin {
 				esc_url( admin_url( 'nav-menus.php?action=edit&menu=' . $menu_id ) ),
 				esc_html( sprintf( /* translators: %s: menu name */ __( 'Menu "%s"', 'livepull' ), $name ) ),
 				esc_html( $what ),
-				wp_kses( implode( '', array_map( function ( $l ) { return '<li>' . esc_html( $l ) . '</li>'; }, $links ) ), array( 'li' => array() ) ),
+				wp_kses(
+					implode( '', array_map( function ( $l ) { return '<li>' . esc_html( $l ) . '</li>'; }, $links ) ),
+					array( 'li' => array() )
+				),
 				esc_html__( 'Changed on live and on this site. Use live\'s menu, or keep yours.', 'livepull' ),
 				esc_html__( 'Use live menu', 'livepull' ),
 				esc_html__( 'Keep mine', 'livepull' ),
@@ -1325,7 +1486,17 @@ final class LivePull_Admin {
 			printf(
 				'<tr data-key="%1$s"><td>%2$s</td><td>%3$s%7$s</td><td class="livepull-row-actions"><button type="button" class="button-link livepull-compare-btn">%6$s</button> <button type="button" class="button livepull-take">%4$s</button> <button type="button" class="button-link livepull-keep">%5$s</button></td></tr>',
 				esc_attr( $key ),
-				$edit ? '<a href="' . esc_url( $edit ) . '">' . esc_html( LivePull_Importer::display_label( $key, isset( $c['local_id'] ) ? $c['local_id'] : 0, $c['label'] ) ) . '</a>' : esc_html( LivePull_Importer::display_label( $key, isset( $c['local_id'] ) ? $c['local_id'] : 0, $c['label'] ) ),
+				$edit
+					? '<a href="' . esc_url( $edit ) . '">' . esc_html( LivePull_Importer::display_label(
+						$key,
+						isset( $c['local_id'] ) ? $c['local_id'] : 0,
+						$c['label']
+					) ) . '</a>'
+					: esc_html( LivePull_Importer::display_label(
+						$key,
+						isset( $c['local_id'] ) ? $c['local_id'] : 0,
+						$c['label']
+					) ),
 				esc_html( ucfirst( str_replace( 'AND changed locally', 'and on this site', $c['reason'] ) ) ),
 				esc_html__( 'Use live version', 'livepull' ),
 				esc_html__( 'Keep mine', 'livepull' ),
@@ -1336,21 +1507,21 @@ final class LivePull_Admin {
 		echo '</tbody></table>';
 	}
 
-	/** "Last changed on live by … on …", under what happened. */
+	/** "Last changed on live by … on …" */
 	private static function who_html( $who ) {
 		return '' !== $who ? '<br><span class="description livepull-who">' . esc_html( $who ) . '</span>' : '';
 	}
 
-	/** A menu and its links are one row: the latest change to any of them. */
+	/** Latest change to a menu or any of its links. */
 	private static function menu_who( array $items ) {
 		$last = array( 'at' => -1 );
 		foreach ( $items as $c ) {
 			$last = ( isset( $c['at'] ) ? (int) $c['at'] : 0 ) > $last['at'] ? $c + array( 'at' => 0 ) : $last;
 		}
-		return array( 'gone' => false ) + $last; // One link deleted isn't the menu deleted.
+		return array( 'gone' => false ) + $last; // Deleting one link isn't deleting the menu.
 	}
 
-	/** "Let other sites pull from this one" (shown on live, and folded away on local). */
+	/** Shown on live, and folded away on local. */
 	private static function render_source( $collapsed, $title = '' ) {
 		$secret = LivePull_Config::secret();
 		$const  = defined( 'LIVEPULL_SECRET' );
@@ -1423,16 +1594,17 @@ final class LivePull_Admin {
 				</form>
 				<?php endif; ?>
 			</div>
-			<p class="description"><?php echo esc_html( sprintf( /* translators: %d: number of changes */ __( 'Changes recorded on this site: %d. Pulling never changes this site\'s content or settings; the key only allows reading.', 'livepull' ), (int) $count ) ); ?></p>
+			<p class="description"><?php echo esc_html( sprintf(
+				/* translators: %d: number of changes */
+				__( 'Changes recorded on this site: %d. Pulling never changes this site\'s content or settings; the key only allows reading.', 'livepull' ),
+				(int) $count
+			) ); ?></p>
 			<?php if ( $collapsed ) : ?></details><?php endif; ?>
 		</div>
 		<?php
 	}
 
-	/**
-	 * Change log: what changed on this site, when and by whom, newest first, with a link to
-	 * WordPress's own before/after view for pages and posts. Can be narrowed to one person.
-	 */
+	/** The change log, newest first. Can be filtered to one person. */
 	private static function recent_changes( $open_by_default = false, $tab = '' ) {
 		global $wpdb;
 		$per   = 50;
@@ -1443,22 +1615,40 @@ final class LivePull_Admin {
 		$open  = $open_by_default || isset( $_GET['lp_by'] ) || isset( $_GET['lp_log'] ) || '' !== $kind; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only filters and paging.
 		$table = LivePull_Config::table();
 		$since = (string) get_option( 'livepull_users_since', '' );
-		// Content changes (source "local") and site events (plugins, logins, settings: source "event").
+		// "local" rows are content changes, "event" rows are plugins, logins and settings.
 		$src_a = 'site' === $kind ? LivePull_Activity::SOURCE : 'local';
 		$src_b = 'content' === $kind ? 'local' : LivePull_Activity::SOURCE;
-		$rows  = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE source IN ( %s, %s ) AND ( %d = 0 OR user_id = %d ) ORDER BY id DESC LIMIT %d OFFSET %d', $table, $src_a, $src_b, $by, $by, $per + 1, ( $page - 1 ) * $per ) );
+		$rows  = $wpdb->get_results( $wpdb->prepare(
+			'SELECT * FROM %i WHERE source IN ( %s, %s ) AND ( %d = 0 OR user_id = %d ) ORDER BY id DESC LIMIT %d OFFSET %d',
+			$table,
+			$src_a,
+			$src_b,
+			$by,
+			$by,
+			$per + 1,
+			( $page - 1 ) * $per
+		) );
 		$more  = count( (array) $rows ) > $per;
 		$rows  = array_slice( (array) $rows, 0, $per );
 		$people = get_transient( 'livepull_log_people' );
 		if ( ! is_array( $people ) ) {
-			$people = $wpdb->get_col( $wpdb->prepare( 'SELECT DISTINCT user_id FROM %i WHERE source IN ( %s, %s ) AND user_id > 0 LIMIT 200', $table, 'local', LivePull_Activity::SOURCE ) );
+			$people = $wpdb->get_col( $wpdb->prepare(
+				'SELECT DISTINCT user_id FROM %i WHERE source IN ( %s, %s ) AND user_id > 0 LIMIT 200',
+				$table,
+				'local',
+				LivePull_Activity::SOURCE
+			) );
 			set_transient( 'livepull_log_people', $people, 5 * MINUTE_IN_SECONDS );
 		}
 
 		echo '<details id="livepull-log" class="livepull-recent"' . ( $open ? ' open' : '' ) . '><summary><strong>' . esc_html__( 'Change log: what happened on this site, and who did it', 'livepull' ) . '</strong></summary>';
 		echo '<form method="get" action="' . esc_url( admin_url( 'admin.php' ) ) . '" class="livepull-log-filter"><input type="hidden" name="page" value="' . esc_attr( self::SLUG ) . '">' . ( $tab ? '<input type="hidden" name="tab" value="' . esc_attr( $tab ) . '">' : '' );
 		echo '<label>' . esc_html__( 'Show', 'livepull' ) . ' <select name="lp_kind" class="livepull-autosubmit">';
-		foreach ( array( '' => __( 'everything', 'livepull' ), 'content' => __( 'content changes', 'livepull' ), 'site' => __( 'plugins, themes, logins, users and settings', 'livepull' ) ) as $v => $label ) {
+		foreach ( array(
+			''        => __( 'everything', 'livepull' ),
+			'content' => __( 'content changes', 'livepull' ),
+			'site'    => __( 'plugins, themes, logins, users and settings', 'livepull' ),
+		) as $v => $label ) {
 			printf( '<option value="%s"%s>%s</option>', esc_attr( $v ), selected( $kind, $v, false ), esc_html( $label ) );
 		}
 		echo '</select></label> ';
@@ -1466,7 +1656,12 @@ final class LivePull_Admin {
 			echo '<label>' . esc_html__( 'by', 'livepull' ) . ' <select name="lp_by" class="livepull-autosubmit"><option value="0">' . esc_html__( 'everyone', 'livepull' ) . '</option>';
 			foreach ( $people as $uid ) {
 				$name = LivePull_Rest::user_name( (int) $uid );
-				printf( '<option value="%d"%s>%s</option>', (int) $uid, selected( $by, (int) $uid, false ), esc_html( '' !== $name ? $name : __( '(user deleted)', 'livepull' ) . ' #' . (int) $uid ) );
+				printf(
+					'<option value="%d"%s>%s</option>',
+					(int) $uid,
+					selected( $by, (int) $uid, false ),
+					esc_html( '' !== $name ? $name : __( '(user deleted)', 'livepull' ) . ' #' . (int) $uid )
+				);
 			}
 			echo '</select></label>';
 		}
@@ -1484,26 +1679,47 @@ final class LivePull_Admin {
 		);
 		foreach ( $rows as $r ) {
 			$link  = '';
-			$gone  = false; // The item isn't here any more (so its recorded name is used).
+			$gone  = false; // The item has gone, so use the recorded name.
 			$event = LivePull_Activity::SOURCE === $r->source;
 			if ( $event ) {
 				list( $item, $event_text ) = LivePull_Activity::describe( $r );
 			} elseif ( 'option' === $r->object_type ) {
 				$n    = LivePull_Importer::option_name( $r->sync_id );
-				$item = 0 === strpos( $n, 'theme_mods_' ) ? __( 'Setting: menu locations / logo', 'livepull' ) : sprintf( /* translators: %s: option name */ __( 'Setting: %s', 'livepull' ), $n );
+				$item = 0 === strpos( $n, 'theme_mods_' )
+					? __( 'Setting: menu locations / logo', 'livepull' )
+					: sprintf( /* translators: %s: option name */ __( 'Setting: %s', 'livepull' ), $n );
 			} elseif ( 'comment' === $r->object_type ) {
 				$cm   = get_comment( (int) $r->object_id );
 				$gone = ! $cm;
-				$item = $cm ? sprintf( /* translators: 1: commenter, 2: post title */ __( 'comment by %1$s on "%2$s"', 'livepull' ), $cm->comment_author, get_the_title( $cm->comment_post_ID ) ) : ( (int) $r->object_id ? sprintf( /* translators: %d: comment ID */ __( 'comment #%d (no longer here)', 'livepull' ), $r->object_id ) : __( 'a comment that\'s no longer here', 'livepull' ) );
+				$item = $cm
+					? sprintf(
+						/* translators: 1: commenter, 2: post title */ __( 'comment by %1$s on "%2$s"', 'livepull' ),
+						$cm->comment_author,
+						get_the_title( $cm->comment_post_ID )
+					)
+					: ( (int) $r->object_id ? sprintf(
+						/* translators: %d: comment ID */ __( 'comment #%d (no longer here)', 'livepull' ),
+						$r->object_id
+					) : __( 'a comment that\'s no longer here', 'livepull' ) );
 			} elseif ( 'term' === $r->object_type ) {
 				$t    = get_term( (int) $r->object_id );
 				$gone = ! $t || is_wp_error( $t );
-				$item = ( $t && ! is_wp_error( $t ) ) ? self::type_word( $t->taxonomy ) . ' "' . $t->name . '"' : ( (int) $r->object_id ? sprintf( /* translators: %d: term ID */ __( 'category or tag #%d (no longer here)', 'livepull' ), $r->object_id ) : __( 'a category or tag that\'s no longer here', 'livepull' ) );
+				$item = ( $t && ! is_wp_error( $t ) )
+					? self::type_word( $t->taxonomy ) . ' "' . $t->name . '"'
+					: ( (int) $r->object_id ? sprintf(
+						/* translators: %d: term ID */ __( 'category or tag #%d (no longer here)', 'livepull' ),
+						$r->object_id
+					) : __( 'a category or tag that\'s no longer here', 'livepull' ) );
 			} else {
 				$p    = (int) $r->object_id ? get_post( (int) $r->object_id ) : null;
 				$gone = ! $p;
 				$pn   = $p ? LivePull_Logger::post_name( $p ) : '';
-				$item = $p ? self::type_word( $p->post_type ) . ' "' . ( '' !== $pn ? $pn : '#' . $p->ID ) . '"' : ( (int) $r->object_id ? sprintf( /* translators: %d: post ID */ __( 'item #%d (no longer here)', 'livepull' ), $r->object_id ) : __( 'an item that\'s no longer here', 'livepull' ) );
+				$item = $p
+					? self::type_word( $p->post_type ) . ' "' . ( '' !== $pn ? $pn : '#' . $p->ID ) . '"'
+					: ( (int) $r->object_id ? sprintf(
+						/* translators: %d: post ID */ __( 'item #%d (no longer here)', 'livepull' ),
+						$r->object_id
+					) : __( 'an item that\'s no longer here', 'livepull' ) );
 				if ( $p && 'delete' !== $r->action ) {
 					$link = self::revision_link( (int) $p->ID, (string) $r->created_at );
 				}
@@ -1511,14 +1727,14 @@ final class LivePull_Admin {
 			$notes = ! $event && isset( $r->detail ) && '' !== (string) $r->detail ? explode( '|', (string) $r->detail ) : array();
 			$was   = self::was_label( $notes );
 			if ( '' !== $was && ( 'delete' === $r->action || $gone ) ) {
-				$item = $was; // What it was when it changed (it isn't here to look up any more).
+				$item = $was; // Can't be looked up any more, so use what was recorded.
 			}
 			$who  = (int) $r->user_id ? LivePull_Rest::user_name( (int) $r->user_id ) : '';
 			$when = strtotime( $r->created_at . ' UTC' );
 			if ( ! (int) $r->user_id && $event ) {
 				$who = 'login_fail' === $r->action ? __( 'someone not logged in', 'livepull' ) : __( 'automatic', 'livepull' );
 			} elseif ( ! (int) $r->user_id ) {
-				// Before 1.6.0 nobody was recorded; since then, 0 means a scheduled task or the terminal.
+				// Nobody was recorded before 1.6.0. Since then 0 means cron or WP-CLI.
 				$who = $since && $r->created_at >= $since ? __( 'automatic', 'livepull' ) : __( 'not recorded', 'livepull' );
 			} elseif ( '' === $who ) {
 				$who = __( '(user deleted)', 'livepull' );
@@ -1543,10 +1759,20 @@ final class LivePull_Admin {
 		echo '</tbody></table>';
 		$nav = array();
 		if ( $page > 1 ) {
-			$nav[] = '<a href="' . esc_url( self::url( array_filter( array( 'tab' => $tab, 'lp_kind' => $kind, 'lp_by' => $by, 'lp_log' => $page - 1 ) ) ) ) . '">' . esc_html__( '← Newer', 'livepull' ) . '</a>';
+			$nav[] = '<a href="' . esc_url( self::url( array_filter( array(
+				'tab'     => $tab,
+				'lp_kind' => $kind,
+				'lp_by'   => $by,
+				'lp_log'  => $page - 1,
+			) ) ) ) . '">' . esc_html__( '← Newer', 'livepull' ) . '</a>';
 		}
 		if ( $more ) {
-			$nav[] = '<a href="' . esc_url( self::url( array_filter( array( 'tab' => $tab, 'lp_kind' => $kind, 'lp_by' => $by, 'lp_log' => $page + 1 ) ) ) ) . '">' . esc_html__( 'Older →', 'livepull' ) . '</a>';
+			$nav[] = '<a href="' . esc_url( self::url( array_filter( array(
+				'tab'     => $tab,
+				'lp_kind' => $kind,
+				'lp_by'   => $by,
+				'lp_log'  => $page + 1,
+			) ) ) ) . '">' . esc_html__( 'Older →', 'livepull' ) . '</a>';
 		}
 		if ( $nav ) {
 			echo '<p>' . wp_kses( implode( ' · ', $nav ), array( 'a' => array( 'href' => array() ) ) ) . '</p>';
@@ -1562,15 +1788,14 @@ final class LivePull_Admin {
 	}
 
 	/**
-	 * WordPress's revision comparison for the edit made at this time: the revision saved closest
-	 * to it (within two minutes). Empty if there's none (e.g. revisions are switched off).
+	 * Link to the revision saved closest to this time (within two minutes), or ''.
 	 *
 	 * @param int    $post_id Post.
 	 * @param string $at      When the change was recorded (UTC, Y-m-d H:i:s).
 	 * @return string
 	 */
 	/**
-	 * What an item was, from the note kept with its change ("was:type:title" or "label:…"), or ''.
+	 * What a deleted item was, from its note ("was:type:title" or "label:…").
 	 *
 	 * @param string[] $notes Notes from the change's detail column.
 	 * @return string
@@ -1589,7 +1814,7 @@ final class LivePull_Admin {
 	}
 
 	/**
-	 * The "Put back" button for a change log row that can be undone (already escaped), or ''.
+	 * "Put back" button for a row, already escaped, or '' if it can't be undone.
 	 *
 	 * @param object $r    Log row.
 	 * @param string $tab  Tab the log is on.
@@ -1609,7 +1834,7 @@ final class LivePull_Admin {
 			. '<button class="button button-small" data-confirm="' . esc_attr( $ask ) . '">' . esc_html__( 'Put back', 'livepull' ) . '</button></form>';
 	}
 
-	/** A content type or taxonomy in plain words ("menu item", "menu", "category"), else its own name. */
+	/** Post type or taxonomy in plain words. */
 	private static function type_word( $type ) {
 		$words = array(
 			'nav_menu_item' => __( 'menu item', 'livepull' ),
@@ -1622,7 +1847,7 @@ final class LivePull_Admin {
 	}
 
 	/**
-	 * A change in words for the change log: "added", "deleted", or "edited: title, content, SEO title".
+	 * Describe a change: "added", "deleted" or "edited: title, content".
 	 *
 	 * @param string   $action 'upsert' or 'delete'.
 	 * @param string[] $notes  Notes recorded with the change (empty for changes before 1.6.1).
@@ -1632,16 +1857,21 @@ final class LivePull_Admin {
 		if ( 'delete' === $action ) {
 			foreach ( $notes as $n ) {
 				if ( 0 === strpos( $n, 'items:' ) && (int) substr( $n, 6 ) ) {
-					/* translators: %d: number of links in the deleted menu */
-					return sprintf( _n( 'deleted (with its %d link)', 'deleted (with its %d links)', (int) substr( $n, 6 ), 'livepull' ), (int) substr( $n, 6 ) );
+					return sprintf(
+						/* translators: %d: number of links in the deleted menu */
+						_n( 'deleted (with its %d link)', 'deleted (with its %d links)', (int) substr( $n, 6 ), 'livepull' ),
+						(int) substr( $n, 6 )
+					);
 				}
 			}
-			return in_array( 'kept', $notes, true ) ? __( 'deleted (your deletion, kept through Copy everything)', 'livepull' ) : __( 'deleted', 'livepull' );
+			return in_array( 'kept', $notes, true )
+				? __( 'deleted (your deletion, kept through Copy everything)', 'livepull' )
+				: __( 'deleted', 'livepull' );
 		}
 		$what = array();
 		foreach ( $notes as $n ) {
 			if ( 0 === strpos( $n, 'meta:_' ) && in_array( 'meta:' . substr( $n, 6 ), $notes, true ) ) {
-				continue; // ACF's hidden twin ("_hero" says which field "hero" is): "hero" is enough.
+				continue; // ACF's "_hero" just points at the field for "hero".
 			}
 			$t = self::note_text( $n );
 			if ( '' !== $t && ! in_array( $t, $what, true ) ) {
@@ -1652,7 +1882,7 @@ final class LivePull_Admin {
 			return __( 'added', 'livepull' );
 		}
 		if ( in_array( 'status:trash', $notes, true ) ) {
-			return __( 'moved to the Bin', 'livepull' ); // WordPress's own Bin bookkeeping isn't worth listing.
+			return __( 'moved to the Bin', 'livepull' ); // Bin bookkeeping.
 		}
 		if ( in_array( 'status:restored', $notes, true ) ) {
 			return __( 'restored from the Bin', 'livepull' );
@@ -1664,13 +1894,13 @@ final class LivePull_Admin {
 			return __( 'edited (your change, kept through Copy everything)', 'livepull' );
 		}
 		if ( ! $notes ) {
-			return __( 'added/edited', 'livepull' ); // Recorded before LivePull noted what changed.
+			return __( 'added/edited', 'livepull' ); // From before notes were recorded.
 		}
 		/* translators: %s: list of what changed, e.g. "title, content" */
 		return $what ? sprintf( __( 'edited: %s', 'livepull' ), implode( ', ', $what ) ) : __( 'edited', 'livepull' );
 	}
 
-	/** One note in words (custom fields by name; LivePull's own markers say nothing). */
+	/** One note in words. */
 	private static function note_text( $n ) {
 		$core = array(
 			'title'    => __( 'title', 'livepull' ),
@@ -1690,7 +1920,14 @@ final class LivePull_Admin {
 		}
 		if ( 0 === strpos( $n, 'status:' ) ) {
 			$st = substr( $n, 7 );
-			$by = array( 'publish' => __( 'published', 'livepull' ), 'draft' => __( 'made a draft', 'livepull' ), 'pending' => __( 'sent for review', 'livepull' ), 'private' => __( 'made private', 'livepull' ), 'future' => __( 'scheduled', 'livepull' ), 'trash' => __( 'moved to the Bin', 'livepull' ) );
+			$by = array(
+				'publish' => __( 'published', 'livepull' ),
+				'draft'   => __( 'made a draft', 'livepull' ),
+				'pending' => __( 'sent for review', 'livepull' ),
+				'private' => __( 'made private', 'livepull' ),
+				'future'  => __( 'scheduled', 'livepull' ),
+				'trash'   => __( 'moved to the Bin', 'livepull' ),
+			);
 			/* translators: %s: post status */
 			return isset( $by[ $st ] ) ? $by[ $st ] : sprintf( __( 'status: %s', 'livepull' ), $st );
 		}
@@ -1704,7 +1941,7 @@ final class LivePull_Admin {
 		return '';
 	}
 
-	/** A custom field's name in words where it's a well-known one, otherwise the field's own name. */
+	/** Friendly names for well-known custom fields. */
 	private static function field_name( $key ) {
 		$known = array(
 			'_thumbnail_id'            => __( 'featured image', 'livepull' ),
@@ -1730,8 +1967,19 @@ final class LivePull_Admin {
 		if ( isset( $known[ $key ] ) ) {
 			return $known[ $key ];
 		}
-		if ( in_array( $key, array( '_wp_trash_meta_status', '_wp_trash_meta_time', '_wp_trash_meta_comments_status', '_wp_desired_post_slug', '_wp_old_slug', '_wp_old_date' ), true ) ) {
-			return ''; // WordPress's own records of an old address or a trip to the Bin.
+		if ( in_array(
+			$key,
+			array(
+				'_wp_trash_meta_status',
+				'_wp_trash_meta_time',
+				'_wp_trash_meta_comments_status',
+				'_wp_desired_post_slug',
+				'_wp_old_slug',
+				'_wp_old_date',
+			),
+			true
+		) ) {
+			return ''; // Old slugs and Bin records.
 		}
 		if ( preg_match( '/^(_yoast_wpseo_title|rank_math_title|_aioseo_title|_seopress_titles_title)$/', $key ) ) {
 			return __( 'SEO title', 'livepull' );
@@ -1776,10 +2024,7 @@ final class LivePull_Admin {
 		return $rev ? admin_url( 'revision.php?revision=' . $rev ) : '';
 	}
 
-	/**
-	 * On live: the box shown when an administrator opens the approval link from the Plugins tab
-	 * on the other site. The request ID in the link is checked; nothing happens without a click.
-	 */
+	/** Approval box for plugin files, opened from the link on the other site's Plugins tab. */
 	private static function approval_box() {
 		$id = isset( $_GET['livepull_approve'] ) ? sanitize_text_field( wp_unslash( $_GET['livepull_approve'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only decides whether to show the box; the buttons post with a nonce.
 		if ( '' === $id ) {
@@ -1816,7 +2061,7 @@ final class LivePull_Admin {
 
 	/* ================================================================ AJAX */
 
-	/** Every AJAX handler calls check_ajax_referer() first, then this capability check. */
+	/** Capability check. Handlers call check_ajax_referer() first. */
 	private static function guard() {
 		if ( ! current_user_can( self::CAP ) ) {
 			wp_send_json_error( array( 'message' => __( 'Not allowed.', 'livepull' ) ), 403 );
@@ -1839,13 +2084,15 @@ final class LivePull_Admin {
 			'host'       => preg_replace( '#^https?://#', '', LivePull_Config::remote() ),
 			'never'      => ! $last,
 			'held'       => count( LivePull_Puller::held() ),
-			// Live's own count when it gives one (1.4.0+); older live sites: the raw gap.
-			'waiting'    => isset( $remote['waiting'] ) && null !== $remote['waiting'] ? (int) $remote['waiting'] : max( 0, (int) $remote['last_id'] - $cursor ),
+			// 1.4.0+ sends its own count. Older sites only have the raw gap.
+			'waiting'    => isset( $remote['waiting'] ) && null !== $remote['waiting']
+				? (int) $remote['waiting']
+				: max( 0, (int) $remote['last_id'] - $cursor ),
 			/* translators: %s: time span, e.g. "5 mins" */
 			'last_pull'  => $last ? sprintf( __( '%s ago', 'livepull' ), human_time_diff( strtotime( $last . ' UTC' ) ) ) : '',
 			'local'      => count( LivePull_Importer::locally_changed() ),
 			'conflicts'  => count( LivePull_Puller::conflicts() ),
-			'notices'    => array_values( array_diff( $notices, array( $note ) ) ), // Shown by the Pull button instead.
+			'notices'    => array_values( array_diff( $notices, array( $note ) ) ), // The Pull button shows this instead.
 			'first_note' => in_array( $note, $notices, true ) ? $note : '',
 			'never_pulled'    => ! get_option( 'livepull_last_pull' ) || ! get_option( 'livepull_full_synced' ),
 			'last_summary'    => get_option( 'livepull_last_summary', null ),
@@ -1865,7 +2112,9 @@ final class LivePull_Admin {
 				'dry_run'      => ! empty( $_POST['dry'] ),
 				'theirs'       => ! empty( $_POST['theirs'] ),
 				'redownload'   => ! empty( $_POST['redownload'] ),
-				'since'        => ! empty( $_POST['all'] ) ? '1970-01-01' : ( isset( $_POST['since'] ) ? sanitize_text_field( wp_unslash( $_POST['since'] ) ) : '' ),
+				'since'        => ! empty( $_POST['all'] )
+					? '1970-01-01'
+					: ( isset( $_POST['since'] ) ? sanitize_text_field( wp_unslash( $_POST['since'] ) ) : '' ),
 				'exclude'      => self::posted_keys( 'exclude' ), // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_exclude -- LivePull's own pull option (unticked items), not a get_posts() query.
 				'include_held' => self::posted_keys( 'include_held' ),
 			) );
@@ -1918,11 +2167,13 @@ final class LivePull_Admin {
 			'dl_done'   => (int) $state['dl_done'],
 			'conflicts_html' => $state['done'] ? self::capture( array( __CLASS__, 'conflicts_table' ), LivePull_Puller::conflicts() ) : '',
 			'conflict_count' => count( LivePull_Puller::conflicts() ),
-			'history_html'   => $state['done'] && ! $state['opts']['dry_run'] ? self::capture( array( __CLASS__, 'history_table' ), LivePull_History::all() ) : '',
+			'history_html'   => $state['done'] && ! $state['opts']['dry_run']
+				? self::capture( array( __CLASS__, 'history_table' ), LivePull_History::all() )
+				: '',
 		) );
 	}
 
-	/** Item keys ("post:abc123…") posted as a JSON list. */
+	/** Item keys posted as JSON. */
 	private static function posted_keys( $field ) {
 		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- called from ajax_pull() after check_ajax_referer().
 		$raw  = isset( $_POST[ $field ] ) ? json_decode( sanitize_textarea_field( wp_unslash( $_POST[ $field ] ) ), true ) : array();
@@ -1935,7 +2186,7 @@ final class LivePull_Admin {
 		return $keys;
 	}
 
-	/** Side-by-side view of one conflict. */
+	/** Side-by-side view of a conflict. */
 	public static function ajax_compare() {
 		check_ajax_referer( 'livepull' );
 		self::guard();
@@ -1952,18 +2203,29 @@ final class LivePull_Admin {
 				$same[] = $r['label'];
 				continue;
 			}
-			$diff  = wp_text_diff( $r['local'], $r['live'], array( 'title_left' => __( 'This site', 'livepull' ), 'title_right' => __( 'Live', 'livepull' ), 'show_split_view' => true ) );
+			$diff  = wp_text_diff(
+				$r['local'],
+				$r['live'],
+				array(
+					'title_left'      => __( 'This site', 'livepull' ),
+					'title_right'     => __( 'Live', 'livepull' ),
+					'show_split_view' => true,
+				)
+			);
 			$html .= '<h4>' . esc_html( $r['label'] ) . '</h4>' . ( $diff ? $diff : '<p class="livepull-compare-same">' . esc_html__( 'Only spacing differs.', 'livepull' ) . '</p>' );
 		}
 		if ( $same ) {
-			/* translators: %s: list of field names */
-			$html .= '<p class="livepull-compare-same">' . esc_html( sprintf( __( 'The same in both: %s.', 'livepull' ), implode( ', ', $same ) ) ) . '</p>';
+			$html .= '<p class="livepull-compare-same">' . esc_html( sprintf(
+				/* translators: %s: list of field names */
+				__( 'The same in both: %s.', 'livepull' ),
+				implode( ', ', $same )
+			) ) . '</p>';
 		}
 		$html .= '</div>';
 		wp_send_json_success( array( 'html' => wp_kses_post( $html ) ) );
 	}
 
-	/** Connection check: each step with what's wrong and how to fix it. */
+	/** Run the connection check. */
 	public static function ajax_health() {
 		check_ajax_referer( 'livepull' );
 		self::guard();
@@ -1990,7 +2252,7 @@ final class LivePull_Admin {
 		return $html . '</ul>';
 	}
 
-	/** "Report a problem": the details to paste, and a pre-filled GitHub issue link. */
+	/** Details for "Report a problem", with a pre-filled GitHub issue link. */
 	public static function ajax_diagnostics() {
 		check_ajax_referer( 'livepull' );
 		self::guard();
@@ -2011,7 +2273,7 @@ final class LivePull_Admin {
 		exit;
 	}
 
-	/** Remove items from the held-back list without pulling them. */
+	/** Forget held-back items without pulling them. */
 	public static function ajax_forget_held() {
 		check_ajax_referer( 'livepull' );
 		self::guard();
@@ -2047,7 +2309,7 @@ final class LivePull_Admin {
 		);
 	}
 
-	/** Plugins tab: bring one plugin in line with live (switching on comes after, see below). */
+	/** Install one plugin at live's version. Activation is a separate step. */
 	public static function ajax_plugins_update() {
 		check_ajax_referer( 'livepull' );
 		self::guard();
@@ -2070,7 +2332,7 @@ final class LivePull_Admin {
 		wp_send_json_success( $res );
 	}
 
-	/** Plugins tab: switch on the updated plugins that are on at live, in an order that works. */
+	/** Activate the updated plugins that are on at live. */
 	public static function ajax_plugins_activate() {
 		check_ajax_referer( 'livepull' );
 		self::guard();
@@ -2089,7 +2351,7 @@ final class LivePull_Admin {
 	}
 
 	/**
-	 * Plugins tab table.
+	 * The Plugins tab table.
 	 *
 	 * @param array $rows From LivePull_Plugins::compare().
 	 */
@@ -2107,9 +2369,8 @@ final class LivePull_Admin {
 			<tbody>
 			<?php
 			foreach ( $rows as $r ) :
-				// Ticked by default only for an ordinary update; new plugins, plugins off on live and
-				// downgrades are left for you to tick.
-				// Must-use plugins run on every request and can't be paused if they fail, so they're only ever installed when you tick them.
+				// Only ordinary updates are ticked by default. Must-use plugins never are, as they
+				// can't be switched off if they break the site.
 				$ticked = '' === $r['blocked'] && 'differs' === $r['state'] && $r['live_active'] && ! $r['newer_here'] && empty( $r['mu'] );
 				?>
 				<tr data-plugin="<?php echo esc_attr( $r['file'] ); ?>" data-source="<?php echo esc_attr( $r['source'] ); ?>">
@@ -2134,7 +2395,7 @@ final class LivePull_Admin {
 		<?php
 	}
 
-	/** Plugins tab: ask live to approve sending plugin files, and get the link to approve it there. */
+	/** Ask live to approve plugin files. */
 	public static function ajax_full_request() {
 		check_ajax_referer( 'livepull' );
 		self::guard();
@@ -2156,13 +2417,16 @@ final class LivePull_Admin {
 			$h = strtolower( (string) wp_parse_url( $u, PHP_URL_HOST ) );
 			return 0 === strpos( $h, 'www.' ) ? substr( $h, 4 ) : $h;
 		};
-		if ( ! $url || ! in_array( strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ), array( 'http', 'https' ), true ) || '' === $strip( $url ) || $strip( $url ) !== $strip( LivePull_Config::remote() ) ) {
+		if ( ! $url
+			|| ! in_array( strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ), array( 'http', 'https' ), true )
+			|| '' === $strip( $url )
+			|| $strip( $url ) !== $strip( LivePull_Config::remote() ) ) {
 			wp_send_json_error( array( 'message' => __( 'The live site sent an approval link for a different address, so LivePull didn\'t open it.', 'livepull' ) ) );
 		}
 		wp_send_json_success( array( 'approve_url' => $url ) );
 	}
 
-	/** Plugins tab: has live approved sending plugin files yet? Once it has, keep the grant for the hour. */
+	/** Check whether live has approved it yet. */
 	public static function ajax_full_request_status() {
 		check_ajax_referer( 'livepull' );
 		self::guard();
@@ -2178,8 +2442,12 @@ final class LivePull_Admin {
 		}
 		$state = isset( $res['state'] ) ? sanitize_key( $res['state'] ) : 'gone';
 		if ( 'approved' === $state && ! empty( $res['grant'] ) ) {
-			// Plugin files only, for the next hour; kept for this user's updates.
-			set_transient( 'livepull_plugin_grant_' . get_current_user_id(), preg_replace( '/\s+/', '', (string) $res['grant'] ), HOUR_IN_SECONDS - 60 );
+			// Keep the grant for this user's updates.
+			set_transient(
+				'livepull_plugin_grant_' . get_current_user_id(),
+				preg_replace( '/\s+/', '', (string) $res['grant'] ),
+				HOUR_IN_SECONDS - 60
+			);
 		}
 		if ( 'waiting' !== $state ) {
 			delete_transient( $key );
@@ -2194,12 +2462,12 @@ final class LivePull_Admin {
 		$step = isset( $_POST['step'] ) ? sanitize_key( wp_unslash( $_POST['step'] ) ) : '';
 		if ( 'cancel' === $step ) {
 			delete_transient( $tkey );
-			LivePull_Full::request_cancel(); // The running step stops itself and cleans up.
+			LivePull_Full::request_cancel(); // The running step cleans up after itself.
 			wp_send_json_success( array( 'message' => __( 'Cancelled. Nothing on this site was changed.', 'livepull' ) ) );
 		}
 		if ( 'start' === $step ) {
 			delete_transient( $tkey );
-			// The grant code pasted from live (kept until the copy uses it).
+			// Kept until the copy uses it.
 			$pasted = isset( $_POST['grant'] ) ? preg_replace( '/\s+/', '', sanitize_text_field( wp_unslash( $_POST['grant'] ) ) ) : '';
 			if ( '' !== $pasted ) {
 				update_option( 'livepull_full_copy_grant', $pasted, false );
@@ -2258,13 +2526,16 @@ final class LivePull_Admin {
 		if ( '' === $lock ) {
 			wp_send_json_error( array( 'message' => __( 'A pull or copy is running. Wait for it to finish, or stop it first.', 'livepull' ) ) );
 		}
-		// Safety net: back up the current state first, so a restore can itself be undone.
+		// Back up first, so a restore can be undone too.
 		$now = LivePull_Backup::create( 0 === strpos( basename( $file ), 'pre-copy-' ), $file );
 		if ( is_wp_error( $now ) ) {
 			LivePull_Puller::lock_release( $lock );
-			wp_send_json_error( array( 'message' => sprintf( /* translators: %s: error message */ __( 'Could not back up the current state first: %s', 'livepull' ), $now->get_error_message() ) ) );
+			wp_send_json_error( array( 'message' => sprintf(
+				/* translators: %s: error message */ __( 'Could not back up the current state first: %s', 'livepull' ),
+				$now->get_error_message()
+			) ) );
 		}
-		$res = LivePull_Backup::restore( $file ); // Clears the lock when it finishes.
+		$res = LivePull_Backup::restore( $file ); // Clears the lock when it's done.
 		if ( is_wp_error( $res ) ) {
 			LivePull_Puller::lock_release( $lock );
 			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
@@ -2279,7 +2550,7 @@ final class LivePull_Admin {
 		check_ajax_referer( 'livepull' );
 		self::guard();
 		$key  = isset( $_POST['key'] ) ? sanitize_text_field( wp_unslash( $_POST['key'] ) ) : '';
-		$keys = array_filter( array_map( 'trim', explode( ',', $key ) ) ); // A menu row covers the menu and its links.
+		$keys = array_filter( array_map( 'trim', explode( ',', $key ) ) ); // A menu row covers its links too.
 		$mode = isset( $_POST['mode'] ) ? sanitize_key( wp_unslash( $_POST['mode'] ) ) : '';
 		if ( 'keep' === $mode ) {
 			foreach ( $keys as $k ) {
@@ -2291,7 +2562,9 @@ final class LivePull_Admin {
 			if ( is_wp_error( $r ) ) {
 				wp_send_json_error( array( 'message' => $r->get_error_message() ) );
 			}
-			$message = $r['errors'] ? __( 'Updated with warnings: ', 'livepull' ) . implode( '; ', $r['errors'] ) : __( 'Replaced with the live version.', 'livepull' );
+			$message = $r['errors']
+				? __( 'Updated with warnings: ', 'livepull' ) . implode( '; ', $r['errors'] )
+				: __( 'Replaced with the live version.', 'livepull' );
 		}
 		wp_send_json_success( array( 'message' => $message, 'conflict_count' => count( LivePull_Puller::conflicts() ) ) );
 	}
@@ -2316,13 +2589,13 @@ final class LivePull_Admin {
 		wp_send_json_success( array( 'html' => $html, 'count' => count( $rows ) ) );
 	}
 
-	/** HTML from one of the screen's own render functions (for AJAX replies). */
+	/** Capture a render function's output for an AJAX reply. */
 	private static function capture( $cb, $arg ) {
 		ob_start();
 		try {
 			call_user_func( $cb, $arg );
 		} finally {
-			$html = (string) ob_get_clean(); // Always closed, even if rendering fails.
+			$html = (string) ob_get_clean(); // Close the buffer even if rendering throws.
 		}
 		return $html;
 	}

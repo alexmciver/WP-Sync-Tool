@@ -1,20 +1,20 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-/** Talks to the live site's endpoints. */
+/** HTTP client for the live site. */
 final class LivePull_Client {
 
 	private $base;
 	private $secret;
-	/** Set for pushes: sent as X-LivePull-Push-Key instead of the read-only pull key. */
+	/** Sent instead of the pull key when pushing. */
 	private $push_key = '';
 	/**
-	 * One-hour Copy everything grant, sent as X-LivePull-Full-Copy.
+	 * Grant for Copy everything, sent as X-LivePull-Full-Copy.
 	 *
 	 * @var string
 	 */
 	private $full_grant = '';
-	/** Address url_allowed() approved for the last non-live host, so the request uses exactly that. */
+	/** IP that url_allowed() checked, so the request can't resolve to a different one. */
 	private $pinned = null;
 
 	public function __construct( $base, $secret ) {
@@ -22,7 +22,7 @@ final class LivePull_Client {
 		$this->secret = $secret;
 	}
 
-	/** A client that talks to live's push endpoints with the push key (never the pull key). */
+	/** Client for the push endpoints. */
 	public static function for_push( $base, $push_key ) {
 		$c           = new self( $base, '' );
 		$c->push_key = (string) $push_key;
@@ -30,7 +30,7 @@ final class LivePull_Client {
 	}
 
 	/**
-	 * Send a Copy everything grant code with later requests.
+	 * Send a Copy everything grant with later requests.
 	 *
 	 * @param string $token Grant code from live.
 	 * @return self
@@ -44,7 +44,7 @@ final class LivePull_Client {
 	private $extra = array();
 
 	/**
-	 * Send an extra LivePull header with requests from this client.
+	 * Add an extra header.
 	 *
 	 * @param string $name  Header name (X-LivePull-…).
 	 * @param string $value Value.
@@ -58,7 +58,7 @@ final class LivePull_Client {
 	}
 
 	/**
-	 * GET one of live's endpoints that answers with a file, saving it to $dest.
+	 * Download a file from one of live's endpoints to $dest.
 	 *
 	 * @param string $route  Endpoint.
 	 * @param array  $params Query.
@@ -69,7 +69,17 @@ final class LivePull_Client {
 		wp_mkdir_p( dirname( $dest ) );
 		$last = null;
 		foreach ( $this->urls( $route, $params ) as $style => $url ) {
-			$res = $this->fetch( $url, array( 'headers' => $this->headers(), 'timeout' => 300, 'stream' => true, 'filename' => $dest, 'sslverify' => self::sslverify() ), 'api' );
+			$res = $this->fetch(
+				$url,
+				array(
+					'headers'   => $this->headers(),
+					'timeout'   => 300,
+					'stream'    => true,
+					'filename'  => $dest,
+					'sslverify' => self::sslverify(),
+				),
+				'api'
+			);
 			if ( is_wp_error( $res ) ) {
 				return new WP_Error( $res->get_error_code(), $res->get_error_message() . ' (' . $this->base . ')' );
 			}
@@ -78,17 +88,29 @@ final class LivePull_Client {
 				update_option( 'livepull_remote_url_style', $style, false );
 				return true;
 			}
-			// An error answer is JSON, written to the file instead of a zip.
+			// Errors come back as JSON, so the "zip" is really a message.
 			$body = wp_json_file_decode( $dest, array( 'associative' => true ) );
 			wp_delete_file( $dest );
 			if ( 404 === $code && isset( $body['code'] ) && 'rest_no_route' === $body['code'] ) {
-				$last = new WP_Error( 'livepull_http_404', 'Live\'s LivePull can\'t send plugin files (it\'s older than 1.6.0, or it\'s the WordPress.org version). Update LivePull on live, or update this plugin by hand.', array( 'status' => 404 ) );
+				$last = new WP_Error(
+					'livepull_http_404',
+					__( 'Live\'s LivePull can\'t send plugin files (it\'s older than 1.6.0, or it\'s the WordPress.org version). Update LivePull on live, or update this plugin by hand.', 'livepull' ),
+					array( 'status' => 404 )
+				);
 				continue;
 			}
-			$err = isset( $body['code'] ) && is_string( $body['code'] ) && preg_match( '/^livepull_[a-z0-9_]+$/', $body['code'] ) ? $body['code'] : 'livepull_http_' . $code;
-			return new WP_Error( $err, isset( $body['message'] ) ? (string) $body['message'] : sprintf( 'Live answered with an error (HTTP %d) instead of the plugin.', $code ), array( 'status' => $code ) );
+			$err = isset( $body['code'] ) && is_string( $body['code'] ) && preg_match( '/^livepull_[a-z0-9_]+$/', $body['code'] )
+				? $body['code']
+				: 'livepull_http_' . $code;
+			return new WP_Error(
+				$err,
+				isset( $body['message'] )
+					? (string) $body['message']
+					: sprintf( 'Live answered with an error (HTTP %d) instead of the plugin.', $code ),
+				array( 'status' => $code )
+			);
 		}
-		return $last ? $last : new WP_Error( 'livepull_download', 'Couldn\'t download from live.' );
+		return $last ? $last : new WP_Error( 'livepull_download', __( 'Couldn\'t download from live.', 'livepull' ) );
 	}
 
 	private function headers() {
@@ -99,7 +121,7 @@ final class LivePull_Client {
 		$h += $this->extra;
 		$h += array(
 			'Accept'        => 'application/json',
-			'X-LivePull-Site' => substr( LivePull_Config::site_key(), 0, 8 ), // So live leaves out changes this site pushed itself.
+			'X-LivePull-Site' => substr( LivePull_Config::site_key(), 0, 8 ), // So live can leave out changes this site pushed.
 			'Cache-Control' => 'no-cache, no-store',
 			'Pragma'        => 'no-cache',
 		);
@@ -110,14 +132,16 @@ final class LivePull_Client {
 	}
 
 	/**
-	 * The two ways to reach the REST API. /wp-json/ is tried first because page caches
-	 * almost always skip it; ?rest_route= works even without pretty permalinks.
+	 * Try /wp-json/ first as page caches usually skip it. ?rest_route= works without
+	 * pretty permalinks.
 	 */
 	private function urls( $route, array $params ) {
-		$params['_livepull'] = (string) microtime( true ); // Defeat caches that ignore headers.
+		$params['_livepull'] = (string) microtime( true ); // Cache buster.
 		$pretty = add_query_arg( $params, $this->base . '/wp-json/livepull/v1/' . ltrim( $route, '/' ) );
 		$plain  = add_query_arg( array_merge( array( 'rest_route' => '/livepull/v1/' . ltrim( $route, '/' ) ), $params ), $this->base . '/' );
-		$order  = get_option( 'livepull_remote_url_style' ) === 'plain' ? array( 'plain' => $plain, 'pretty' => $pretty ) : array( 'pretty' => $pretty, 'plain' => $plain );
+		$order  = get_option( 'livepull_remote_url_style' ) === 'plain'
+			? array( 'plain' => $plain, 'pretty' => $pretty )
+			: array( 'pretty' => $pretty, 'plain' => $plain );
 		return $order;
 	}
 
@@ -127,7 +151,7 @@ final class LivePull_Client {
 		foreach ( $this->urls( $route, $params ) as $style => $url ) {
 			$res = $this->fetch( $url, array( 'headers' => $this->headers(), 'timeout' => 60, 'sslverify' => self::sslverify() ), 'api' );
 			if ( is_wp_error( $res ) ) {
-				// Network-level failure: the other URL style won't help.
+				// Network failure, so the other URL won't work either.
 				return new WP_Error( $res->get_error_code(), $res->get_error_message() . ' (' . $this->base . ')' );
 			}
 			$code = (int) wp_remote_retrieve_response_code( $res );
@@ -135,7 +159,7 @@ final class LivePull_Client {
 			$body = json_decode( $raw, true );
 
 			if ( ! is_array( $body ) ) {
-				// HTML or empty: a cache, firewall or theme answered instead of WordPress's API.
+				// HTML or nothing: a cache, firewall or theme answered instead.
 				$snippet    = trim( preg_replace( '/\s+/', ' ', wp_strip_all_tags( substr( $raw, 0, 3000 ) ) ) );
 				$last_error = new WP_Error(
 					'livepull_not_json',
@@ -149,13 +173,19 @@ final class LivePull_Client {
 				continue;
 			}
 			if ( 404 === $code && isset( $body['code'] ) && 'rest_no_route' === $body['code'] ) {
-				$last_error = new WP_Error( 'livepull_http_404', 'WordPress on live answered, but LivePull isn\'t running there. Install and activate LivePull on the live site too (if live still has the older "WP Sync" plugin, replace it with LivePull).', array( 'status' => 404 ) );
+				$last_error = new WP_Error(
+					'livepull_http_404',
+					__( 'WordPress on live answered, but LivePull isn\'t running there. Install and activate LivePull on the live site too (if live still has the older "WP Sync" plugin, replace it with LivePull).', 'livepull' ),
+					array( 'status' => 404 )
+				);
 				continue;
 			}
 			if ( 200 !== $code ) {
 				$msg = isset( $body['message'] ) ? $body['message'] : 'HTTP ' . $code;
-				// Keep LivePull's own reason from live (e.g. "not found", "list expired") so callers can act on it.
-				$err = isset( $body['code'] ) && is_string( $body['code'] ) && preg_match( '/^livepull_[a-z0-9_]+$/', $body['code'] ) ? $body['code'] : 'livepull_http_' . $code;
+				// Pass live's own error code on so callers can act on it.
+				$err = isset( $body['code'] ) && is_string( $body['code'] ) && preg_match( '/^livepull_[a-z0-9_]+$/', $body['code'] )
+					? $body['code']
+					: 'livepull_http_' . $code;
 				return new WP_Error( $err, $msg, array( 'status' => $code, 'url' => $url ) );
 			}
 			update_option( 'livepull_remote_url_style', $style, false );
@@ -165,19 +195,20 @@ final class LivePull_Client {
 	}
 
 	/**
-	 * POST JSON to one of live's endpoints (pushes). Redirects are never followed: a POST
-	 * that gets redirected is refused rather than re-sent somewhere else, and an https live
-	 * site is only ever reached over https.
+	 * POST JSON to live. Redirects are refused rather than followed.
 	 *
 	 * @return array|WP_Error
 	 */
 	public function post( $route, array $body ) {
 		if ( 'https' !== strtolower( (string) wp_parse_url( $this->base, PHP_URL_SCHEME ) ) && ! self::local_host( $this->base ) ) {
-			return new WP_Error( 'livepull_push_http', 'Pushes only go to a live site over https, so the push key and your content are never sent unencrypted.' );
+			return new WP_Error(
+				'livepull_push_http',
+				__( 'Pushes only go to a live site over https, so the push key and your content are never sent unencrypted.', 'livepull' )
+			);
 		}
 		$json = wp_json_encode( $body );
 		if ( false === $json ) {
-			return new WP_Error( 'livepull_push_encode', 'Some content couldn\'t be packaged for sending (invalid characters).' );
+			return new WP_Error( 'livepull_push_encode', __( 'Some content couldn\'t be packaged for sending (invalid characters).', 'livepull' ) );
 		}
 		$last_error = null;
 		foreach ( $this->urls( $route, array() ) as $style => $url ) {
@@ -193,26 +224,43 @@ final class LivePull_Client {
 			}
 			$code = (int) wp_remote_retrieve_response_code( $res );
 			if ( $code >= 300 && $code < 400 ) {
-				return new WP_Error( 'livepull_redirect', 'The live site redirected the push to another address. LivePull doesn\'t follow redirects when sending content, so it stopped. Check the live site\'s address in the push code.' );
+				return new WP_Error(
+					'livepull_redirect',
+					__( 'The live site redirected the push to another address. LivePull doesn\'t follow redirects when sending content, so it stopped. Check the live site\'s address in the push code.', 'livepull' )
+				);
 			}
 			$raw  = wp_remote_retrieve_body( $res );
 			$data = json_decode( $raw, true );
 			if ( ! is_array( $data ) ) {
-				$last_error = new WP_Error( 'livepull_not_json', sprintf( 'The live site returned a web page instead of data (HTTP %d). A firewall or cache may be blocking LivePull\'s requests to /wp-json/.', $code ), array( 'status' => $code ) );
-				// Only a "not found" page means the request didn't arrive: try the other address
-				// style. Anything else (an error page) may mean it did, so it's never sent twice.
+				$last_error = new WP_Error(
+					'livepull_not_json',
+					sprintf(
+						/* translators: %d: HTTP status */
+						__( 'The live site returned a web page instead of data (HTTP %d). A firewall or cache may be blocking LivePull\'s requests to /wp-json/.', 'livepull' ),
+						$code
+					),
+					array( 'status' => $code )
+				);
+				// Only retry on a 404. After any other error live may already have the request, and it
+				// mustn't get it twice.
 				if ( 404 !== $code ) {
 					return $last_error;
 				}
 				continue;
 			}
 			if ( 404 === $code && isset( $data['code'] ) && 'rest_no_route' === $data['code'] ) {
-				$last_error = new WP_Error( 'livepull_http_404', 'The live site doesn\'t accept pushes: update LivePull on live to the same version as this site.', array( 'status' => 404 ) );
+				$last_error = new WP_Error(
+					'livepull_http_404',
+					__( 'The live site doesn\'t accept pushes: update LivePull on live to the same version as this site.', 'livepull' ),
+					array( 'status' => 404 )
+				);
 				continue;
 			}
 			if ( 200 !== $code ) {
 				$msg = isset( $data['message'] ) ? (string) $data['message'] : 'HTTP ' . $code;
-				$err = isset( $data['code'] ) && is_string( $data['code'] ) && preg_match( '/^livepull_[a-z0-9_]+$/', $data['code'] ) ? $data['code'] : 'livepull_http_' . $code;
+				$err = isset( $data['code'] ) && is_string( $data['code'] ) && preg_match( '/^livepull_[a-z0-9_]+$/', $data['code'] )
+					? $data['code']
+					: 'livepull_http_' . $code;
 				return new WP_Error( $err, $msg, array( 'status' => $code, 'data' => isset( $data['data'] ) ? $data['data'] : null ) );
 			}
 			update_option( 'livepull_remote_url_style', $style, false );
@@ -221,17 +269,13 @@ final class LivePull_Client {
 		return $last_error;
 	}
 
-	/** localhost / 127.0.0.1 / *.test / *.local: development sites without https. */
+	/** Dev hosts that won't have https. */
 	public static function local_host( $url ) {
 		$host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
 		return in_array( $host, array( 'localhost', '127.0.0.1', '::1' ), true ) || (bool) preg_match( '/\.(test|local|localhost)$/', $host );
 	}
 
-	/**
-	 * Media may come from the live site itself or a public CDN, but never from a private or
-	 * internal address (a compromised or spoofed live site must not be able to make this
-	 * server fetch things from its own network).
-	 */
+	/** Media can come from live or a public CDN, but never a private address (SSRF). */
 	private function url_allowed( $url ) {
 		$scheme = strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) );
 		if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
@@ -245,8 +289,7 @@ final class LivePull_Client {
 		if ( ! wp_http_validate_url( $url ) ) {
 			return false;
 		}
-		// Also refuse link-local / reserved ranges WordPress's check lets through
-		// (e.g. 169.254.169.254, which hands out credentials on cloud servers).
+		// wp_http_validate_url() lets link-local through, e.g. 169.254.169.254.
 		$ip = filter_var( $host, FILTER_VALIDATE_IP ) ? $host : gethostbyname( $host );
 		if ( ! filter_var( $ip, FILTER_VALIDATE_IP ) ) {
 			return false;
@@ -255,7 +298,7 @@ final class LivePull_Client {
 			return false;
 		}
 		if ( ! filter_var( $host, FILTER_VALIDATE_IP ) ) {
-			$this->pinned = array( $host, $ip ); // Connect to the address that was checked, not a fresh lookup.
+			$this->pinned = array( $host, $ip ); // Use the IP we checked, not a fresh lookup.
 		}
 		return true;
 	}
@@ -263,7 +306,14 @@ final class LivePull_Client {
 	/** @return true|WP_Error */
 	public function download( $url, $dest ) {
 		if ( ! $this->url_allowed( $url ) ) {
-			return new WP_Error( 'livepull_url', 'Refused to download from ' . wp_parse_url( $url, PHP_URL_HOST ) . ' (not the live site or a public address).' );
+			return new WP_Error(
+				'livepull_url',
+				sprintf(
+					/* translators: %s: host name */
+					__( 'Refused to download from %s (not the live site or a public address).', 'livepull' ),
+					wp_parse_url( $url, PHP_URL_HOST )
+				)
+			);
 		}
 		wp_mkdir_p( dirname( $dest ) );
 		$tmp = $dest . '.livepull-part';
@@ -279,16 +329,23 @@ final class LivePull_Client {
 		}
 		if ( ! LivePull_Config::fs()->move( $tmp, $dest, true ) ) {
 			wp_delete_file( $tmp );
-			return new WP_Error( 'livepull_download', 'Could not write ' . $dest );
+			return new WP_Error(
+				'livepull_download',
+				sprintf(
+					/* translators: %s: file path */
+					__( 'Could not write %s', 'livepull' ),
+					$dest
+				)
+			);
 		}
 		return true;
 	}
 
 	/**
-	 * GET with redirects followed one hop at a time, so every hop is checked:
-	 * - 'api': only to the live site itself (http→https and www/non-www allowed), so the
-	 *   key is never sent anywhere else.
-	 * - 'download': every hop must pass url_allowed(); login details only go to the live host.
+	 * GET, checking every redirect ourselves.
+	 *
+	 * 'api' only goes to live itself, so the key can't leak. 'download' can go to any host
+	 * that passes url_allowed().
 	 *
 	 * @return array|WP_Error
 	 */
@@ -297,23 +354,43 @@ final class LivePull_Client {
 		$api_headers         = isset( $args['headers'] ) ? $args['headers'] : array();
 		$prev_scheme         = '';
 		for ( $hop = 0; $hop <= 5; $hop++ ) {
-			// A redirect never drops from https to http, whatever the starting address was
-			// (http → https → http included), so credentials are never sent in clear text.
+			// Never go from https back to http, even part-way through a chain.
 			if ( 'https' === $prev_scheme && 'https' !== strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ) ) {
-				return new WP_Error( 'livepull_redirect', 'The live site redirected from https to plain http. LivePull won\'t follow a redirect that drops encryption, so it stopped. Check the live site\'s https setup.' );
+				return new WP_Error(
+					'livepull_redirect',
+					__( 'The live site redirected from https to plain http. LivePull won\'t follow a redirect that drops encryption, so it stopped. Check the live site\'s https setup.', 'livepull' )
+				);
 			}
 			$prev_scheme = strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) );
 			if ( 'api' === $purpose ) {
-				if ( 'https' === strtolower( (string) wp_parse_url( $this->base, PHP_URL_SCHEME ) ) && 'https' !== strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ) ) {
-					return new WP_Error( 'livepull_redirect', 'The live site redirected from https to plain http. LivePull won\'t send its key over an unencrypted connection, so it stopped. Check the live site\'s https setup.' );
+				if ( 'https' === strtolower( (string) wp_parse_url( $this->base, PHP_URL_SCHEME ) )
+					&& 'https' !== strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ) ) {
+					return new WP_Error(
+						'livepull_redirect',
+						__( 'The live site redirected from https to plain http. LivePull won\'t send its key over an unencrypted connection, so it stopped. Check the live site\'s https setup.', 'livepull' )
+					);
 				}
 				if ( ! $this->same_site( $url ) ) {
-					return new WP_Error( 'livepull_redirect', sprintf( 'The live site redirected to a different address (%s). LivePull only sends its key to the live site, so it stopped. Check the live site\'s address in the connection settings.', (string) wp_parse_url( $url, PHP_URL_HOST ) ) );
+					return new WP_Error(
+						'livepull_redirect',
+						sprintf(
+							/* translators: %s: host name */
+							__( 'The live site redirected to a different address (%s). LivePull only sends its key to the live site, so it stopped. Check the live site\'s address in the connection settings.', 'livepull' ),
+							(string) wp_parse_url( $url, PHP_URL_HOST )
+						)
+					);
 				}
 				$args['headers'] = $api_headers;
 			} else {
 				if ( ! $this->url_allowed( $url ) ) {
-					return new WP_Error( 'livepull_url', 'Refused to download from ' . wp_parse_url( $url, PHP_URL_HOST ) . ' (not the live site or a public address).' );
+					return new WP_Error(
+						'livepull_url',
+						sprintf(
+							/* translators: %s: host name */
+							__( 'Refused to download from %s (not the live site or a public address).', 'livepull' ),
+							wp_parse_url( $url, PHP_URL_HOST )
+						)
+					);
 				}
 				$args['headers'] = $this->download_headers( $url );
 			}
@@ -344,14 +421,17 @@ final class LivePull_Client {
 			}
 			$url = WP_Http::make_absolute_url( $location, $url );
 		}
-		return new WP_Error( 'livepull_redirect', 'Too many redirects from ' . wp_parse_url( $url, PHP_URL_HOST ) . '.' );
+		return new WP_Error(
+			'livepull_redirect',
+			sprintf(
+				/* translators: %s: host name */
+				__( 'Too many redirects from %s.', 'livepull' ),
+				wp_parse_url( $url, PHP_URL_HOST )
+			)
+		);
 	}
 
-	/**
-	 * Same site as live: same host, ignoring a leading "www.". http may move up to https but
-	 * never down: if live's address is https, a redirect to http is refused, so the key and any
-	 * basic-auth details are never sent unencrypted.
-	 */
+	/** Same host as live, ignoring "www.". Can go up to https but not down. */
 	private function same_site( $url ) {
 		$scheme = strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) );
 		if ( 'https' === strtolower( (string) wp_parse_url( $this->base, PHP_URL_SCHEME ) ) && 'https' !== $scheme ) {
@@ -372,11 +452,11 @@ final class LivePull_Client {
 	}
 
 	private function download_headers( $url ) {
-		// Only send basic auth to the live host itself, never to a CDN.
-		// Never over plain http when live's address is https.
+		// Basic auth only goes to live itself, and not over http if live is https.
 		if ( defined( 'LIVEPULL_REMOTE_BASIC_AUTH' ) && LIVEPULL_REMOTE_BASIC_AUTH
 			&& wp_parse_url( $url, PHP_URL_HOST ) === wp_parse_url( $this->base, PHP_URL_HOST )
-			&& ( 'https' === strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ) || 'https' !== strtolower( (string) wp_parse_url( $this->base, PHP_URL_SCHEME ) ) ) ) {
+			&& ( 'https' === strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) )
+				|| 'https' !== strtolower( (string) wp_parse_url( $this->base, PHP_URL_SCHEME ) ) ) ) {
 			return array( 'Authorization' => 'Basic ' . base64_encode( LIVEPULL_REMOTE_BASIC_AUTH ) ); // phpcs:ignore
 		}
 		return array();
