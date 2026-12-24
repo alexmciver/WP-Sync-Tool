@@ -111,6 +111,10 @@ Go to LivePull → Settings and click **Report a problem**. It gathers the detai
 * Fix: Copy everything from one site of a multisite network copies only that site's content, uploads and people.
 * Fix: deleting LivePull from a multisite network cleans up every site, not just the main one.
 
+= 1.6.1.1 =
+* Fix: pulled menus match live, with no doubled or leftover links (update both sites). Links added on your copy stay.
+* Fix: links to live written with or without www, or starting with //, now switch to the local address.
+
 = 1.6.1 =
 * New: quiet copies: local and staging copies keep testing separate from the live site's analytics and customers, with analytics tags left out and outgoing email held for you to see. On by default; switch under Settings.
 * New: must-use plugins in the Plugins tab (never your host's own).

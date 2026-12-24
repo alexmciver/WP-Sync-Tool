@@ -359,7 +359,7 @@ final class LivePull_Exporter {
 		if ( $term->parent ) {
 			$this->remember( 'term', $term->parent );
 		}
-		return array(
+		$out = array(
 			'type'      => 'term',
 			'sync_id'   => $sid,
 			'remote_id' => $term->term_id,
@@ -375,6 +375,11 @@ final class LivePull_Exporter {
 			'wc_attribute' => $wc_attr,
 			'idmap'     => $this->idmap,
 		);
+		if ( 'nav_menu' === $term->taxonomy && ! self::$read_only ) {
+			// Every link in it, so the other site can tell which of its own are out of date.
+			$out['menu_items'] = array_values( array_filter( array_map( array( 'LivePull_Ids', 'for_post' ), LivePull_Importer::menu_link_ids( $term->term_id ) ) ) );
+		}
+		return $out;
 	}
 }
 

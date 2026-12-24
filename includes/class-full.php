@@ -994,13 +994,15 @@ final class LivePull_Full {
 		);
 	}
 
-	/** One address on live → the same one here, however it's written (https, http or neither). */
-	private static function address_pairs( $live, $local ) {
+	/** One address on live → the same one here, however it's written (https, http or neither, www or not). */
+	public static function address_pairs( $live, $local ) {
 		$host  = preg_replace( '#^https?://#', '', untrailingslashit( $live ) );
 		$local = untrailingslashit( $local );
 		$pairs = array();
 		foreach ( array( 'https://', 'http://', '//' ) as $scheme ) {
-			$pairs[ $scheme . $host ] = '//' === $scheme ? preg_replace( '#^https?:#', '', $local ) : $local;
+			$to = '//' === $scheme ? preg_replace( '#^https?:#', '', $local ) : $local;
+			$pairs[ $scheme . $host ] = $to;
+			$pairs[ $scheme . ( 0 === strpos( $host, 'www.' ) ? substr( $host, 4 ) : 'www.' . $host ) ] = $to;
 		}
 		return $pairs;
 	}

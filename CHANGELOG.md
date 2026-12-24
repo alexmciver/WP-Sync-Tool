@@ -9,6 +9,10 @@
 - Deleting LivePull from a network cleans up every site, not just the main one.
 - Pulling into a site that's on a network isn't supported yet.
 
+## 1.6.1.1
+- Fix: pulled menus match live. Links already here are reused instead of doubled, and old ones live no longer has are removed. Links you added here stay. Update both sites.
+- Fix: links to live written with or without `www`, or starting with `//`, now switch to the local address.
+
 ## 1.6.1
 - Local and staging copies leave out analytics and marketing tags, and hold outgoing email (listed under *Settings*). Both can be switched off there, or with `LIVEPULL_BLOCK_TRACKING` and `LIVEPULL_HOLD_EMAIL`.
 - *Put back* in the change log restores deleted pages, posts, products, terms and menus for 30 days. Media can't be put back.

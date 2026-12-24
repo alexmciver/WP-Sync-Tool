@@ -49,7 +49,9 @@ final class LivePull_Importer {
 	 *                        left pointing at the other site's ID: used by pushes), match
 	 *                        (link new items to same-slug/same-file ones already here; off for pushes),
 	 *                        offline (Put back: never fetch anything from live; a link to something
-	 *                        that's no longer here is cleared, never left pointing at an old ID).
+	 *                        that's no longer here is cleared, never left pointing at an old ID),
+	 *                        exact_menus (remove links live's menu doesn't have; pulls only),
+	 *                        held (keys not being pulled this time).
 	 */
 	public function __construct( $client, array $remote, array $opts ) {
 		$this->client = $client;
@@ -66,6 +68,8 @@ final class LivePull_Importer {
 				'match'       => true,
 				'live_rules'  => false,
 				'offline'     => false,
+				'exact_menus' => false,
+				'held'        => array(),
 			)
 		);
 
@@ -132,17 +136,13 @@ final class LivePull_Importer {
 		$uploads = wp_get_upload_dir();
 		$pairs   = array();
 		if ( ! empty( $remote['upload_baseurl'] ) ) {
-			$pairs[ untrailingslashit( $remote['upload_baseurl'] ) ] = untrailingslashit( $uploads['baseurl'] );
+			$pairs = LivePull_Full::address_pairs( $remote['upload_baseurl'], $uploads['baseurl'] );
 		}
 		foreach ( array( 'home', 'siteurl' ) as $k ) {
 			if ( empty( $remote[ $k ] ) ) {
 				continue;
 			}
-			$remote_url = untrailingslashit( $remote[ $k ] );
-			$local_url  = untrailingslashit( 'home' === $k ? home_url() : site_url() );
-			$host       = preg_replace( '#^https?://#', '', $remote_url );
-			$pairs[ 'https://' . $host ] = $local_url;
-			$pairs[ 'http://' . $host ]  = $local_url;
+			$pairs = array_merge( $pairs, LivePull_Full::address_pairs( $remote[ $k ], 'home' === $k ? home_url() : site_url() ) );
 		}
 		// Longest first so upload paths win over the bare domain.
 		uksort( $pairs, function ( $a, $b ) {
@@ -826,9 +826,8 @@ final class LivePull_Importer {
 		} else {
 			$p = $item['post'];
 			if ( 'nav_menu_item' === $p['post_type'] ) {
-				return 0; // Menu item "slugs" are just numbers; matching them would be a guess.
-			}
-			if ( 'attachment' === $p['post_type'] && ! empty( $item['meta']['_wp_attached_file'][0] ) ) {
+				$cands = $this->same_menu_links( $item ); // Their slugs are just numbers, so go by where they link.
+			} elseif ( 'attachment' === $p['post_type'] && ! empty( $item['meta']['_wp_attached_file'][0] ) ) {
 				$cands = $wpdb->get_col( $wpdb->prepare(
 					"SELECT p.ID FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_wp_attached_file'
 					 WHERE p.post_type = 'attachment' AND m.meta_value = %s ORDER BY p.ID LIMIT 5",
@@ -869,6 +868,88 @@ final class LivePull_Importer {
 		}
 		// Ambiguous (e.g. two child pages called "team" under different parents): don't guess.
 		return 1 === count( $eligible ) ? $eligible[0] : 0;
+	}
+
+	/** Links already in the local copy of this menu with the same text and destination. */
+	private function same_menu_links( array $item ) {
+		$menu = 0;
+		foreach ( isset( $item['terms']['nav_menu'] ) ? (array) $item['terms']['nav_menu'] : array() as $sid ) {
+			$menu = (int) $this->resolve_sid( 'term', $sid );
+		}
+		if ( ! $menu ) {
+			return array();
+		}
+		$meta = function ( $key ) use ( $item ) {
+			return isset( $item['meta'][ $key ][0] ) ? (string) $item['meta'][ $key ][0] : '';
+		};
+		$type   = $meta( '_menu_item_type' );
+		$target = $this->urls( $meta( '_menu_item_url' ) );
+		if ( 'post_type' === $type || 'taxonomy' === $type ) {
+			$kind   = 'post_type' === $type ? 'post' : 'term';
+			$rid    = (int) $meta( '_menu_item_object_id' );
+			$target = isset( $item['idmap'][ $kind ][ $rid ] ) ? (int) $this->resolve_sid( $kind, $item['idmap'][ $kind ][ $rid ] ) : 0;
+			if ( ! $target ) {
+				return array();
+			}
+		}
+		$found = array();
+		foreach ( self::menu_link_ids( $menu ) as $id ) {
+			$here = get_post_meta( $id, in_array( $type, array( 'post_type', 'taxonomy' ), true ) ? '_menu_item_object_id' : '_menu_item_url', true );
+			if ( get_post_meta( $id, '_menu_item_type', true ) === $type
+				&& get_post_meta( $id, '_menu_item_object', true ) === $meta( '_menu_item_object' )
+				&& (string) $here === (string) $target
+				&& get_post_field( 'post_title', $id, 'raw' ) === $this->urls( $item['post']['post_title'] ) ) {
+				$found[] = $id;
+			}
+		}
+		return $found;
+	}
+
+	/** @return int[] IDs of the links in a menu, unsaved ones included. */
+	public static function menu_link_ids( $menu_id ) {
+		$ids = get_objects_in_term( (int) $menu_id, 'nav_menu' );
+		return is_wp_error( $ids ) ? array() : array_values( array_filter( array_map( 'intval', $ids ), function ( $id ) {
+			return 'nav_menu_item' === get_post_type( $id ) && 'trash' !== get_post_status( $id );
+		} ) );
+	}
+
+	/**
+	 * Remove links that aren't in live's menu, e.g. from before it was rebuilt there. Links
+	 * added or edited here since the last pull stay.
+	 */
+	private function match_menu( array $item, $menu_id ) {
+		if ( ! $this->opts['exact_menus'] || ! isset( $item['menu_items'] ) || ! is_array( $item['menu_items'] ) ) {
+			return;
+		}
+		$live = array();
+		foreach ( $item['menu_items'] as $sid ) {
+			$key = 'post:' . $sid;
+			if ( ! is_string( $sid ) || in_array( $key, $this->opts['held'], true ) ) {
+				return; // One of live's links isn't coming yet, so the old ones stay for now.
+			}
+			if ( ! $this->resolve_sid( 'post', $sid )
+				&& ! isset( $this->report['conflicts'][ $key ] )
+				&& ! LivePull_Puller::is_kept( $key ) ) {
+				return;
+			}
+			$live[ $sid ] = true;
+		}
+		foreach ( self::menu_link_ids( $menu_id ) as $id ) {
+			$sid = LivePull_Ids::for_post( $id );
+			if ( isset( $live[ $sid ] ) ) {
+				continue;
+			}
+			$label = self::label( array( 'type' => 'post', 'sync_id' => $sid ), $id );
+			if ( isset( $this->local_changed[ 'post:' . $sid ] ) && ! $this->opts['theirs'] ) {
+				/* translators: %s: menu link name */
+				$this->report['skipped'][] = sprintf( __( '%s isn\'t on live, but was added or edited here, so it was kept.', 'livepull' ), $label );
+				continue;
+			}
+			wp_delete_post( $id, true );
+			unset( $this->maps['post'][ $sid ] );
+			$this->mark_synced( 'post', $sid, $id );
+			$this->report['deleted'][] = $label;
+		}
 	}
 
 	/** Point a local object at a live sync ID, carrying its local-change history across. */
@@ -1070,6 +1151,9 @@ final class LivePull_Importer {
 				$this->report['errors'][] = $this->label( $item ) . ': couldn\'t save its description' . ( $wpdb->last_error ? ' (' . $wpdb->last_error . ')' : '' ) . '.';
 			}
 			clean_term_cache( $id, $t['taxonomy'] );
+			if ( 'nav_menu' === $t['taxonomy'] ) {
+				$this->match_menu( $item, $id );
+			}
 			return;
 		}
 

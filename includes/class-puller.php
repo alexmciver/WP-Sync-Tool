@@ -323,6 +323,8 @@ final class LivePull_Puller {
 					'redownload'  => (bool) $state['opts']['redownload'],
 					'url_replace' => (bool) $state['opts']['url_replace'],
 					'defer_files' => true,
+					'exact_menus' => true,
+					'held'        => array_merge( $state['opts']['exclude'], array_diff( array_keys( self::held() ), $state['opts']['include_held'] ) ),
 				) );
 				$report = $importer->run( $chunk );
 				if ( $dry ) {
@@ -858,7 +860,7 @@ final class LivePull_Puller {
 			return $file;
 		}
 		LivePull_Importer::reset_cache();
-		$importer = new LivePull_Importer( self::client(), $remote, array( 'force' => $keys ) );
+		$importer = new LivePull_Importer( self::client(), $remote, array( 'force' => $keys, 'exact_menus' => true, 'held' => array_diff( array_keys( self::held() ), $keys ) ) );
 		$report   = $importer->run( $objs );
 		self::lock_release( $lock );
 		foreach ( $keys as $key ) {

@@ -75,7 +75,7 @@ These are off by default. Switch them on under **Settings → What to pull**, or
 - **Comments and reviews**: approved and pending ones, with names and emails. Spam and IP addresses are left out.
 - **ACF options pages**: check these for tracking scripts first.
 
-IDs and URLs inside content are switched to your copy's: featured images, galleries, ACF fields, blocks, shortcodes, page builder data and menu items. If something on live is already on your copy (same type and slug, or same file), the two are linked instead of duplicated.
+IDs and URLs inside content are switched to your copy's: featured images, galleries, ACF fields, blocks, shortcodes, page builder data and menu items. If something on live is already on your copy (same type and slug, or same file), the two are linked instead of duplicated. Menu links are matched by their text and where they go, and links that aren't in live's menu are removed unless you added or edited them on your copy.
 
 ### Scripts and embed codes
 
