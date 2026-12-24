@@ -2,6 +2,10 @@
 
 All notable changes to LivePull. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.6.1.1
+- Fix: pulled menus match live. Links already here are reused instead of doubled, and old ones live no longer has are removed. Links you added here stay. Update both sites.
+- Fix: links to live written with or without `www`, or starting with `//`, now switch to the local address.
+
 ## 1.6.1
 - **Quiet copies.** Local and staging copies (on their own domain, a staging subdomain or a /staging/ folder) now keep to themselves, so testing on them stays separate from the live site's analytics and customers. Analytics and marketing tags are left out of the copy's pages, and outgoing email is held and listed under *Settings* rather than sent. LivePull's own notices still reach you. Both are on by default and can be switched off under *Settings*, or with `LIVEPULL_BLOCK_TRACKING` / `LIVEPULL_HOLD_EMAIL` in wp-config.php. The live site works exactly as before.
 - **Must-use plugins in the Plugins tab.** They're listed and can be made to match live, with the folder many of them load. Your host's own must-use plugins on live (WP Engine, Kinsta, GoDaddy, SiteGround and others) are listed but never copied, and drop-ins such as object-cache.php never are.

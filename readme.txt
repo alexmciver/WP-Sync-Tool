@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.6.1
+Stable tag: 1.6.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -104,6 +104,10 @@ Not yet. WPML and Gravity Forms aren't supported yet either.
 Go to LivePull → Settings and click **Report a problem**. It gathers the details that help (your set-up and recent pulls, never passwords or keys) and opens a GitHub issue with them filled in.
 
 == Changelog ==
+
+= 1.6.1.1 =
+* Fix: pulled menus match live, with no doubled or leftover links (update both sites). Links you added on your copy stay.
+* Fix: links to live written with or without www, or starting with //, now switch to the local address.
 
 = 1.6.1 =
 * New: quiet copies: local and staging copies keep testing separate from the live site's analytics and customers, with analytics tags left out and outgoing email held for you to see. On by default; switch under Settings.
@@ -223,6 +227,9 @@ Go to LivePull → Settings and click **Report a problem**. It gathers the detai
 * First release.
 
 == Upgrade Notice ==
+
+= 1.6.1.1 =
+Fixes doubled menu links and links still pointing at live after a pull. Update both sites, then pull once with "Compare all content with live" ticked.
 
 = 1.6.1 =
 Quiet local and staging copies. Put back deleted pages and whole menus from the change log, which now also lists plugins, logins, users and settings. Must-use plugins in the Plugins tab.

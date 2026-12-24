@@ -87,7 +87,7 @@ Optional, switched on under **Settings → What to pull** (or `wp livepull group
 
 IDs that point at other content are re-pointed to the matching local items: featured images, galleries, ACF image/relationship/taxonomy fields, Gutenberg blocks, `[gallery]`, Divi galleries, WooCommerce galleries/upsells, Elementor data, menu items, homepage setting. Live URLs are rewritten to your local URL.
 
-If a live item isn't linked to anything locally yet, LivePull looks for the same thing (same post type + slug, same media file, same category slug) and links them instead of creating a duplicate.
+If a live item isn't linked to anything locally yet, LivePull looks for the same thing (same post type + slug, same media file, same category slug) and links them instead of creating a duplicate. Menu links are matched by their text and where they go, and links that aren't in live's menu are removed unless you added or edited them here.
 
 ### Scripts and embed codes
 
