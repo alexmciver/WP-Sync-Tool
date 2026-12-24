@@ -1,6 +1,6 @@
 <?php
 /**
- * "What's new": the changelog shipped with the plugin, shown inside WordPress.
+ * The "What's new" screen.
  *
  * @package LivePull
  */
@@ -9,7 +9,7 @@ defined( 'ABSPATH' ) || exit;
 
 final class LivePull_Changelog {
 
-	/** Version whose changes this user has already been told about. */
+	/** Last version this user has seen. */
 	const SEEN = 'livepull_seen_version';
 
 	public static function init() {
@@ -20,7 +20,7 @@ final class LivePull_Changelog {
 		return admin_url( 'admin.php?page=livepull&view=changes' );
 	}
 
-	/** "What's new" next to "View details" on the Plugins screen. */
+	/** Link on the Plugins screen. */
 	public static function row_meta( $links, $file ) {
 		if ( plugin_basename( LIVEPULL_FILE ) === $file && current_user_can( 'manage_options' ) ) {
 			$links[] = '<a href="' . esc_url( self::url() ) . '">' . esc_html__( 'What\'s new', 'livepull' ) . '</a>';
@@ -28,10 +28,7 @@ final class LivePull_Changelog {
 		return $links;
 	}
 
-	/**
-	 * The changelog as [ version => markdown ], newest first. CHANGELOG.md if it's there,
-	 * otherwise readme.txt's Changelog section.
-	 */
+	/** Changelog as [ version => markdown ], newest first. Falls back to readme.txt. */
 	public static function entries() {
 		$dir = dirname( LIVEPULL_FILE );
 		$md  = '';
@@ -56,7 +53,7 @@ final class LivePull_Changelog {
 		return $out;
 	}
 
-	/** A small, safe Markdown subset: paragraphs, bullet lists, bold, italics, code, links. */
+	/** Just enough Markdown: paragraphs, lists, bold, italics, code and links. */
 	public static function html( $md ) {
 		$html = '';
 		$list = false;
@@ -114,10 +111,10 @@ final class LivePull_Changelog {
 		<?php
 	}
 
-	/** One-time note after an update, on the LivePull screen. */
+	/** One-time note after an update. */
 	public static function notice() {
 		$seen = (string) get_user_meta( get_current_user_id(), self::SEEN, true );
-		if ( '' === $seen ) { // First visit: nothing to announce.
+		if ( '' === $seen ) { // First visit, so nothing's new.
 			update_user_meta( get_current_user_id(), self::SEEN, LivePull_Config::VERSION );
 			return;
 		}

@@ -1,16 +1,10 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-// LivePull's job is moving content between databases, so it reads and writes tables directly
-// (always through $wpdb with prepared values). Results are never cached on purpose: each read
-// must see the database as it is right now.
+// Direct queries on purpose, and nothing here should be cached.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
-/**
- * Read-only endpoints on live, protected by the shared LIVEPULL_SECRET.
- *
- * Called via ?rest_route=/livepull/v1/... so they work with any permalink setting.
- */
+/** Read-only endpoints on live. They need the shared key. */
 final class LivePull_Rest {
 
 	const NS = 'livepull/v1';
@@ -18,23 +12,26 @@ final class LivePull_Rest {
 	public static function init() {
 		add_action( 'rest_api_init', array( __CLASS__, 'routes' ) );
 		add_filter( 'rest_post_dispatch', array( __CLASS__, 'no_cache' ), 10, 3 );
-		// Security plugins that switch the REST API off for visitors: let our routes through
-		// when the request carries the right key (they are still checked again by authorise()).
+		// Some security plugins block the REST API. Let ours through if the key is right.
 		add_filter( 'rest_authentication_errors', array( __CLASS__, 'allow_keyed' ), 999 );
 	}
 
 	/**
-	 * Is this request for one of LivePull's own routes? Looks only at the route itself (the
-	 * path after the REST prefix, or the rest_route parameter), never the query string, so a
-	 * key can't be used to get past another plugin's REST lock on other routes.
+	 * Is this one of our routes? Ignores the query string, so the key can't be used to get at
+	 * other routes.
 	 */
 	private static function is_ours() {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only routing check; the request is authenticated by its key.
 		if ( isset( $_GET['rest_route'] ) ) {
 			$route = sanitize_text_field( wp_unslash( $_GET['rest_route'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		} else {
-			$path   = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_parse_url( esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) ), PHP_URL_PATH ) : '';
-			$prefix = trailingslashit( (string) wp_parse_url( home_url( '/' . rest_get_url_prefix() . '/' ), PHP_URL_PATH ) ); // e.g. /wp-json/ or /sub/wp-json/
+			$path   = isset( $_SERVER['REQUEST_URI'] )
+				? (string) wp_parse_url( esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) ), PHP_URL_PATH )
+				: '';
+			$prefix = trailingslashit( (string) wp_parse_url(
+				home_url( '/' . rest_get_url_prefix() . '/' ),
+				PHP_URL_PATH
+			) ); // e.g. /wp-json/ or /sub/wp-json/
 			$route  = 0 === strpos( $path, $prefix ) ? '/' . substr( $path, strlen( $prefix ) ) : '';
 		}
 		return 0 === strpos( '/' . ltrim( $route, '/' ), '/livepull/v1/' );
@@ -97,10 +94,14 @@ final class LivePull_Rest {
 		$full = function ( $cb ) {
 			return function ( WP_REST_Request $r ) use ( $cb ) {
 				if ( ! LivePull_Full::allowed() ) {
-					return new WP_Error( 'livepull_full_off', 'Full copies are switched off on this site.', array( 'status' => 403 ) );
+					return new WP_Error( 'livepull_full_off', __( 'Full copies are switched off on this site.', 'livepull' ), array( 'status' => 403 ) );
 				}
 				if ( ! LivePull_Full::accept_token( (string) $r->get_header( 'x-livepull-full-copy' ) ) ) {
-					return new WP_Error( 'livepull_full_token', 'Copy everything needs the one-hour grant code from LivePull on live, as well as the connection key.', array( 'status' => 403 ) );
+					return new WP_Error(
+						'livepull_full_token',
+						__( 'Copy everything needs the one-hour grant code from LivePull on live, as well as the connection key.', 'livepull' ),
+						array( 'status' => 403 )
+					);
 				}
 				return call_user_func( $cb, $r );
 			};
@@ -135,9 +136,33 @@ final class LivePull_Rest {
 			'permission_callback' => $auth,
 			'args'                => array( 'id' => array( 'type' => 'string', 'required' => true ) ),
 		) );
-		register_rest_route( self::NS, '/db-tables', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_tables' ) ), 'permission_callback' => $auth ) );
-		register_rest_route( self::NS, '/db-rows', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_rows' ) ), 'permission_callback' => $auth ) );
-		register_rest_route( self::NS, '/files', array( 'methods' => 'GET', 'callback' => $full( array( 'LivePull_Full', 'rest_files' ) ), 'permission_callback' => $auth ) );
+		register_rest_route(
+			self::NS,
+			'/db-tables',
+			array(
+				'methods'             => 'GET',
+				'callback'            => $full( array( 'LivePull_Full', 'rest_tables' ) ),
+				'permission_callback' => $auth,
+			)
+		);
+		register_rest_route(
+			self::NS,
+			'/db-rows',
+			array(
+				'methods'             => 'GET',
+				'callback'            => $full( array( 'LivePull_Full', 'rest_rows' ) ),
+				'permission_callback' => $auth,
+			)
+		);
+		register_rest_route(
+			self::NS,
+			'/files',
+			array(
+				'methods'             => 'GET',
+				'callback'            => $full( array( 'LivePull_Full', 'rest_files' ) ),
+				'permission_callback' => $auth,
+			)
+		);
 		register_rest_route(
 			self::NS,
 			'/db-done',
@@ -162,7 +187,11 @@ final class LivePull_Rest {
 	public static function authorise( WP_REST_Request $request ) {
 		$secret = LivePull_Config::secret();
 		if ( strlen( $secret ) < 32 ) {
-			return new WP_Error( 'livepull_not_configured', 'LIVEPULL_SECRET is missing or shorter than 32 characters on this site.', array( 'status' => 503 ) );
+			return new WP_Error(
+				'livepull_not_configured',
+				__( 'LIVEPULL_SECRET is missing or shorter than 32 characters on this site.', 'livepull' ),
+				array( 'status' => 503 )
+			);
 		}
 		$given = (string) $request->get_header( 'x-livepull-key' );
 		if ( '' === $given || ! hash_equals( $secret, $given ) ) {
@@ -180,19 +209,15 @@ final class LivePull_Rest {
 		global $wpdb;
 		$uploads = wp_get_upload_dir();
 		LivePull_Ids::maybe_backfill();
-		// How many items a pull from the asking site would bring: the client's edits and other
-		// sites' pushes after its place in the list, never LivePull's own records of pushes and
-		// undos (those make the raw numbers run ahead), and never log rows a pull would skip.
+		// How many items a pull would bring, not counting our own push and undo rows.
 		$last_id = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) );
 		$waiting = null;
 		if ( $r instanceof WP_REST_Request && null !== $r['after'] ) {
 			$after = max( 0, (int) $r['after'] );
-			// A very long way behind (e.g. never pulled on a busy site): skip the count and let
-			// the site show the raw gap, rather than scan a huge log on every status check.
+			// Too far behind to count on every status check. Show the raw gap.
 			if ( $last_id - $after <= 20000 ) {
-				// Same rows as changes(), comments included only for sites that pull them.
-				// Then drop rows a pull would skip (see count_pulled_rows()). Works on SQLite.
-				// A failure must not print a database error into the reply on debug sites.
+				// Same rows as changes(). Has to work on SQLite too, and hide errors so they can't end
+				// up in the JSON.
 				$quiet = $wpdb->suppress_errors( true );
 				$rows  = $wpdb->get_results( $wpdb->prepare(
 					"SELECT id, object_type, sync_id, object_id, action FROM %i
@@ -218,9 +243,12 @@ final class LivePull_Rest {
 			'last_id'        => $last_id,
 			'min_id'         => (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MIN(id) FROM %i', LivePull_Config::table() ) ),
 			'recording_since' => (string) get_option( 'livepull_installed', '' ),
+			'network'         => is_multisite(),
 			'full_copy'       => LivePull_Full::allowed(),
 			'wp_version'      => get_bloginfo( 'version' ),
-			'paths'           => ( $r instanceof WP_REST_Request && LivePull_Full::accept_token( (string) $r->get_header( 'x-livepull-full-copy' ) ) ) ? LivePull_Config::paths() : array(),
+			'paths'           => ( $r instanceof WP_REST_Request && LivePull_Full::accept_token( (string) $r->get_header( 'x-livepull-full-copy' ) ) )
+				? LivePull_Config::paths()
+				: array(),
 		);
 	}
 
@@ -235,7 +263,7 @@ final class LivePull_Rest {
 		$own   = LivePull_Config::push_tag( (string) $r->get_header( 'X-LivePull-Site' ) );
 		$rows  = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id, object_type, sync_id, object_id, action, source, user_id FROM %i
+				"SELECT id, object_type, sync_id, object_id, action, source, user_id, created_at FROM %i
 				 WHERE id > %d AND ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND action IN ('upsert','delete') AND object_type <> %s
 				 ORDER BY id ASC LIMIT %d",
 				LivePull_Config::table(),
@@ -268,7 +296,10 @@ final class LivePull_Rest {
 				// Who made the change on this site (so the other site can show and pick by person).
 				$k              = $row->object_type . ':' . $row->sync_id;
 				$item['by']     = 'local' === $row->source ? self::user_name( (int) $row->user_id ) : '';
-				$item['by_all'] = isset( $editors[ $k ] ) ? array_values( array_filter( array_map( array( __CLASS__, 'user_name' ), array_keys( $editors[ $k ] ) ) ) ) : array();
+				$item['by_all'] = isset( $editors[ $k ] )
+					? array_values( array_filter( array_map( array( __CLASS__, 'user_name' ), array_keys( $editors[ $k ] ) ) ) )
+					: array();
+				$item['last_change'] = self::last_change( $row );
 				$items[]        = $item;
 			}
 		}
@@ -277,7 +308,55 @@ final class LivePull_Rest {
 	}
 
 	/**
-	 * A user's display name, for "changed by" (empty if unknown or the user has gone).
+	 * Who made a change, and when.
+	 *
+	 * @param object $row Change log row (source, user_id and created_at).
+	 * @return array{by:string,at:int}
+	 */
+	public static function last_change( $row ) {
+		return array(
+			'by' => ! isset( $row->source ) || 'local' === $row->source ? self::user_name( (int) $row->user_id ) : '',
+			'at' => (int) strtotime( $row->created_at . ' UTC' ),
+		);
+	}
+
+	/**
+	 * Add who changed each item to payloads that didn't come from the log.
+	 *
+	 * @param array[]         $items Payloads.
+	 * @param WP_REST_Request $r     Incoming request (the asking site's own pushes don't count).
+	 * @return array[]
+	 */
+	private static function with_last_change( array $items, WP_REST_Request $r ) {
+		global $wpdb;
+		$own  = LivePull_Config::push_tag( (string) $r->get_header( 'X-LivePull-Site' ) );
+		$last = array();
+		foreach ( array_chunk( array_values( array_unique( wp_list_pluck( $items, 'sync_id' ) ) ), 200 ) as $sids ) {
+			$in = implode( ',', array_fill( 0, count( $sids ), '%s' ) );
+			// phpcs:disable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $in is one %s placeholder per ID.
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					"SELECT l.object_type, l.sync_id, l.source, l.user_id, l.created_at FROM %i l
+					 INNER JOIN ( SELECT MAX(id) AS id FROM %i WHERE sync_id IN ($in) AND ( source = 'local' OR ( source LIKE %s AND source <> %s ) ) AND action IN ('upsert','delete') GROUP BY object_type, sync_id ) m ON m.id = l.id",
+					array_merge( array( LivePull_Config::table(), LivePull_Config::table() ), $sids, array( $wpdb->esc_like( 'p:' ) . '%', $own ) )
+				)
+			);
+			// phpcs:enable WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			foreach ( (array) $rows as $row ) {
+				$last[ $row->object_type . ':' . $row->sync_id ] = self::last_change( $row );
+			}
+		}
+		foreach ( $items as $i => $item ) {
+			$k = $item['type'] . ':' . $item['sync_id'];
+			if ( isset( $last[ $k ] ) ) {
+				$items[ $i ]['last_change'] = $last[ $k ];
+			}
+		}
+		return $items;
+	}
+
+	/**
+	 * Display name for "changed by".
 	 *
 	 * @param int $id User ID.
 	 * @return string
@@ -295,10 +374,7 @@ final class LivePull_Rest {
 	}
 
 	/**
-	 * How many distinct log objects in $rows a pull would actually bring. Latest action
-	 * per object wins (as in changes()). Skips settings not on the pulled list, auto-drafts,
-	 * excluded post types and taxonomies, and unknown object types. Deletions of missing
-	 * objects still count (they go out as tombstones).
+	 * Count the items in $rows that a pull would bring, using the same rules as changes().
 	 *
 	 * @param array<int,object> $rows Log rows, oldest first.
 	 */
@@ -320,7 +396,7 @@ final class LivePull_Rest {
 	}
 
 	/**
-	 * Would changes() send a payload for this log row?
+	 * Would changes() send this row?
 	 *
 	 * @param object     $row      A livepull_log row.
 	 * @param array|null $opt_map  Cached option_map(), filled on first option row.
@@ -398,8 +474,7 @@ final class LivePull_Rest {
 				return LivePull_Exporter::tombstone( $row->object_type, $row->sync_id );
 			}
 		}
-		// Look the object up by sync ID in case its row ID is stale. If it no longer exists,
-		// it was deleted (whatever the log says last), so send a deletion.
+		// Row IDs can be stale, so look it up by sync ID. If it's gone, send a deletion.
 		$id = (int) $row->object_id;
 		if ( 'post' === $row->object_type ) {
 			if ( LivePull_Ids::for_post( $id, false ) !== $row->sync_id ) {
@@ -417,14 +492,14 @@ final class LivePull_Rest {
 	}
 
 	/**
-	 * Catch-up mode for sites where the plugin was installed on live AFTER the local copy
-	 * was taken: everything modified since a date (posts), plus all terms on the first page.
+	 * Catch-up: everything modified since a date, for when live got LivePull after the copy
+	 * was made.
 	 */
 	public static function scan( WP_REST_Request $r ) {
 		global $wpdb;
 		$since = preg_match( '/^\d{4}-\d{2}-\d{2}$/', (string) $r['since'] ) ? strtotime( (string) $r['since'] . ' 00:00:00 UTC' ) : false;
 		if ( false === $since ) {
-			return new WP_Error( 'livepull_bad_date', 'Use YYYY-MM-DD for since.', array( 'status' => 400 ) );
+			return new WP_Error( 'livepull_bad_date', __( 'Use YYYY-MM-DD for since.', 'livepull' ), array( 'status' => 400 ) );
 		}
 		$after = max( 0, (int) $r['after'] );
 		$limit = self::limit( $r );
@@ -447,8 +522,8 @@ final class LivePull_Rest {
 
 		$items  = array();
 		$cafter = max( 0, (int) $r['cafter'] );
-		// Settings and terms once, on the very first page. Later pages can still have
-		// $after = 0 (no posts changed, only comments), so the comment cursor counts too.
+		// Options and terms go on the first page only. $after can stay at 0 if only comments
+		// changed, so check both.
 		if ( 0 === $after && 0 === $cafter ) {
 			foreach ( LivePull_Config::pulled_option_names() as $n ) {
 				$item = LivePull_Exporter::option( $n );
@@ -473,9 +548,7 @@ final class LivePull_Rest {
 				$items[] = $item;
 			}
 		}
-		// Comments made since the date, a page at a time alongside the posts (only for
-		// sites that pull comments). They come after the posts in each page, so their
-		// posts are already there.
+		// Comments go after the posts they belong to.
 		$cmore  = false;
 		if ( ! empty( $r['comments'] ) ) {
 			$cids  = $wpdb->get_col( $wpdb->prepare(
@@ -495,7 +568,7 @@ final class LivePull_Rest {
 			$cafter = $cids ? (int) end( $cids ) : $cafter;
 		}
 		return array(
-			'items'          => $items,
+			'items'          => self::with_last_change( $items, $r ),
 			'last_id'        => $ids ? (int) end( $ids ) : $after,
 			'has_more'       => $has_more || $cmore,
 			'comments_after' => $cafter,
@@ -507,7 +580,9 @@ final class LivePull_Rest {
 		if ( 'option' === $type ) {
 			$map  = self::option_map();
 			$item = isset( $map[ (string) $r['id'] ] ) ? LivePull_Exporter::option( $map[ (string) $r['id'] ] ) : null;
-			return $item ? $item : new WP_Error( 'livepull_not_found', 'Not found.', array( 'status' => 404 ) );
+			return $item
+				? self::with_last_change( array( $item ), $r )[0]
+				: new WP_Error( 'livepull_not_found', 'Not found.', array( 'status' => 404 ) );
 		}
 		if ( ! in_array( $type, array( 'post', 'term', 'comment' ), true ) ) {
 			return new WP_Error( 'livepull_not_found', 'Not found.', array( 'status' => 404 ) );
@@ -517,10 +592,12 @@ final class LivePull_Rest {
 		if ( ! isset( $map[ $sid ] ) ) {
 			return new WP_Error( 'livepull_not_found', 'Not found.', array( 'status' => 404 ) );
 		}
-		$item = 'post' === $type ? LivePull_Exporter::post( $map[ $sid ] ) : ( 'comment' === $type ? LivePull_Exporter::comment( $map[ $sid ] ) : LivePull_Exporter::term( $map[ $sid ] ) );
+		$item = 'post' === $type
+			? LivePull_Exporter::post( $map[ $sid ] )
+			: ( 'comment' === $type ? LivePull_Exporter::comment( $map[ $sid ] ) : LivePull_Exporter::term( $map[ $sid ] ) );
 		if ( ! $item ) {
-			return new WP_Error( 'livepull_excluded', 'This object type is not synced.', array( 'status' => 404 ) );
+			return new WP_Error( 'livepull_excluded', __( 'This object type is not synced.', 'livepull' ), array( 'status' => 404 ) );
 		}
-		return $item;
+		return self::with_last_change( array( $item ), $r )[0];
 	}
 }

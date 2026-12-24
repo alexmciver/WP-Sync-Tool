@@ -1,19 +1,14 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-// LivePull's job is moving content between databases, so it reads and writes tables directly
-// (always through $wpdb with prepared values). Results are never cached on purpose: each read
-// must see the database as it is right now.
+// Direct queries on purpose, and nothing here should be cached.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
 /**
- * Records every content change to the livepull_log table.
+ * Records content changes in the livepull_log table.
  *
- * On live, the log is the list of things to pull. On local, it records what the
- * developer has changed, so the importer can spot conflicts instead of overwriting.
- *
- * Rows only say "this object changed"; the importer always fetches the object's
- * current state, so we don't need to log every individual field change.
+ * On live that's the list of things to pull. On local it's how conflicts are spotted.
+ * A row only says "this item changed", the current state is read when it's needed.
  */
 final class LivePull_Logger {
 
@@ -70,8 +65,7 @@ final class LivePull_Logger {
 			add_action( $hook, array( __CLASS__, 'term_meta_changed' ), 999, 3 );
 		}
 
-		// Pulled settings (site title, homepage, menu locations…).
-		// Comments and reviews (pulled only by sites that switch them on).
+		// Comments and reviews. Only pulled if the local site has them switched on.
 		add_action( 'wp_insert_comment', array( __CLASS__, 'comment_saved' ), 999, 1 );
 		add_action( 'edit_comment', array( __CLASS__, 'comment_saved' ), 999, 1 );
 		add_action( 'wp_set_comment_status', array( __CLASS__, 'comment_saved' ), 999, 1 );
@@ -112,7 +106,7 @@ final class LivePull_Logger {
 	}
 
 	/**
-	 * Which of a post's own fields an update changed (title, content…), noted for the change log.
+	 * Which post fields changed, for the change log.
 	 *
 	 * @param int     $post_id Post ID.
 	 * @param WP_Post $after   After the update.
@@ -122,7 +116,18 @@ final class LivePull_Logger {
 		if ( self::$suspended || ! $after instanceof WP_Post || ! $before instanceof WP_Post ) {
 			return;
 		}
-		$map   = array( 'post_title' => 'title', 'post_content' => 'content', 'post_excerpt' => 'excerpt', 'post_name' => 'slug', 'post_date' => 'date', 'post_parent' => 'parent', 'menu_order' => 'order', 'post_author' => 'author', 'post_password' => 'password', 'comment_status' => 'comments' );
+		$map   = array(
+			'post_title'     => 'title',
+			'post_content'   => 'content',
+			'post_excerpt'   => 'excerpt',
+			'post_name'      => 'slug',
+			'post_date'      => 'date',
+			'post_parent'    => 'parent',
+			'menu_order'     => 'order',
+			'post_author'    => 'author',
+			'post_password'  => 'password',
+			'comment_status' => 'comments',
+		);
 		$notes = array();
 		foreach ( $map as $field => $note ) {
 			if ( (string) $after->$field !== (string) $before->$field ) {
@@ -166,9 +171,8 @@ final class LivePull_Logger {
 		$b = array_map( 'intval', (array) $old_tt_ids );
 		sort( $a );
 		sort( $b );
-		// Always recorded, even when the terms are the same: WooCommerce writes stock straight to
-		// the database, and re-saving the product's terms is how a sale on live shows up here.
-		// The note only names the terms when they really changed.
+		// Log it even if the terms are the same. WooCommerce writes stock straight to the
+		// database, and re-saving terms is the only sign of a sale.
 		self::touch_post( $object_id, '' !== (string) $taxonomy && ( $a !== $b || func_num_args() < 6 ) ? array( 'terms:' . $taxonomy ) : array() );
 	}
 
@@ -202,8 +206,7 @@ final class LivePull_Logger {
 			return;
 		}
 		if ( 'trash' === $post->post_status && get_post_meta( $post->ID, LivePull_Config::GONE_KEY, true ) ) {
-			// Live deleted it and a pull left it in the Bin: emptying the Bin changes nothing,
-			// including the meta WordPress removes on the way out.
+			// A pull left this in the Bin, so emptying the Bin isn't a change.
 			self::$deleting[ 'post:' . (int) $post->ID ] = true;
 			return;
 		}
@@ -232,8 +235,8 @@ final class LivePull_Logger {
 	}
 
 	/**
-	 * A post's name for the change log. Menu items often have no title of their own (they show
-	 * the linked page's), so theirs is the label the menu shows, plus which menu it's in.
+	 * Post name for the change log. Menu items often have no title, so use their label and
+	 * menu.
 	 */
 	public static function post_name( $post ) {
 		if ( 'nav_menu_item' !== $post->post_type ) {
@@ -318,15 +321,20 @@ final class LivePull_Logger {
 		// Spam and trash count as gone; approving or un-approving keeps it.
 		$gone = in_array( (string) $c->comment_approved, array( 'spam', 'trash', 'post-trashed' ), true );
 		if ( $gone ) {
-			// Only worth recording if it was ever offered to local sites (it has a sync ID).
-			// New spam never is, so it adds nothing to the log.
+			// No sync ID means it was never offered to local sites (new spam, for example).
 			$sid = LivePull_Ids::for_comment( $c->comment_ID, false );
 			if ( $sid ) {
 				self::write( 'comment', $sid, (int) $c->comment_ID, 'delete' );
 			}
 			return;
 		}
-		self::write( 'comment', LivePull_Ids::for_comment( $c->comment_ID ), (int) $c->comment_ID, 'upsert', array( 'wp_insert_comment' === current_filter() ? 'added' : 'edit' ) );
+		self::write(
+			'comment',
+			LivePull_Ids::for_comment( $c->comment_ID ),
+			(int) $c->comment_ID,
+			'upsert',
+			array( 'wp_insert_comment' === current_filter() ? 'added' : 'edit' )
+		);
 	}
 
 	public static function comment_deleted( $comment_id ) {
@@ -335,7 +343,9 @@ final class LivePull_Logger {
 		}
 		$sid = LivePull_Ids::for_comment( $comment_id, false );
 		$c   = get_comment( $comment_id );
-		if ( $c && isset( self::$deleting[ 'post:' . (int) $c->comment_post_ID ] ) && get_post_meta( (int) $c->comment_post_ID, LivePull_Config::GONE_KEY, true ) ) {
+		if ( $c
+			&& isset( self::$deleting[ 'post:' . (int) $c->comment_post_ID ] )
+			&& get_post_meta( (int) $c->comment_post_ID, LivePull_Config::GONE_KEY, true ) ) {
 			return; // Its post is being emptied from the Bin after live deleted it: live's comments went with it.
 		}
 		if ( $sid ) {
@@ -396,7 +406,13 @@ final class LivePull_Logger {
 		if ( ! $term || is_wp_error( $term ) || ! LivePull_Config::recordable_taxonomy( $term->taxonomy ) ) {
 			return;
 		}
-		self::write( 'term', LivePull_Ids::for_term( $term->term_id ), $term->term_id, 'upsert', 'created_term' === current_filter() ? array( 'added' ) : array() );
+		self::write(
+			'term',
+			LivePull_Ids::for_term( $term->term_id ),
+			$term->term_id,
+			'upsert',
+			'created_term' === current_filter() ? array( 'added' ) : array()
+		);
 	}
 
 	public static function delete_term( $term_id ) {
@@ -437,8 +453,7 @@ final class LivePull_Logger {
 	/* ---------------------------------------------------------------- Storage */
 
 	/**
-	 * Record a change. One "upsert" row per object per person per request is plenty: later
-	 * changes in the same request only add to its note of what changed.
+	 * Record a change. One row per item, person and request; later changes add to its note.
 	 *
 	 * @param string   $type      Object type.
 	 * @param string   $sid       Sync ID.
@@ -462,7 +477,13 @@ final class LivePull_Logger {
 			if ( $row_id && self::detail( $all ) !== self::detail( $had ) ) {
 				global $wpdb;
 				$quiet = $wpdb->suppress_errors( true );
-				$wpdb->update( LivePull_Config::table(), array( 'detail' => self::detail( $all ) ), array( 'id' => $row_id ), array( '%s' ), array( '%d' ) );
+				$wpdb->update(
+					LivePull_Config::table(),
+					array( 'detail' => self::detail( $all ) ),
+					array( 'id' => $row_id ),
+					array( '%s' ),
+					array( '%d' )
+				);
 				$wpdb->suppress_errors( $quiet );
 			}
 			self::$seen[ $key ][ $uid ] = array( $row_id, $all );
@@ -502,7 +523,7 @@ final class LivePull_Logger {
 	}
 
 	/**
-	 * Also used by the importer to record "synced" markers.
+	 * Write a row. The importer uses this too, for "synced" markers.
 	 *
 	 * @return int The new row's ID (0 if it couldn't be written).
 	 */
@@ -521,8 +542,8 @@ final class LivePull_Logger {
 			'object_id'   => (int) $object_id,
 			'action'      => $action,
 			'source'      => $source,
-			// Who made the change: someone who can edit (a visitor or customer whose action changed
-			// something, e.g. stock, isn't an "editor"). 0: automatic (scheduled tasks, the terminal without --user).
+			// Only people who can edit count. A customer placing an order isn't an editor. 0 means
+			// cron or WP-CLI.
 			'user_id'     => current_user_can( 'edit_posts' ) ? (int) get_current_user_id() : 0,
 			'created_at'  => current_time( 'mysql', true ),
 			'detail'      => self::detail( $notes ),
@@ -537,8 +558,7 @@ final class LivePull_Logger {
 			$ok = $wpdb->insert( LivePull_Config::table(), $row, $fmt );
 		}
 		if ( false === $ok && '' !== $row['detail'] ) {
-			// The note can't be stored (e.g. characters an older table can't hold): the change
-			// itself must still be recorded, since pulls and pushes depend on it.
+			// The note wouldn't save. The change matters more, so record it without.
 			$row['detail'] = '';
 			$quiet         = $wpdb->suppress_errors( true );
 			$ok            = $wpdb->insert( LivePull_Config::table(), $row, $fmt );

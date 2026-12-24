@@ -226,9 +226,9 @@
 			notices.innerHTML = '';
 			( d.notices || [] ).forEach( function ( m ) { notice( notices, 'info', m ); } );
 			var rec = $( '#livepull-recording' );
-			if ( rec && d.recording_since && d.never_pulled ) {
-				rec.hidden = false;
-				rec.textContent = __( 'Live has been noting changes since ', 'livepull' ) + d.recording_since + __( '. If this copy is older than that, tick "Compare all content with live" under More options the first time.', 'livepull' );
+			if ( rec ) {
+				rec.hidden = ! d.first_note;
+				rec.textContent = d.first_note || '';
 			}
 			btnPreview.disabled = btnPull.disabled = false;
 		} ).catch( function ( e ) {

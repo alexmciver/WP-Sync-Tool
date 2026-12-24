@@ -110,6 +110,7 @@
 .livepull-compare { margin: 8px 0 16px; }
 .livepull-compare table.diff { width: 100%; table-layout: fixed; }
 .livepull-compare table.diff td, .livepull-compare table.diff th { word-wrap: break-word; vertical-align: top; }
+.livepull-compare .livepull-who { margin: 0 0 8px; }
 .livepull-compare h4 { margin: 12px 0 4px; }
 .livepull-compare-same { color: #50575e; font-style: italic; }
 

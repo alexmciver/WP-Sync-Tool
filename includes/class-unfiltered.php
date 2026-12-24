@@ -1,7 +1,6 @@
 <?php
 /**
- * Present only in the GitHub edition. The WordPress.org zip deletes this file at build time,
- * so LivePull_Importer::trusted() has no path that saves unfiltered HTML.
+ * Not included in the WordPress.org build, so LivePull_Importer::trusted() is always false there.
  *
  * @package LivePull
  */
@@ -14,8 +13,7 @@ defined( 'ABSPATH' ) || exit;
 final class LivePull_Unfiltered {
 
 	/**
-	 * True when WordPress lets this user save unfiltered HTML (single-site administrators,
-	 * unless DISALLOW_UNFILTERED_HTML is set; super admins on a network).
+	 * Can this user save unfiltered HTML?
 	 *
 	 * @return bool
 	 */

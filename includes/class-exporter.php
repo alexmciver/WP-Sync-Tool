@@ -1,9 +1,7 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-// LivePull's job is moving content between databases, so it reads and writes tables directly
-// (always through $wpdb with prepared values). Results are never cached on purpose: each read
-// must see the database as it is right now.
+// Direct queries on purpose, and nothing here should be cached.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
 /**
@@ -65,7 +63,12 @@ final class LivePull_Exporter {
 		return array(
 			'type'    => 'option',
 			'sync_id' => LivePull_Config::option_sid( $name ),
-			'option'  => array( 'name' => $name, 'mode' => true === $spec ? 'whole' : 'keys', 'value' => maybe_serialize( $value ), 'refs' => is_string( $refs ) ? $refs : '' ),
+			'option'  => array(
+				'name'  => $name,
+				'mode'  => true === $spec ? 'whole' : 'keys',
+				'value' => maybe_serialize( $value ),
+				'refs'  => is_string( $refs ) ? $refs : '',
+			),
 			'idmap'   => $e->idmap_public(),
 		);
 	}
@@ -75,13 +78,12 @@ final class LivePull_Exporter {
 		return $this->idmap;
 	}
 
-	/**
-	 * A comment or review. The commenter's IP address and browser are left out; the name,
-	 * email and website come across (as they would with Copy everything).
-	 */
+	/** A comment or review, without the commenter's IP or browser. */
 	public static function comment( $comment_id ) {
 		$c = get_comment( (int) $comment_id );
-		if ( ! $c || ! LivePull_Logger::comment_syncable( $c ) || in_array( (string) $c->comment_approved, array( 'spam', 'trash', 'post-trashed' ), true ) ) {
+		if ( ! $c
+			|| ! LivePull_Logger::comment_syncable( $c )
+			|| in_array( (string) $c->comment_approved, array( 'spam', 'trash', 'post-trashed' ), true ) ) {
 			return null;
 		}
 		$meta    = array();
@@ -127,8 +129,8 @@ final class LivePull_Exporter {
 	}
 
 	/**
-	 * Read only: describe items without giving anything a new LivePull ID (copies kept for Put
-	 * back are taken while WordPress is deleting things, when IDs may already be wiped).
+	 * Describe items without creating sync IDs, for when WordPress is part-way through a
+	 * delete.
 	 */
 	public static $read_only = false;
 
@@ -138,7 +140,9 @@ final class LivePull_Exporter {
 			return $id;
 		}
 		if ( self::$read_only ) {
-			$sid = 'post' === $kind ? ( LivePull_Ids::for_post( $id, false ) ?: LivePull_Logger::deleted_sid( 'post', $id ) ) : ( LivePull_Ids::for_term( $id, false ) ?: LivePull_Logger::deleted_sid( 'term', $id ) );
+			$sid = 'post' === $kind
+				? ( LivePull_Ids::for_post( $id, false ) ?: LivePull_Logger::deleted_sid( 'post', $id ) )
+				: ( LivePull_Ids::for_term( $id, false ) ?: LivePull_Logger::deleted_sid( 'term', $id ) );
 		} else {
 			$sid = 'post' === $kind ? LivePull_Ids::for_post( $id ) : LivePull_Ids::for_term( $id );
 		}
@@ -192,7 +196,9 @@ final class LivePull_Exporter {
 		if ( ! $post || 'auto-draft' === $post->post_status || ! LivePull_Config::recordable_post_type( $post->post_type ) ) {
 			return null;
 		}
-		$sid      = self::$read_only ? ( LivePull_Ids::for_post( $post->ID, false ) ?: LivePull_Logger::deleted_sid( 'post', $post->ID ) ) : LivePull_Ids::for_post( $post->ID );
+		$sid      = self::$read_only
+			? ( LivePull_Ids::for_post( $post->ID, false ) ?: LivePull_Logger::deleted_sid( 'post', $post->ID ) )
+			: LivePull_Ids::for_post( $post->ID );
 		if ( ! $sid ) {
 			return null;
 		}
@@ -228,7 +234,9 @@ final class LivePull_Exporter {
 			}
 			$terms[ $tax ] = array();
 			foreach ( $ids as $tid ) {
-				$tsid = self::$read_only ? ( LivePull_Ids::for_term( $tid, false ) ?: LivePull_Logger::deleted_sid( 'term', $tid ) ) : LivePull_Ids::for_term( $tid );
+				$tsid = self::$read_only
+					? ( LivePull_Ids::for_term( $tid, false ) ?: LivePull_Logger::deleted_sid( 'term', $tid ) )
+					: LivePull_Ids::for_term( $tid );
 				if ( $tsid ) {
 					$terms[ $tax ][] = $tsid;
 				}
@@ -301,9 +309,7 @@ final class LivePull_Exporter {
 		foreach ( array_unique( $extra ) as $name ) {
 			$files[] = array( 'path' => $dir . $name, 'url' => $url_dir . rawurlencode( $name ) );
 		}
-		// Media offloaded to S3/a CDN (WP Offload Media and similar) is fetched from wherever
-		// WordPress says it lives; the normal uploads address is kept as a second try, and the
-		// other way round.
+		// Offloaded media (WP Offload Media etc.) can be at either address, so send both.
 		$uploads = wp_get_upload_dir();
 		foreach ( $files as &$f ) {
 			$local = $uploads['baseurl'] . '/' . implode( '/', array_map( 'rawurlencode', explode( '/', $f['path'] ) ) );
@@ -320,7 +326,9 @@ final class LivePull_Exporter {
 		if ( ! $term || is_wp_error( $term ) || ! LivePull_Config::recordable_taxonomy( $term->taxonomy ) ) {
 			return null;
 		}
-		$sid      = self::$read_only ? ( LivePull_Ids::for_term( $term->term_id, false ) ?: LivePull_Logger::deleted_sid( 'term', $term->term_id ) ) : LivePull_Ids::for_term( $term->term_id );
+		$sid      = self::$read_only
+			? ( LivePull_Ids::for_term( $term->term_id, false ) ?: LivePull_Logger::deleted_sid( 'term', $term->term_id ) )
+			: LivePull_Ids::for_term( $term->term_id );
 		if ( ! $sid ) {
 			return null;
 		}
@@ -339,7 +347,13 @@ final class LivePull_Exporter {
 		if ( 0 === strpos( $term->taxonomy, 'pa_' ) && function_exists( 'wc_attribute_taxonomy_id_by_name' ) ) {
 			$a = wc_get_attribute( wc_attribute_taxonomy_id_by_name( $term->taxonomy ) );
 			if ( $a ) {
-				$wc_attr = array( 'name' => $a->name, 'slug' => substr( $a->slug, 3 ), 'type' => $a->type, 'order_by' => $a->order_by, 'has_archives' => (bool) $a->has_archives );
+				$wc_attr = array(
+					'name'         => $a->name,
+					'slug'         => substr( $a->slug, 3 ),
+					'type'         => $a->type,
+					'order_by'     => $a->order_by,
+					'has_archives' => (bool) $a->has_archives,
+				);
 			}
 		}
 		if ( $term->parent ) {
@@ -374,10 +388,7 @@ final class LivePull_Exporter {
  */
 final class LivePull_Payload {
 
-	/**
-	 * Unserialize without ever instantiating classes from remote data (object injection safe).
-	 * Objects come back as __PHP_Incomplete_Class and re-serialize unchanged.
-	 */
+	/** Unserialize without creating objects. They come back as __PHP_Incomplete_Class. */
 	public static function unserialize( $raw ) {
 		if ( ! is_string( $raw ) || ! is_serialized( $raw ) ) {
 			return $raw;
@@ -388,9 +399,8 @@ final class LivePull_Payload {
 	}
 
 	/**
-	 * True when a value (or a stored, possibly serialized, string) holds an object of any class
-	 * other than stdClass. Such data is never saved: WordPress unserializes stored values without
-	 * a class restriction, so it would create that object (and run its code) on the next read.
+	 * Does this contain a PHP object? WordPress would instantiate it on the next read, so
+	 * these are never saved.
 	 *
 	 * @param mixed $value A value, or a stored string that may be serialized.
 	 * @return bool

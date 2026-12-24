@@ -333,6 +333,13 @@ PULL() { wp --path="$LOCAL" --user=1 livepull pull --skip-backup --theirs >/dev/
 count "$WORK/out-push.txt"
 fi
 
+if [ $# -eq 0 ]; then
+	say "5. Multisite networks"
+	"$ROOT/tests/multisite.sh" 2>&1 | tee "$WORK/out-multisite.txt" | grep '^  \['
+	count "$WORK/out-multisite.txt"
+	grep -q '^Multisite tests finished' "$WORK/out-multisite.txt" || { echo "  [multisite] FAIL: the multisite tests didn't finish"; fail=$((fail + 1)); }
+fi
+
 say "Result: $pass passed, $fail failed"
 [ "${LIVEPULL_TEST_KEEP:-}" = "1" ] || stop_servers
 [ "$pass" -gt 0 ] && [ "$fail" -eq 0 ]

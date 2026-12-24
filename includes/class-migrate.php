@@ -1,20 +1,15 @@
 <?php
 /**
- * LivePull was called "WP Sync" before version 1.0. This moves an existing WP Sync install's
- * settings, change history, content links and backups over to LivePull's names, once, so
- * nothing has to be set up again and live and local keep recognising each other.
+ * Moves settings, history, links and backups over from WP Sync, the plugin's old name.
  *
- * Everything is moved (not copied), so deleting the old WP Sync plugin afterwards – which
- * runs its own clean-up – finds nothing of LivePull's to remove.
+ * Moved rather than copied, so uninstalling WP Sync has nothing of ours to delete.
  *
  * @package LivePull
  */
 
 defined( 'ABSPATH' ) || exit;
 
-// LivePull's job is moving content between databases, so it reads and writes tables directly
-// (always through $wpdb with prepared values). Results are never cached on purpose: each read
-// must see the database as it is right now.
+// Direct queries on purpose, and nothing here should be cached.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
 class LivePull_Migrate {
@@ -55,7 +50,12 @@ class LivePull_Migrate {
 				$wpdb->delete( $wpdb->options, array( 'option_name' => $old ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			}
 		}
-		foreach ( array( '_transient_wpsync_', '_transient_timeout_wpsync_', '_site_transient_wpsync_', '_site_transient_timeout_wpsync_' ) as $like ) {
+		foreach ( array(
+			'_transient_wpsync_',
+			'_transient_timeout_wpsync_',
+			'_site_transient_wpsync_',
+			'_site_transient_timeout_wpsync_',
+		) as $like ) {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( $like ) . '%' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		}
 		wp_clear_scheduled_hook( 'wpsync_daily' );

@@ -1,12 +1,9 @@
 <?php
 /**
- * Pushes, staging side: sends the items changed here up to live (see LivePull_Push for the
- * checks live makes). Only content LivePull can match on both sites goes: pages, posts,
- * media, menus, categories and tags, never settings, comments, users or orders.
+ * Staging's side of a push.
  *
- * Steps: plan (what changed here, and what live says about each item) → begin (live checks
- * again, takes its lock and opens the push) → media files → items → live writes them →
- * finish. If anything goes wrong after begin, live is told to put everything back.
+ * Plan, begin, send files, send items, apply, finish. If anything fails after begin, live
+ * is asked to roll back.
  *
  * @package LivePull
  */
@@ -42,30 +39,37 @@ final class LivePull_Pusher {
 	}
 
 	/**
-	 * Save a push code from live. It must be for the same live site this one pulls from: a
-	 * push is checked against this site's position in that site's change list.
+	 * Save a push code. It has to be for the same live site this one pulls from.
 	 *
 	 * @return true|WP_Error
 	 */
 	public static function connect( $code ) {
 		$p = LivePull_Push::parse_code( $code );
 		if ( ! $p ) {
-			return new WP_Error( 'livepull_push_code', 'That push code isn\'t valid. Copy it again from LivePull on the live site.' );
+			return new WP_Error( 'livepull_push_code', __( 'That push code isn\'t valid. Copy it again from LivePull on the live site.', 'livepull' ) );
 		}
 		list( $url, $key, $expires ) = $p;
 		$pull = LivePull_Config::remote();
 		if ( '' === $pull ) {
-			return new WP_Error( 'livepull_push_code', 'Connect this site to live for pulling first.' );
+			return new WP_Error( 'livepull_push_code', __( 'Connect this site to live for pulling first.', 'livepull' ) );
 		}
 		$host = function ( $u ) {
 			$h = strtolower( (string) wp_parse_url( $u, PHP_URL_HOST ) );
 			return 0 === strpos( $h, 'www.' ) ? substr( $h, 4 ) : $h;
 		};
 		if ( $host( $url ) !== $host( $pull ) ) {
-			return new WP_Error( 'livepull_push_code', sprintf( 'That push code is for %s, but this site pulls from %s. Pushes only go to the site you pull from.', $host( $url ), $host( $pull ) ) );
+			return new WP_Error(
+				'livepull_push_code',
+				sprintf(
+					/* translators: 1: site address, 2: site address */
+					__( 'That push code is for %1$s, but this site pulls from %2$s. Pushes only go to the site you pull from.', 'livepull' ),
+					$host( $url ),
+					$host( $pull )
+				)
+			);
 		}
 		if ( 'https' !== wp_parse_url( $url, PHP_URL_SCHEME ) && ! LivePull_Client::local_host( $url ) ) {
-			return new WP_Error( 'livepull_push_code', 'Pushes only go to a live site over https.' );
+			return new WP_Error( 'livepull_push_code', __( 'Pushes only go to a live site over https.', 'livepull' ) );
 		}
 		update_option(
 			self::REMOTE,
@@ -84,8 +88,7 @@ final class LivePull_Pusher {
 	}
 
 	/**
-	 * Store the push key encrypted with a key derived from wp_salt( 'auth' ), so a database
-	 * dump of the staging site does not contain the live push code in plain text.
+	 * Encrypt the push key with wp_salt(), so it isn't sitting in database dumps.
 	 *
 	 * @param string $plain The push key.
 	 * @return string
@@ -107,7 +110,7 @@ final class LivePull_Pusher {
 	}
 
 	/**
-	 * Read a push key stored by seal(), or a plain key from an older copy.
+	 * Read a stored push key. Older versions saved it as plain text.
 	 *
 	 * @param string $stored Value from the option (encrypted or, for older copies, plain).
 	 * @return string The push key, or '' if it cannot be read.
@@ -160,8 +163,7 @@ final class LivePull_Pusher {
 			if ( ! preg_match( '/^(post|term):(.+)$/', $key, $m ) ) {
 				continue;
 			}
-			// Only kinds of content this site syncs (its Settings): a Divi Library item or a
-			// form here isn't offered unless that kind is switched on.
+			// Skip types that are switched off in Settings.
 			$id = isset( $maps[ $m[1] ][ $m[2] ] ) ? (int) $maps[ $m[1] ][ $m[2] ] : 0;
 			if ( $id && 'post' === $m[1] && ! LivePull_Config::post_type_ok( get_post_type( $id ) ) ) {
 				continue;
@@ -178,13 +180,13 @@ final class LivePull_Pusher {
 	}
 
 	/**
-	 * Everything changed here since the last pull, with what live says about each item.
+	 * Everything changed here since the last pull, and what live says about it.
 	 *
 	 * @return array|WP_Error { items: list of rows, skipped: settings and comments not pushed }
 	 */
 	public static function plan() {
 		if ( ! self::remote() ) {
-			return new WP_Error( 'livepull_push_code', 'Paste the push code from live first.' );
+			return new WP_Error( 'livepull_push_code', __( 'Paste the push code from live first.', 'livepull' ) );
 		}
 		$res = self::ask_plan();
 		if ( is_wp_error( $res ) ) {
@@ -239,8 +241,16 @@ final class LivePull_Pusher {
 				}
 			}
 			if ( $gone && ! empty( $live['children'] ) ) {
-				/* translators: %d: number of pages */
-				$label .= ' ' . sprintf( _n( '(on live, %d page sits under it: its address will change)', '(on live, %d pages sit under it: their addresses will change)', (int) $live['children'], 'livepull' ), (int) $live['children'] );
+				$label .= ' ' . sprintf(
+					/* translators: %d: number of pages */
+					_n(
+						'(on live, %d page sits under it: its address will change)',
+						'(on live, %d pages sit under it: their addresses will change)',
+						(int) $live['children'],
+						'livepull'
+					),
+					(int) $live['children']
+				);
 			}
 			$rows[] = array(
 				'key'      => $key,
@@ -253,8 +263,11 @@ final class LivePull_Pusher {
 					? __( 'Media is never deleted by a push. Delete it on live by hand if you need to.', 'livepull' )
 					/* translators: %s: file name */
 					: ( ! empty( $live['refused'] ) ? (string) $live['refused']
-					/* translators: %s: file name */
-					: ( ! empty( $live['clash'] ) ? sprintf( __( 'Live already has a different file called %s. Upload it again here under another name to push it.', 'livepull' ), (string) $live['clash'] ) : '' ) ),
+					: ( ! empty( $live['clash'] ) ? sprintf(
+						/* translators: %s: file name */
+						__( 'Live already has a different file called %s. Upload it again here under another name to push it.', 'livepull' ),
+						(string) $live['clash']
+					) : '' ) ),
 			);
 		}
 		// Menus: the menu row's name.
@@ -284,9 +297,8 @@ final class LivePull_Pusher {
 	}
 
 	/**
-	 * Pages and posts with changes that were only autosaved (an Elementor or block editor
-	 * autosave newer than the page itself). Those changes aren't on the page yet, so they can't be
-	 * pushed until someone presses Update or Publish.
+	 * Posts with an autosave newer than the post. Those edits aren't saved yet, so they
+	 * won't be pushed.
 	 *
 	 * @return array Titles, at most 20.
 	 */
@@ -344,8 +356,7 @@ final class LivePull_Pusher {
 	/* =============================================================== Start */
 
 	/**
-	 * Package the chosen items (and anything they need that live doesn't have), then open
-	 * the push on live.
+	 * Package the chosen items and what they need, then open the push on live.
 	 *
 	 * @param string[] $keys  Items to push.
 	 * @param string[] $force Items changed on live too, to push anyway.
@@ -354,7 +365,7 @@ final class LivePull_Pusher {
 	public static function start( array $keys, array $force = array(), $source = 'manual' ) {
 		global $wpdb;
 		if ( ! self::remote() ) {
-			return new WP_Error( 'livepull_push_code', 'Paste the push code from live first.' );
+			return new WP_Error( 'livepull_push_code', __( 'Paste the push code from live first.', 'livepull' ) );
 		}
 		$changed = self::pushable();
 		$keys    = array_values( array_unique( array_filter( array_map( 'strval', $keys ), function ( $k ) use ( $changed ) {
@@ -362,7 +373,7 @@ final class LivePull_Pusher {
 		} ) ) );
 		$force   = array_values( array_intersect( array_map( 'strval', $force ), $keys ) );
 		if ( ! $keys ) {
-			return new WP_Error( 'livepull_push_empty', 'Nothing to push: tick at least one item that changed here.' );
+			return new WP_Error( 'livepull_push_empty', __( 'Nothing to push: tick at least one item that changed here.', 'livepull' ) );
 		}
 		// A conflict or held-back item from the last pull goes only with "Replace live's version".
 		$open = array_diff( array_keys( array_intersect_key( self::pull_undecided(), array_flip( $keys ) ) ), $force );
@@ -373,11 +384,19 @@ final class LivePull_Pusher {
 				list( $t, $sid ) = explode( ':', $k, 2 );
 				$labels[] = LivePull_Importer::display_label( $k, isset( $m[ $t ][ $sid ] ) ? $m[ $t ][ $sid ] : 0, $k );
 			}
-			return new WP_Error( 'livepull_push_conflict', sprintf( 'Your last pull left these for you to decide, because live has a version you haven\'t taken in: %s. Settle them under Conflicts, or tick "Replace live\'s version" to push over live\'s.', implode( ', ', $labels ) ), array( 'conflicts' => array_values( $open ) ) );
+			return new WP_Error(
+				'livepull_push_conflict',
+				sprintf(
+					/* translators: %s: list of items */
+					__( 'Your last pull left these for you to decide, because live has a version you haven\'t taken in: %s. Settle them under Conflicts, or tick "Replace live\'s version" to push over live\'s.', 'livepull' ),
+					implode( ', ', $labels )
+				),
+				array( 'conflicts' => array_values( $open ) )
+			);
 		}
 		$lock = LivePull_Puller::lock_acquire( 'push' );
 		if ( '' === $lock ) {
-			return new WP_Error( 'livepull_locked', 'A pull, copy or push is already running on this site. Try again when it has finished.' );
+			return new WP_Error( 'livepull_locked', __( 'A pull, copy or push is already running on this site. Try again when it has finished.', 'livepull' ) );
 		}
 		$log_mark = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MAX(id) FROM %i', LivePull_Config::table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- LivePull's own change-log table; the current position must be read fresh, never cached.
 
@@ -394,7 +413,14 @@ final class LivePull_Pusher {
 			$item = 'post' === $type ? LivePull_Exporter::post( $id ) : LivePull_Exporter::term( $id );
 			if ( ! $item ) {
 				LivePull_Puller::lock_release( $lock );
-				return new WP_Error( 'livepull_push_item', sprintf( '%s can\'t be pushed (LivePull doesn\'t copy that kind of content).', LivePull_Importer::display_label( $key, $id, $key ) ) );
+				return new WP_Error(
+					'livepull_push_item',
+					sprintf(
+						/* translators: %s: item name */
+						__( '%s can\'t be pushed (LivePull doesn\'t copy that kind of content).', 'livepull' ),
+						LivePull_Importer::display_label( $key, $id, $key )
+					)
+				);
 			}
 			$items[ $key ] = $item;
 		}
@@ -430,7 +456,10 @@ final class LivePull_Pusher {
 					$item = $id ? ( 'post' === $type ? LivePull_Exporter::post( $id ) : LivePull_Exporter::term( $id ) ) : null;
 					if ( ! $item ) {
 						LivePull_Puller::lock_release( $lock );
-						return new WP_Error( 'livepull_push_item', 'Something the chosen items refer to is missing on both sites, so the push can\'t go ahead safely.' );
+						return new WP_Error(
+							'livepull_push_item',
+							__( 'Something the chosen items refer to is missing on both sites, so the push can\'t go ahead safely.', 'livepull' )
+						);
 					}
 					$deps[ $ref ] = $item;
 					$added++;
@@ -460,13 +489,20 @@ final class LivePull_Pusher {
 		$json = wp_json_encode( $all );
 		if ( false !== $json && strlen( $json ) > LivePull_Push::MAX_ITEMS_SIZE ) {
 			LivePull_Puller::lock_release( $lock );
-			/* translators: 1: size in MB, 2: limit in MB */
-			return new WP_Error( 'livepull_push_big', sprintf( __( 'That\'s too much for one push (%1$s MB of content; the limit is %2$s MB, so live never runs short of memory). Untick some items and push in two or more parts. Media files don\'t count towards this.', 'livepull' ), number_format_i18n( strlen( $json ) / 1048576, 1 ), number_format_i18n( LivePull_Push::MAX_ITEMS_SIZE / 1048576 ) ) );
+			return new WP_Error(
+				'livepull_push_big',
+				sprintf(
+					/* translators: 1: size in MB, 2: limit in MB */
+					__( 'That\'s too much for one push (%1$s MB of content; the limit is %2$s MB, so live never runs short of memory). Untick some items and push in two or more parts. Media files don\'t count towards this.', 'livepull' ),
+					number_format_i18n( strlen( $json ) / 1048576, 1 ),
+					number_format_i18n( LivePull_Push::MAX_ITEMS_SIZE / 1048576 )
+				)
+			);
 		}
 		if ( false === $json || strlen( $json ) !== (int) file_put_contents( $file, $json ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
 			wp_delete_file( $file ); // Never leave a half-written list behind.
 			LivePull_Puller::lock_release( $lock );
-			return new WP_Error( 'livepull_push_disk', 'Couldn\'t prepare the push (is this site\'s disk full?).' );
+			return new WP_Error( 'livepull_push_disk', __( 'Couldn\'t prepare the push (is this site\'s disk full?).', 'livepull' ) );
 		}
 
 		$begin = self::client()->post( 'push/begin', array(
@@ -490,8 +526,14 @@ final class LivePull_Pusher {
 					list( $t, $sid ) = explode( ':', (string) $k, 2 ) + array( '', '' );
 					$labels[] = LivePull_Importer::display_label( $k, isset( $maps[ $t ][ $sid ] ) ? $maps[ $t ][ $sid ] : 0, $k );
 				}
-				/* translators: %s: list of items */
-				return new WP_Error( 'livepull_push_deleted_dep', sprintf( __( 'Some of what you\'re pushing uses things that were deleted on live (by the client, or from another staging site): %s. Pushing would bring them back, so nothing was sent. Pull first to see the deletions, then change what you push, or put them back on live yourself.', 'livepull' ), implode( ', ', $labels ) ) );
+				return new WP_Error(
+					'livepull_push_deleted_dep',
+					sprintf(
+						/* translators: %s: list of items */
+						__( 'Some of what you\'re pushing uses things that were deleted on live (by the client, or from another staging site): %s. Pushing would bring them back, so nothing was sent. Pull first to see the deletions, then change what you push, or put them back on live yourself.', 'livepull' ),
+						implode( ', ', $labels )
+					)
+				);
 			}
 			return $begin;
 		}
@@ -522,10 +564,9 @@ final class LivePull_Pusher {
 		return $state;
 	}
 
-	/** The object is really there (an ID can outlive its object in a stray meta row). */
 	/**
-	 * Items the last pull left for you to decide (conflicts not yet settled with "Keep mine")
-	 * or held back: live has a version you haven't taken in, so pushing over it needs a choice.
+	 * Unsettled conflicts and held-back items. Live has a version that hasn't been pulled, so
+	 * pushing over it needs a decision first.
 	 *
 	 * @return array<string,true>
 	 */
@@ -575,8 +616,7 @@ final class LivePull_Pusher {
 	/* ================================================================ Step */
 
 	/**
-	 * Do the next piece of work (a file chunk, a batch of items, or a chunk of writing on live)
-	 * for up to $budget seconds.
+	 * Do some work for up to $budget seconds.
 	 *
 	 * @return array|WP_Error updated state; 'done' and 'report' when finished.
 	 */
@@ -621,7 +661,14 @@ final class LivePull_Pusher {
 			$abs = LivePull_Importer::safe_dest( $f['path'] );
 			$fh  = $abs ? fopen( $abs, 'rb' ) : false; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 			if ( ! $fh ) {
-				return new WP_Error( 'livepull_push_file', 'A media file disappeared from this site during the push: ' . $f['path'] );
+				return new WP_Error(
+					'livepull_push_file',
+					sprintf(
+						/* translators: %s: file path */
+						__( 'A media file disappeared from this site during the push: %s', 'livepull' ),
+						$f['path']
+					)
+				);
 			}
 			fseek( $fh, (int) $f['offset'] );
 			$data = (string) fread( $fh, self::FILE_CHUNK ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
@@ -642,7 +689,7 @@ final class LivePull_Pusher {
 		if ( 'items' === $state['phase'] ) {
 			$all = json_decode( (string) file_get_contents( $state['file'] ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
 			if ( ! is_array( $all ) ) {
-				return new WP_Error( 'livepull_push_disk', 'The prepared push went missing on this site.' );
+				return new WP_Error( 'livepull_push_disk', __( 'The prepared push went missing on this site.', 'livepull' ) );
 			}
 			if ( $state['sent'] >= count( $all ) ) {
 				$state['phase'] = 'apply';
@@ -682,8 +729,7 @@ final class LivePull_Pusher {
 			return $res;
 		}
 		$state['report'] = (array) $res['report'];
-		// Live's place after its own record of this push, given only when the client changed
-		// nothing there since this site's last pull: nothing new to pull from that push.
+		// Nothing else changed on live, so skip past our own push in its log.
 		if ( ! empty( $res['cursor'] ) && (int) $res['cursor'] > (int) get_option( 'livepull_cursor', 0 ) ) {
 			update_option( 'livepull_cursor', (int) $res['cursor'], false );
 		}
@@ -692,16 +738,17 @@ final class LivePull_Pusher {
 		return $state;
 	}
 
-	/**
-	 * Live has the pushed items now: on this site they are no longer "changed since the last
-	 * pull", unless they were edited again during the push.
-	 */
+	/** Live has these now, so they're no longer changed here (unless edited during the push). */
 	private static function finished( array $state ) {
 		global $wpdb;
 		$maps  = array( 'post' => LivePull_Ids::map( 'post' ), 'term' => LivePull_Ids::map( 'term' ) );
 		$again = array();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- LivePull's own change-log table; must be read fresh, never cached.
-		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT object_type, sync_id FROM %i WHERE source = 'local' AND id > %d", LivePull_Config::table(), (int) $state['log_mark'] ) ) as $r ) {
+		foreach ( $wpdb->get_results( $wpdb->prepare(
+			"SELECT DISTINCT object_type, sync_id FROM %i WHERE source = 'local' AND id > %d",
+			LivePull_Config::table(),
+			(int) $state['log_mark']
+		) ) as $r ) {
 			$again[ $r->object_type . ':' . $r->sync_id ] = true;
 		}
 		foreach ( array_merge( $state['keys'], $state['deps'] ) as $key ) {
@@ -728,8 +775,11 @@ final class LivePull_Pusher {
 		), array( 'source' => $state['source'], 'note' => 'Pushed to live (push ' . $state['id'] . ')' ) );
 	}
 
-	/** Something went wrong: ask live to put everything back, and tidy up here. */
-	/** @return string What happened, for the person pushing. */
+	/**
+	 * Ask live to roll back, and tidy up here.
+	 *
+	 * @return string What to tell the person pushing.
+	 */
 	public static function abort( array $state, $why = '' ) {
 		$why  = (string) $why;
 		$note = 'Push stopped; live was put back as it was';
@@ -737,8 +787,7 @@ final class LivePull_Pusher {
 		if ( ! empty( $state['token'] ) ) {
 			$r = self::client()->post( 'push/rollback', array( 'token' => $state['token'], 'reason' => $why ) );
 			if ( is_wp_error( $r ) && 'livepull_push_gone' === $r->get_error_code() ) {
-				// Already closed on live: put back already (live says so in the error), or it
-				// actually finished and only the answer was lost.
+				// Live closed it already: either rolled back, or it finished and we missed the reply.
 				$note = 'Push stopped; live says this push is already closed';
 				if ( false === strpos( $why, 'put back' ) ) {
 					$msg .= ' Live says this push is already closed: check Recent pushes on live to see whether it finished or was put back.';
@@ -760,7 +809,11 @@ final class LivePull_Pusher {
 			LivePull_Puller::lock_release( $state['lock'] );
 		}
 		delete_option( self::STATE );
-		LivePull_History::add( 'push', array( 'errors' => array( LivePull_Config::scrub( $msg ) ) ), array( 'source' => isset( $state['source'] ) ? $state['source'] : 'manual', 'note' => $note ) );
+		LivePull_History::add(
+			'push',
+			array( 'errors' => array( LivePull_Config::scrub( $msg ) ) ),
+			array( 'source' => isset( $state['source'] ) ? $state['source'] : 'manual', 'note' => $note )
+		);
 		return $msg;
 	}
 

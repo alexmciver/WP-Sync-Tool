@@ -4,7 +4,7 @@ Tags: sync, local development, staging, migration, content
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.6.1.1
+Stable tag: 1.6.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -97,7 +97,7 @@ Only when the person running the pull is allowed to add them anyway. LivePull fo
 
 = Is multisite supported? =
 
-Not yet. WPML and Gravity Forms aren't supported yet either.
+On live, yes: a local or staging site can pull from, push to and copy one site of a multisite network. Copy everything brings only that site's content, uploads and people. The site you pull into has to be an ordinary single site for now. WPML and Gravity Forms aren't supported yet.
 
 = Something went wrong. How do I report it? =
 
@@ -105,8 +105,14 @@ Go to LivePull → Settings and click **Report a problem**. It gathers the detai
 
 == Changelog ==
 
+= 1.6.2 =
+* New: conflicts show who last changed the item on live and when, in the Conflicts list, Compare and the terminal. The time needs 1.6.2 on both sites.
+* New: a clearer note before the first pull that live has only noted changes since LivePull was installed there.
+* Fix: Copy everything from one site of a multisite network copies only that site's content, uploads and people.
+* Fix: deleting LivePull from a multisite network cleans up every site, not just the main one.
+
 = 1.6.1.1 =
-* Fix: pulled menus match live, with no doubled or leftover links (update both sites). Links you added on your copy stay.
+* Fix: pulled menus match live, with no doubled or leftover links (update both sites). Links added on your copy stay.
 * Fix: links to live written with or without www, or starting with //, now switch to the local address.
 
 = 1.6.1 =
@@ -228,8 +234,8 @@ Go to LivePull → Settings and click **Report a problem**. It gathers the detai
 
 == Upgrade Notice ==
 
-= 1.6.1.1 =
-Fixes doubled menu links and links still pointing at live after a pull. Update both sites, then pull once with "Compare all content with live" ticked.
+= 1.6.2 =
+Conflicts show who changed the item on live and when. Copy everything from a multisite network copies only the chosen site. Update both sites.
 
 = 1.6.1 =
 Quiet local and staging copies. Put back deleted pages and whole menus from the change log, which now also lists plugins, logins, users and settings. Must-use plugins in the Plugins tab.

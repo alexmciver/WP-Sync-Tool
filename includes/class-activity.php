@@ -1,14 +1,9 @@
 <?php
 /**
- * Site events for the change log: plugins and themes, logins, users and settings. These are
- * recorded alongside content changes so the change log reads like an activity log ("Steve
- * switched on Rank Math, then changed the site title"), but they are never pulled or pushed:
- * they are stored with source 'event', which syncing never reads.
+ * Site events for the change log: plugins, themes, logins, users and settings.
  *
- * Never recorded: passwords or the values of anything that looks like a key or secret (only
- * that it changed), IP addresses, and plugins' private records: a setting counts only if it is
- * registered as a setting (WordPress's own and plugins' settings screens) and a logged-in
- * administrator changed it.
+ * Stored with source 'event', which pulls and pushes never read. Passwords, IP addresses
+ * and the values of anything that looks like a key aren't recorded.
  *
  * @package LivePull
  */
@@ -20,13 +15,13 @@ defined( 'ABSPATH' ) || exit;
 
 final class LivePull_Activity {
 
-	/** Source value of event rows in the log table. */
+	/** Source value for event rows. */
 	const SOURCE = 'event';
 
-	/** Settings changed in this request: option => [ old, new ] (one row per setting, written at the end). */
+	/** option => [ old, new ], written once at the end of the request. */
 	private static $settings = array();
 
-	/** Versions before an update in this request (plugin file or theme => version), and replaced packages. */
+	/** Versions before an update (plugin file or theme => version). */
 	private static $before   = array();
 	private static $replaced = false;
 
@@ -72,7 +67,7 @@ final class LivePull_Activity {
 		}
 	}
 
-	/** Note the version before an update, so a failed update isn't listed as done. */
+	/** Note the old version, so a failed update isn't logged. */
 	public static function before_install( $ok, $extra ) {
 		if ( is_array( $extra ) && ! empty( $extra['plugin'] ) ) {
 			self::$before[ 'plugin:' . $extra['plugin'] ] = self::plugin_version( (string) $extra['plugin'] );
@@ -83,12 +78,12 @@ final class LivePull_Activity {
 		return $ok;
 	}
 
-	/** An install replaced a plugin or theme that was already there (an upload, or LivePull's Plugins tab). */
+	/** An install replaced something that was already here. */
 	public static function overwrote() {
 		self::$replaced = true;
 	}
 
-	/** Plugins and themes installed, updated or replaced (WordPress's updater, automatic updates, uploads, LivePull's Plugins tab). */
+	/** Plugins and themes installed, updated or replaced. */
 	public static function installed( $upgrader, $extra ) {
 		if ( ! is_array( $extra ) || empty( $extra['type'] ) || empty( $extra['action'] ) ) {
 			return;
@@ -97,8 +92,10 @@ final class LivePull_Activity {
 		$replaced = ! $update && self::$replaced;
 		self::$replaced = false;
 		if ( 'plugin' === $extra['type'] ) {
-			// Bulk updates list "plugins"; single and automatic updates name one "plugin".
-			$files = $update ? ( isset( $extra['plugins'] ) ? (array) $extra['plugins'] : ( isset( $extra['plugin'] ) ? array( $extra['plugin'] ) : array() ) ) : array();
+			// Bulk updates pass "plugins", single ones "plugin".
+			$files = $update
+				? ( isset( $extra['plugins'] ) ? (array) $extra['plugins'] : ( isset( $extra['plugin'] ) ? array( $extra['plugin'] ) : array() ) )
+				: array();
 			if ( ! $update && is_object( $upgrader ) && method_exists( $upgrader, 'plugin_info' ) ) {
 				$files = array_filter( array( $upgrader->plugin_info() ) );
 			}
@@ -107,12 +104,19 @@ final class LivePull_Activity {
 				$now = self::plugin_version( $file );
 				$was = isset( self::$before[ 'plugin:' . $file ] ) ? self::$before[ 'plugin:' . $file ] : null;
 				if ( $update && null !== $was && $was === $now ) {
-					continue; // That update didn't happen (it failed, or there was nothing to do).
+					continue; // Same version as before: the update failed or did nothing.
 				}
-				self::add( $update ? 'plg_upd' : ( $replaced ? 'plg_rep' : 'plg_add' ), 'plugin:' . $file, self::plugin_name( $file ), $now . ( null !== $was && '' !== $was ? "\x1f" . $was : '' ) );
+				self::add(
+					$update ? 'plg_upd' : ( $replaced ? 'plg_rep' : 'plg_add' ),
+					'plugin:' . $file,
+					self::plugin_name( $file ),
+					$now . ( null !== $was && '' !== $was ? "\x1f" . $was : '' )
+				);
 			}
 		} elseif ( 'theme' === $extra['type'] ) {
-			$slugs = $update ? ( isset( $extra['themes'] ) ? (array) $extra['themes'] : ( isset( $extra['theme'] ) ? array( $extra['theme'] ) : array() ) ) : array();
+			$slugs = $update
+				? ( isset( $extra['themes'] ) ? (array) $extra['themes'] : ( isset( $extra['theme'] ) ? array( $extra['theme'] ) : array() ) )
+				: array();
 			if ( ! $update && is_object( $upgrader ) && method_exists( $upgrader, 'theme_info' ) ) {
 				$t     = $upgrader->theme_info();
 				$slugs = $t ? array( $t->get_stylesheet() ) : array();
@@ -124,7 +128,12 @@ final class LivePull_Activity {
 				if ( $update && null !== $was && $was === $now ) {
 					continue;
 				}
-				self::add( $update ? 'thm_upd' : ( $replaced ? 'thm_rep' : 'thm_add' ), 'theme:' . $slug, $t->exists() ? $t->get( 'Name' ) : $slug, $now . ( null !== $was && '' !== $was ? "\x1f" . $was : '' ) );
+				self::add(
+					$update ? 'thm_upd' : ( $replaced ? 'thm_rep' : 'thm_add' ),
+					'theme:' . $slug,
+					$t->exists() ? $t->get( 'Name' ) : $slug,
+					$now . ( null !== $was && '' !== $was ? "\x1f" . $was : '' )
+				);
 			}
 		}
 	}
@@ -158,7 +167,12 @@ final class LivePull_Activity {
 	/* ---------------------------------------------------------------- Themes */
 
 	public static function theme_switched( $name, $new_theme, $old_theme = null ) {
-		self::add( 'thm_switch', 'theme:' . ( $new_theme instanceof WP_Theme ? $new_theme->get_stylesheet() : $name ), (string) $name, $old_theme instanceof WP_Theme ? $old_theme->get( 'Name' ) : '' );
+		self::add(
+			'thm_switch',
+			'theme:' . ( $new_theme instanceof WP_Theme ? $new_theme->get_stylesheet() : $name ),
+			(string) $name,
+			$old_theme instanceof WP_Theme ? $old_theme->get( 'Name' ) : ''
+		);
 	}
 
 	public static function theme_deleted( $stylesheet, $deleted ) {
@@ -169,10 +183,7 @@ final class LivePull_Activity {
 
 	/* ------------------------------------------------------- Logins and users */
 
-	/**
-	 * Whether a person's logins and account changes are worth listing: people who can edit the
-	 * site, not shop customers or members (their logins are personal data and only noise here).
-	 */
+	/** Staff only. Customer and member logins are personal data, and just noise here. */
 	private static function watched( $user ) {
 		$user = $user instanceof WP_User ? $user : get_userdata( (int) $user );
 		$yes  = $user && ( user_can( $user, 'edit_posts' ) || user_can( $user, 'manage_options' ) );
@@ -192,9 +203,8 @@ final class LivePull_Activity {
 	}
 
 	/**
-	 * Failed logins: one row per 10 minutes for the whole site, counting attempts, so an attack
-	 * (however many names it tries) adds at most one row. A name is only kept if it's a real
-	 * account here: what people type is often their password, typed into the wrong box.
+	 * One row per 10 minutes for the whole site, so a brute force attack can't fill the log.
+	 * Unknown usernames are dropped: people often type their password in the wrong box.
 	 */
 	public static function login_failed( $username ) {
 		global $wpdb;
@@ -205,7 +215,12 @@ final class LivePull_Activity {
 		$row  = (int) get_transient( 'livepull_login_fail_row' );
 		if ( $row ) {
 			$quiet = $wpdb->suppress_errors( true );
-			$old   = $wpdb->get_var( $wpdb->prepare( 'SELECT detail FROM %i WHERE id = %d AND source = %s', LivePull_Config::table(), $row, self::SOURCE ) );
+			$old   = $wpdb->get_var( $wpdb->prepare(
+				'SELECT detail FROM %i WHERE id = %d AND source = %s',
+				LivePull_Config::table(),
+				$row,
+				self::SOURCE
+			) );
 			if ( null !== $old ) {
 				$parts = explode( '|', (string) $old );
 				$names = '' !== $parts[0] ? explode( ', ', $parts[0] ) : array();
@@ -213,7 +228,13 @@ final class LivePull_Activity {
 					$names[] = $who;
 				}
 				$count = ( isset( $parts[1] ) ? (int) $parts[1] : 1 ) + 1;
-				$wpdb->update( LivePull_Config::table(), array( 'detail' => self::fit( implode( ', ', $names ) . '|' . $count ) ), array( 'id' => $row ), array( '%s' ), array( '%d' ) );
+				$wpdb->update(
+					LivePull_Config::table(),
+					array( 'detail' => self::fit( implode( ', ', $names ) . '|' . $count ) ),
+					array( 'id' => $row ),
+					array( '%s' ),
+					array( '%d' )
+				);
 				$wpdb->suppress_errors( $quiet );
 				return;
 			}
@@ -252,7 +273,7 @@ final class LivePull_Activity {
 		self::add( 'user_del', 'user:' . $user_id, $u ? $u->display_name : '#' . (int) $user_id );
 	}
 
-	/** Profile saved: only a changed email or password is worth noting (never the password itself). */
+	/** Only a changed email or password is worth noting. */
 	public static function user_updated( $user_id, $old, $data = array() ) {
 		$u = get_userdata( $user_id );
 		if ( ! $u || ! $old instanceof WP_User || ! self::watched( $u ) ) {
@@ -272,7 +293,7 @@ final class LivePull_Activity {
 
 	/* ------------------------------------------------------------- Settings */
 
-	/** Which menu shows where (theme's menu locations): one row per location that changed. */
+	/** One row per menu location that changed. */
 	public static function menu_locations( $name, $old, $new ) {
 		if ( 0 !== strpos( (string) $name, 'theme_mods_' ) || LivePull_Logger::is_suspended() ) {
 			return;
@@ -291,18 +312,28 @@ final class LivePull_Activity {
 				return $t && ! is_wp_error( $t ) ? $t->name : ( $id ? '#' . $id : '' );
 			};
 			// Old and new menu names, then the location and the old menu's ID (for Put back).
-			self::add( 'menu_loc', 'menuloc:' . $loc, isset( $where[ $loc ] ) ? $where[ $loc ] : $loc, $menu( $was ) . "\x1f" . $menu( $now ) . "\x1f" . $loc . "\x1f" . $was . "\x1f" . ( $was ? (string) ( LivePull_Ids::for_term( $was, false ) ?: LivePull_Logger::deleted_term_sid( $was ) ) : '' ) );
+			self::add(
+				'menu_loc',
+				'menuloc:' . $loc,
+				isset( $where[ $loc ] ) ? $where[ $loc ] : $loc,
+				$menu( $was ) . "\x1f" . $menu( $now ) . "\x1f" . $loc . "\x1f" . $was . "\x1f" . ( $was ? (string) ( LivePull_Ids::for_term( $was, false ) ?: LivePull_Logger::deleted_term_sid( $was ) ) : '' )
+			);
 		}
 	}
 
-	/** Customizer saved: which of its settings changed (by their Customizer names). */
+	/** Which Customizer settings changed. */
 	public static function customizer_saved( $manager ) {
 		if ( ! is_object( $manager ) || ! method_exists( $manager, 'unsanitized_post_values' ) ) {
 			return;
 		}
 		$ids = array_keys( (array) $manager->unsanitized_post_values() );
 		if ( $ids ) {
-			self::add( 'customize', 'customizer', __( 'Customizer', 'livepull' ), implode( ', ', array_slice( $ids, 0, 15 ) ) . ( count( $ids ) > 15 ? ', …' : '' ) );
+			self::add(
+				'customize',
+				'customizer',
+				__( 'Customizer', 'livepull' ),
+				implode( ', ', array_slice( $ids, 0, 15 ) ) . ( count( $ids ) > 15 ? ', …' : '' )
+			);
 		}
 	}
 
@@ -311,12 +342,15 @@ final class LivePull_Activity {
 	}
 
 	/**
-	 * A setting changed. Only counted when a logged-in administrator made it (not a plugin
-	 * updating its own records in the background), and never for caches, schedules or
-	 * LivePull's own records. Several changes to one setting in a request make one row.
+	 * Only counts when a logged-in admin made the change. Caches, schedules and our own
+	 * options are skipped.
 	 */
 	public static function option_changed( $name, $old, $new ) {
-		if ( ! self::interesting_option( (string) $name ) || ! is_user_logged_in() || ! current_user_can( 'manage_options' ) || wp_doing_cron() || LivePull_Logger::is_suspended() ) {
+		if ( ! self::interesting_option( (string) $name )
+			|| ! is_user_logged_in()
+			|| ! current_user_can( 'manage_options' )
+			|| wp_doing_cron()
+			|| LivePull_Logger::is_suspended() ) {
 			return;
 		}
 		if ( isset( self::$settings[ $name ] ) ) {
@@ -326,7 +360,7 @@ final class LivePull_Activity {
 		self::$settings[ $name ] = array( $old, $new );
 	}
 
-	/** Write this request's setting changes (once, at the end, with the first old and last new value). */
+	/** Runs on shutdown, with the first old value and the last new one. */
 	public static function flush_settings() {
 		foreach ( self::$settings as $name => $pair ) {
 			if ( maybe_serialize( $pair[0] ) === maybe_serialize( $pair[1] ) ) {
@@ -338,11 +372,11 @@ final class LivePull_Activity {
 	}
 
 	private static function interesting_option( $name ) {
-		if ( '' === $name || preg_match( '/^(_site)?_transient_|^livepull_|^_|cron$|^rewrite_rules$|^active_plugins$|^recently_activated$|^recently_edited$|^uninstall_plugins$|^theme_switched|^auto_updater|^db_upgraded$|^can_compress_scripts$|^finished_|^fresh_site$|^widget_|^sidebars_widgets$|_version$|_db_version$|_last_|_lock$|_cache$|_count$|_queue$|_log$|_notices?$|_dismissed|_activation|_installed$|^theme_mods_/', $name ) ) {
-			return false; // Caches, schedules, bookkeeping, and things recorded as their own event.
+		if ( '' === $name
+			|| preg_match( '/^(_site)?_transient_|^livepull_|^_|cron$|^rewrite_rules$|^active_plugins$|^recently_activated$|^recently_edited$|^uninstall_plugins$|^theme_switched|^auto_updater|^db_upgraded$|^can_compress_scripts$|^finished_|^fresh_site$|^widget_|^sidebars_widgets$|_version$|_db_version$|_last_|_lock$|_cache$|_count$|_queue$|_log$|_notices?$|_dismissed|_activation|_installed$|^theme_mods_/', $name ) ) {
+			return false; // Caches, schedules, and things that have their own event.
 		}
-		// Only real settings: WordPress's own and those plugins register as settings (the ones on
-		// settings screens). Plugins' private records (usage data, states) aren't registered.
+		// Unregistered options are plugins' own records, not something anyone changed on a screen.
 		global $allowed_options;
 		$known = array_key_exists( $name, get_registered_settings() );
 		if ( ! $known && is_array( $allowed_options ) ) {
@@ -362,12 +396,13 @@ final class LivePull_Activity {
 		return (bool) apply_filters( 'livepull_activity_option', $known, $name );
 	}
 
-	/** A setting's value for the log: short text, or just "(hidden)" for anything secret-looking. */
+	/** Short text, or "(hidden)" for anything that looks secret. */
 	private static function value_text( $name, $value ) {
 		if ( null === $value ) {
 			return '';
 		}
-		if ( LivePull_Config::option_secret( $name ) || preg_match( '/pass|pwd|secret|key|token|salt|licen[cs]e|auth|api|credential|private|nonce|webhook|dsn|smtp|_sk$|^sk_/i', $name ) ) {
+		if ( LivePull_Config::option_secret( $name )
+			|| preg_match( '/pass|pwd|secret|key|token|salt|licen[cs]e|auth|api|credential|private|nonce|webhook|dsn|smtp|_sk$|^sk_/i', $name ) ) {
 			return '(hidden)';
 		}
 		if ( is_bool( $value ) ) {
@@ -380,11 +415,12 @@ final class LivePull_Activity {
 		if ( is_serialized( $v ) || ( '' !== $v && in_array( $v[0], array( '{', '[' ), true ) && null !== json_decode( $v ) ) ) {
 			return '(list)';
 		}
-		// Something that looks like a key or token, whatever the setting is called.
-		if ( preg_match( '/^(sk|pk|rk|ghp|gho|xox[abp]|AKIA|AIza|SG\.)[A-Za-z0-9_.-]{8,}/', $v ) || preg_match( '/^[A-Za-z0-9_\-+\/=.]{24,}$/', $v ) ) {
+		// Looks like a key, whatever the option is called.
+		if ( preg_match( '/^(sk|pk|rk|ghp|gho|xox[abp]|AKIA|AIza|SG\.)[A-Za-z0-9_.-]{8,}/', $v )
+			|| preg_match( '/^[A-Za-z0-9_\-+\/=.]{24,}$/', $v ) ) {
 			return '(hidden)';
 		}
-		$v = LivePull_Config::scrub( wp_strip_all_tags( $v ) ); // Addresses with query strings (which may carry keys) are cut short.
+		$v = LivePull_Config::scrub( wp_strip_all_tags( $v ) ); // Query strings can carry keys.
 		return function_exists( 'mb_strimwidth' ) ? mb_strimwidth( $v, 0, 60, '…', 'UTF-8' ) : substr( $v, 0, 60 );
 	}
 
@@ -417,20 +453,25 @@ final class LivePull_Activity {
 		$fmt = array( '%s', '%s', '%d', '%s', '%s', '%d', '%s', '%s' );
 		$ok  = $wpdb->insert( LivePull_Config::table(), $row, $fmt );
 		if ( false === $ok && false !== stripos( (string) $wpdb->last_error, 'Unknown column' ) ) {
-			LivePull_Config::install( false ); // A table from an older LivePull: bring it up to date once.
+			LivePull_Config::install( false ); // Table from an older version.
 			$ok = $wpdb->insert( LivePull_Config::table(), $row, $fmt );
 		}
 		$id = false === $ok ? 0 : (int) $wpdb->insert_id;
 		if ( $id && 1 === wp_rand( 1, 100 ) ) {
-			// Now and then, drop old activity (local sites don't run live's daily clean-up).
+			// Local sites don't run the daily clean-up, so prune now and then.
 			$days = defined( 'LIVEPULL_LOG_DAYS' ) ? max( 7, (int) LIVEPULL_LOG_DAYS ) : 180;
-			$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE source = %s AND created_at < %s', LivePull_Config::table(), self::SOURCE, gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS ) ) );
+			$wpdb->query( $wpdb->prepare(
+				'DELETE FROM %i WHERE source = %s AND created_at < %s',
+				LivePull_Config::table(),
+				self::SOURCE,
+				gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS )
+			) );
 		}
 		$wpdb->suppress_errors( $quiet );
 		return $id;
 	}
 
-	/** Cut to fit the detail column without breaking a character. */
+	/** Trim to the detail column without splitting a character. */
 	private static function fit( $text ) {
 		return strlen( $text ) > LivePull_Logger::DETAIL_MAX ? LivePull_Logger::cut( $text, LivePull_Logger::DETAIL_MAX - 3 ) . '...' : $text;
 	}
@@ -467,18 +508,27 @@ final class LivePull_Activity {
 					/* translators: %s: version */
 					$text = '' !== $now ? sprintf( __( 'installed (version %s)', 'livepull' ), $now ) : __( 'installed', 'livepull' );
 				} elseif ( 'rep' === $kind ) {
-					/* translators: 1: new version, 2: old version */
-					$text = '' !== $was ? sprintf( __( 'replaced with version %1$s (was %2$s)', 'livepull' ), $now, $was ) : sprintf( /* translators: %s: version */ __( 'replaced with version %s', 'livepull' ), $now );
+					$text = '' !== $was
+						/* translators: 1: new version, 2: old version */
+						? sprintf( __( 'replaced with version %1$s (was %2$s)', 'livepull' ), $now, $was )
+						: sprintf( /* translators: %s: version */ __( 'replaced with version %s', 'livepull' ), $now );
 				} else {
-					/* translators: 1: new version, 2: old version */
-					$text = '' !== $was ? sprintf( __( 'updated from version %2$s to %1$s', 'livepull' ), $now, $was ) : sprintf( /* translators: %s: version */ __( 'updated to version %s', 'livepull' ), $now );
+					$text = '' !== $was
+						/* translators: 1: new version, 2: old version */
+						? sprintf( __( 'updated from version %2$s to %1$s', 'livepull' ), $now, $was )
+						: sprintf( /* translators: %s: version */ __( 'updated to version %s', 'livepull' ), $now );
 				}
 				return array( self::q( $what, $name ), $text );
 			case 'plg_del':
 				return array( self::q( __( 'plugin', 'livepull' ), $name ), __( 'deleted', 'livepull' ) );
 			case 'thm_switch':
-				/* translators: %s: previous theme */
-				return array( self::q( __( 'theme', 'livepull' ), $name ), '' !== $extra ? sprintf( __( 'made the active theme (was %s)', 'livepull' ), $extra ) : __( 'made the active theme', 'livepull' ) );
+				return array(
+					self::q( __( 'theme', 'livepull' ), $name ),
+					'' !== $extra
+						/* translators: %s: previous theme */
+						? sprintf( __( 'made the active theme (was %s)', 'livepull' ), $extra )
+						: __( 'made the active theme', 'livepull' ),
+				);
 			case 'thm_del':
 				return array( self::q( __( 'theme', 'livepull' ), $name ), __( 'deleted', 'livepull' ) );
 			case 'login':
@@ -486,29 +536,64 @@ final class LivePull_Activity {
 			case 'login_fail':
 				$n = max( 1, (int) $extra );
 				if ( '' === $name ) {
-					/* translators: %d: number of failed attempts */
-					return array( __( 'login', 'livepull' ), sprintf( _n( 'failed login (%d attempt in 10 minutes, no real account named)', 'failed logins (%d attempts in 10 minutes, no real account named)', $n, 'livepull' ), $n ) );
+					return array(
+						__( 'login', 'livepull' ),
+						sprintf(
+							/* translators: %d: number of failed attempts */
+							_n(
+								'failed login (%d attempt in 10 minutes, no real account named)',
+								'failed logins (%d attempts in 10 minutes, no real account named)',
+								$n,
+								'livepull'
+							),
+							$n
+						),
+					);
 				}
-				/* translators: 1: accounts tried, 2: number of attempts */
-				return array( __( 'login', 'livepull' ), sprintf( _n( 'failed login as %1$s (%2$d attempt in 10 minutes)', 'failed logins as %1$s (%2$d attempts in 10 minutes)', $n, 'livepull' ), $name, $n ) );
+				return array(
+					__( 'login', 'livepull' ),
+					sprintf(
+						/* translators: 1: accounts tried, 2: number of attempts */
+						_n(
+							'failed login as %1$s (%2$d attempt in 10 minutes)',
+							'failed logins as %1$s (%2$d attempts in 10 minutes)',
+							$n,
+							'livepull'
+						),
+						$name,
+						$n
+					),
+				);
 			case 'user_add':
-				/* translators: %s: role */
-				return array( self::q( __( 'user', 'livepull' ), $name ), '' !== $extra ? sprintf( __( 'added as %s', 'livepull' ), $extra ) : __( 'added', 'livepull' ) );
+				return array(
+					self::q( __( 'user', 'livepull' ), $name ),
+					/* translators: %s: role */
+					'' !== $extra ? sprintf( __( 'added as %s', 'livepull' ), $extra ) : __( 'added', 'livepull' ),
+				);
 			case 'user_role':
 				$roles = explode( '>', $extra, 2 );
-				/* translators: 1: old role, 2: new role */
-				return array( self::q( __( 'user', 'livepull' ), $name ), sprintf( __( 'role changed: %1$s → %2$s', 'livepull' ), $roles[0], isset( $roles[1] ) ? $roles[1] : '' ) );
+				return array(
+					self::q( __( 'user', 'livepull' ), $name ),
+					/* translators: 1: old role, 2: new role */
+					sprintf( __( 'role changed: %1$s → %2$s', 'livepull' ), $roles[0], isset( $roles[1] ) ? $roles[1] : '' ),
+				);
 			case 'user_del':
 				return array( self::q( __( 'user', 'livepull' ), $name ), __( 'deleted', 'livepull' ) );
 			case 'user_upd':
-				$bits = array_intersect_key( array( 'email' => __( 'email changed', 'livepull' ), 'password' => __( 'password changed', 'livepull' ) ), array_flip( explode( ',', $extra ) ) );
+				$bits = array_intersect_key(
+					array( 'email' => __( 'email changed', 'livepull' ), 'password' => __( 'password changed', 'livepull' ) ),
+					array_flip( explode( ',', $extra ) )
+				);
 				return array( self::q( __( 'user', 'livepull' ), $name ), implode( ', ', $bits ) );
 			case 'menu_loc':
 				$v = explode( "\x1f", $extra );
 				$was = '' !== $v[0] ? $v[0] : __( 'no menu', 'livepull' );
 				$now = isset( $v[1] ) && '' !== $v[1] ? $v[1] : __( 'no menu', 'livepull' );
-				/* translators: 1: menu shown before, 2: menu shown now */
-				return array( self::q( __( 'menu location', 'livepull' ), $name ), sprintf( __( 'now shows "%2$s" (was "%1$s")', 'livepull' ), $was, $now ) );
+				return array(
+					self::q( __( 'menu location', 'livepull' ), $name ),
+					/* translators: 1: menu shown before, 2: menu shown now */
+					sprintf( __( 'now shows "%2$s" (was "%1$s")', 'livepull' ), $was, $now ),
+				);
 			case 'customize':
 				/* translators: %s: list of Customizer settings */
 				return array( __( 'Customizer', 'livepull' ), sprintf( __( 'saved: %s', 'livepull' ), $extra ) );
@@ -534,7 +619,7 @@ final class LivePull_Activity {
 		return $what . ' "' . $name . '"';
 	}
 
-	/** WordPress's own settings by the name its screens use; anything else by its option name. */
+	/** Core settings by the name on screen, anything else by option name. */
 	private static function setting_label( $name ) {
 		$known = array(
 			'blogname'           => __( 'Site title', 'livepull' ),

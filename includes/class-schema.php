@@ -1,19 +1,14 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-// LivePull copies tables (Copy everything) and puts them back (restoring a backup), so it reads
-// and writes tables directly. Every statement below goes through $wpdb->prepare(): table,
-// column and index names as %i, values as %s/%d. Query text is only ever built from fixed
-// strings and placeholders.
+// Direct queries on purpose. Everything goes through prepare(), names as %i. Query text is
+// only built from fixed strings and placeholders.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
 /**
- * Tables as data, and back.
+ * Describes a table as an array, and builds it again from one.
  *
- * describe() turns a table's structure into a plain array (columns, types, defaults, indexes).
- * create() builds the table again from that array, with every name and value passed through
- * placeholders and every type checked against a fixed list. No SQL text from another site or
- * from a file is ever run.
+ * Types are checked against a list, so no SQL from another site is ever run.
  */
 final class LivePull_Schema {
 
@@ -67,7 +62,14 @@ final class LivePull_Schema {
 		global $wpdb;
 		$cols = $wpdb->get_results( $wpdb->prepare( 'SHOW FULL COLUMNS FROM %i', $table ), ARRAY_A );
 		if ( ! $cols ) {
-			return new WP_Error( 'livepull_schema', 'Could not read the structure of table ' . $table . '.' );
+			return new WP_Error(
+				'livepull_schema',
+				sprintf(
+					/* translators: %s: table name */
+					__( 'Could not read the structure of table %s.', 'livepull' ),
+					$table
+				)
+			);
 		}
 		$status = $wpdb->get_row( $wpdb->prepare( 'SHOW TABLE STATUS LIKE %s', $table ), ARRAY_A );
 		$out    = array(
@@ -149,23 +151,78 @@ final class LivePull_Schema {
 	}
 
 	/**
-	 * One column's type as query text (fixed words and placeholders only) plus its arguments.
+	 * SQL and arguments for one column.
 	 *
 	 * @return array|WP_Error array( sql, args )
 	 */
 	private static function type_sql( $type ) {
-		if ( ! preg_match( '/^([a-z0-9]+)(?:\((.*)\))?((?:\s+(?:unsigned|zerofill|signed))*)$/s', trim( $type ), $m ) || ! isset( self::TYPES[ $m[1] ] ) ) {
-			return new WP_Error( 'livepull_schema', sprintf( 'a column type LivePull can\'t recreate (%s)', $type ) );
+		if ( ! preg_match( '/^([a-z0-9]+)(?:\((.*)\))?((?:\s+(?:unsigned|zerofill|signed))*)$/s', trim( $type ), $m )
+			|| ! isset( self::TYPES[ $m[1] ] ) ) {
+			return new WP_Error(
+				'livepull_schema',
+				sprintf(
+					/* translators: %s: column type */
+					__( 'a column type LivePull can\'t recreate (%s)', 'livepull' ),
+					$type
+				)
+			);
 		}
 		$base  = $m[1];
-		$words = array( 'tinyint' => 'TINYINT', 'smallint' => 'SMALLINT', 'mediumint' => 'MEDIUMINT', 'int' => 'INT', 'integer' => 'INT', 'bigint' => 'BIGINT', 'bit' => 'BIT', 'decimal' => 'DECIMAL', 'numeric' => 'DECIMAL', 'float' => 'FLOAT', 'double' => 'DOUBLE', 'real' => 'DOUBLE', 'date' => 'DATE', 'datetime' => 'DATETIME', 'timestamp' => 'TIMESTAMP', 'time' => 'TIME', 'year' => 'YEAR', 'char' => 'CHAR', 'varchar' => 'VARCHAR', 'binary' => 'BINARY', 'varbinary' => 'VARBINARY', 'tinyblob' => 'TINYBLOB', 'blob' => 'BLOB', 'mediumblob' => 'MEDIUMBLOB', 'longblob' => 'LONGBLOB', 'tinytext' => 'TINYTEXT', 'text' => 'TEXT', 'mediumtext' => 'MEDIUMTEXT', 'longtext' => 'LONGTEXT', 'json' => 'LONGTEXT', 'enum' => 'ENUM', 'set' => 'SET', 'uuid' => 'CHAR(36)', 'inet4' => 'VARCHAR(15)', 'inet6' => 'VARCHAR(39)', 'geometry' => 'GEOMETRY', 'point' => 'POINT', 'linestring' => 'LINESTRING', 'polygon' => 'POLYGON' );
+		$words = array(
+			'tinyint'    => 'TINYINT',
+			'smallint'   => 'SMALLINT',
+			'mediumint'  => 'MEDIUMINT',
+			'int'        => 'INT',
+			'integer'    => 'INT',
+			'bigint'     => 'BIGINT',
+			'bit'        => 'BIT',
+			'decimal'    => 'DECIMAL',
+			'numeric'    => 'DECIMAL',
+			'float'      => 'FLOAT',
+			'double'     => 'DOUBLE',
+			'real'       => 'DOUBLE',
+			'date'       => 'DATE',
+			'datetime'   => 'DATETIME',
+			'timestamp'  => 'TIMESTAMP',
+			'time'       => 'TIME',
+			'year'       => 'YEAR',
+			'char'       => 'CHAR',
+			'varchar'    => 'VARCHAR',
+			'binary'     => 'BINARY',
+			'varbinary'  => 'VARBINARY',
+			'tinyblob'   => 'TINYBLOB',
+			'blob'       => 'BLOB',
+			'mediumblob' => 'MEDIUMBLOB',
+			'longblob'   => 'LONGBLOB',
+			'tinytext'   => 'TINYTEXT',
+			'text'       => 'TEXT',
+			'mediumtext' => 'MEDIUMTEXT',
+			'longtext'   => 'LONGTEXT',
+			'json'       => 'LONGTEXT',
+			'enum'       => 'ENUM',
+			'set'        => 'SET',
+			'uuid'       => 'CHAR(36)',
+			'inet4'      => 'VARCHAR(15)',
+			'inet6'      => 'VARCHAR(39)',
+			'geometry'   => 'GEOMETRY',
+			'point'      => 'POINT',
+			'linestring' => 'LINESTRING',
+			'polygon'    => 'POLYGON',
+		);
 		$sql   = $words[ $base ];
 		$args  = array();
 		$inner = isset( $m[2] ) ? $m[2] : '';
 		if ( '' !== $inner ) {
 			if ( 'int' === self::TYPES[ $base ] ) {
 				if ( ! preg_match( '/^\s*(\d{1,5})\s*(?:,\s*(\d{1,3})\s*)?$/', $inner, $n ) ) {
-					return new WP_Error( 'livepull_schema', sprintf( 'a column size LivePull can\'t recreate (%s)', $type ) );
+					return new WP_Error(
+						'livepull_schema',
+						sprintf(
+							/* translators: %s: column type */
+							__( 'a column size LivePull can\'t recreate (%s)', 'livepull' ),
+							$type
+						)
+					);
 				}
 				$sql   .= isset( $n[2] ) ? '(%d,%d)' : '(%d)';
 				$args[] = (int) $n[1];
@@ -175,7 +232,14 @@ final class LivePull_Schema {
 			} elseif ( 'list' === self::TYPES[ $base ] ) {
 				// enum('a','b''c'): each value becomes a %s placeholder.
 				if ( ! preg_match_all( "/'((?:[^']|'')*)'/s", $inner, $vals ) || ! $vals[1] ) {
-					return new WP_Error( 'livepull_schema', sprintf( 'a list of values LivePull can\'t read (%s)', $type ) );
+					return new WP_Error(
+						'livepull_schema',
+						sprintf(
+							/* translators: %s: column type */
+							__( 'a list of values LivePull can\'t read (%s)', 'livepull' ),
+							$type
+						)
+					);
 				}
 				$sql .= '(' . implode( ',', array_fill( 0, count( $vals[1] ), '%s' ) ) . ')';
 				foreach ( $vals[1] as $v ) {
@@ -194,25 +258,32 @@ final class LivePull_Schema {
 	}
 
 	/**
-	 * Create table $name from a describe() array.
+	 * Create a table from a describe() array.
 	 *
 	 * @return true|WP_Error
 	 */
 	public static function create( $name, array $desc ) {
 		global $wpdb;
 		if ( empty( $desc['columns'] ) || ! is_array( $desc['columns'] ) ) {
-			return new WP_Error( 'livepull_schema', 'no columns' );
+			return new WP_Error( 'livepull_schema', __( 'no columns', 'livepull' ) );
 		}
 		$parts = array();
 		$args  = array( $name );
 		$cols  = array();
 		foreach ( $desc['columns'] as $c ) {
 			if ( ! is_array( $c ) || ! isset( $c['name'], $c['type'] ) || ! is_string( $c['name'] ) || '' === $c['name'] ) {
-				return new WP_Error( 'livepull_schema', 'a column without a name' );
+				return new WP_Error( 'livepull_schema', __( 'a column without a name', 'livepull' ) );
 			}
 			$extra = isset( $c['extra'] ) ? strtolower( (string) $c['extra'] ) : '';
 			if ( preg_match( '/\b(virtual|stored|persistent)\b/', $extra ) ) {
-				return new WP_Error( 'livepull_schema', sprintf( 'a calculated column (%s), which LivePull can\'t copy', $c['name'] ) );
+				return new WP_Error(
+					'livepull_schema',
+					sprintf(
+						/* translators: %s: column name */
+						__( 'a calculated column (%s), which LivePull can\'t copy', 'livepull' ),
+						$c['name']
+					)
+				);
 			}
 			$type = self::type_sql( (string) $c['type'] );
 			if ( is_wp_error( $type ) ) {
@@ -232,7 +303,9 @@ final class LivePull_Schema {
 				$sql .= ' AUTO_INCREMENT';
 			} elseif ( null !== $def && preg_match( '/^current_timestamp(\(\d?\))?$/i', (string) $def ) ) {
 				$sql .= ' DEFAULT CURRENT_TIMESTAMP';
-			} elseif ( null !== $def && false === strpos( $extra, 'default_generated' ) && ! preg_match( '/blob|text|json|geometry|point|linestring|polygon/', (string) $c['type'] ) ) {
+			} elseif ( null !== $def
+				&& false === strpos( $extra, 'default_generated' )
+				&& ! preg_match( '/blob|text|json|geometry|point|linestring|polygon/', (string) $c['type'] ) ) {
 				$sql   .= ' DEFAULT %s';
 				$args[] = (string) $def;
 			} elseif ( null === $def && ! empty( $c['null'] ) ) {
@@ -264,7 +337,9 @@ final class LivePull_Schema {
 				$parts[] = 'PRIMARY KEY (' . implode( ',', $list ) . ')';
 				continue;
 			}
-			$word = 'FULLTEXT' === $type ? 'FULLTEXT KEY' : ( 'SPATIAL' === $type ? 'SPATIAL KEY' : ( empty( $k['unique'] ) ? 'KEY' : 'UNIQUE KEY' ) );
+			$word = 'FULLTEXT' === $type
+				? 'FULLTEXT KEY'
+				: ( 'SPATIAL' === $type ? 'SPATIAL KEY' : ( empty( $k['unique'] ) ? 'KEY' : 'UNIQUE KEY' ) );
 			// The index name goes before its columns: put it in the right place in $args.
 			$pos = count( $args ) - count( $k['cols'] ) - count( array_filter( wp_list_pluck( $k['cols'], 'sub' ) ) );
 			array_splice( $args, $pos, 0, array( (string) $k['name'] ) );
@@ -283,8 +358,8 @@ final class LivePull_Schema {
 	}
 
 	/**
-	 * Remove rows that have the same key as any of these rows, so writing them again (a page
-	 * repeated after a timeout) replaces them instead of failing with "Duplicate entry".
+	 * Delete rows with the same key as these, so a repeated page doesn't fail with "Duplicate
+	 * entry".
 	 *
 	 * @param string   $table Table.
 	 * @param string[] $keys  Primary key columns.
@@ -318,14 +393,22 @@ final class LivePull_Schema {
 			// $sql is placeholders only (%i, %s); every name and value is in the arguments.
 			$ok = $wpdb->query( $wpdb->prepare( $sql, $args ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 			if ( false === $ok ) {
-				return new WP_Error( 'livepull_insert', 'Writing ' . $table . ' failed: ' . $wpdb->last_error );
+				return new WP_Error(
+					'livepull_insert',
+					sprintf(
+						/* translators: 1: table name, 2: database error */
+						__( 'Writing %1$s failed: %2$s', 'livepull' ),
+						$table,
+						$wpdb->last_error
+					)
+				);
 			}
 		}
 		return true;
 	}
 
 	/**
-	 * Add rows to $table. Each value is a %s placeholder (NULL stays NULL), sent in batches.
+	 * Insert rows in batches.
 	 *
 	 * @param string[] $cols Column names.
 	 * @param array[]  $rows Lists of values in column order.
@@ -350,7 +433,15 @@ final class LivePull_Schema {
 			$tuples = array();
 			$args   = array();
 			$size   = 0;
-			return false === $ok ? new WP_Error( 'livepull_insert', 'Writing ' . $table . ' failed: ' . $wpdb->last_error ) : true;
+			return false === $ok ? new WP_Error(
+				'livepull_insert',
+				sprintf(
+					/* translators: 1: table name, 2: database error */
+					__( 'Writing %1$s failed: %2$s', 'livepull' ),
+					$table,
+					$wpdb->last_error
+				)
+			) : true;
 		};
 		foreach ( $rows as $row ) {
 			$marks = array();
@@ -375,7 +466,7 @@ final class LivePull_Schema {
 	}
 
 	/**
-	 * Switch tables in one statement: array( from => to, … ), all at the same instant.
+	 * Rename several tables in one statement, as array( from => to ).
 	 *
 	 * @return true|WP_Error
 	 */

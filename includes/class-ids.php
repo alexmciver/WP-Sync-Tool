@@ -1,22 +1,14 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-// LivePull's job is moving content between databases, so it reads and writes tables directly
-// (always through $wpdb with prepared values). Results are never cached on purpose: each read
-// must see the database as it is right now.
+// Direct queries on purpose, and nothing here should be cached.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
 /**
- * Stable cross-site IDs.
+ * Sync IDs: the same 32-character ID for an item on both sites, stored as meta.
  *
- * Database IDs clash between sites (post 512 locally is not post 512 on live), so every
- * post, attachment and term gets a 32-character sync ID stored as meta.
- *
- * For content that existed when the database was cloned, the ID is derived from data
- * that is identical on both copies (original ID + type + creation date), so live and
- * local independently arrive at the same value without talking to each other.
- * Content created later gets its own value, which is unique in practice because it
- * includes the creation timestamp.
+ * Database IDs don't match between sites. The sync ID is a hash of the original ID, type
+ * and creation date, which are the same on both copies, so each site works it out alone.
  */
 final class LivePull_Ids {
 
@@ -90,8 +82,7 @@ final class LivePull_Ids {
 	}
 
 	/**
-	 * Stamp every post and term that has no sync ID yet, in bulk SQL, and fix any
-	 * duplicates (e.g. from "Duplicate Post" plugins copying all meta).
+	 * Add missing sync IDs in bulk and fix duplicates (post duplicator plugins copy all meta).
 	 *
 	 * @return array{posts:int,terms:int,dupes:int}
 	 */
@@ -193,11 +184,20 @@ final class LivePull_Ids {
 	public static function map( $kind ) {
 		global $wpdb;
 		if ( 'post' === $kind ) {
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT meta_value AS sid, post_id AS id FROM {$wpdb->postmeta} WHERE meta_key = %s", LivePull_Config::META_KEY ) );
+			$rows = $wpdb->get_results(
+				$wpdb->prepare( "SELECT meta_value AS sid, post_id AS id FROM {$wpdb->postmeta} WHERE meta_key = %s",
+				LivePull_Config::META_KEY )
+			);
 		} elseif ( 'comment' === $kind ) {
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT meta_value AS sid, comment_id AS id FROM {$wpdb->commentmeta} WHERE meta_key = %s", LivePull_Config::META_KEY ) );
+			$rows = $wpdb->get_results(
+				$wpdb->prepare( "SELECT meta_value AS sid, comment_id AS id FROM {$wpdb->commentmeta} WHERE meta_key = %s",
+				LivePull_Config::META_KEY )
+			);
 		} else {
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT meta_value AS sid, term_id AS id FROM {$wpdb->termmeta} WHERE meta_key = %s", LivePull_Config::META_KEY ) );
+			$rows = $wpdb->get_results(
+				$wpdb->prepare( "SELECT meta_value AS sid, term_id AS id FROM {$wpdb->termmeta} WHERE meta_key = %s",
+				LivePull_Config::META_KEY )
+			);
 		}
 		$map = array();
 		foreach ( $rows as $r ) {

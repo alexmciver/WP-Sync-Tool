@@ -1,18 +1,10 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-// LivePull's job is moving content between databases, so it reads and writes tables directly
-// (always through $wpdb with prepared values). Results are never cached on purpose: each read
-// must see the database as it is right now.
+// Direct queries on purpose, and nothing here should be cached.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
-/**
- * Database backup before a pull.
- *
- * Each backup holds the tables a pull can change (or every table, before Copy everything) as
- * data: each table's structure (see LivePull_Schema) followed by its rows, one JSON line at a
- * time. Restoring rebuilds the tables from that data with prepared queries only.
- */
+/** Database backups: each table's structure, then its rows as JSON lines, gzipped. */
 final class LivePull_Backup {
 
 	const KEEP      = 10;
@@ -21,12 +13,7 @@ final class LivePull_Backup {
 	/** Format marker on the first data line. */
 	const FORMAT = 'livepull-backup-1';
 
-	/**
-	 * Where backups live: a protected LivePull folder in uploads (deny rules for Apache,
-	 * LiteSpeed and IIS, an index file, and an unguessable folder and file name for servers
-	 * that ignore deny rules). Backups are data files (gzip-compressed JSON lines), never
-	 * code. Can be moved with define( 'LIVEPULL_BACKUP_DIR', '/path' ).
-	 */
+	/** Backups go in a hidden folder in uploads with deny rules, or LIVEPULL_BACKUP_DIR. */
 	public static function dir() {
 		static $dir = null;
 		if ( null !== $dir ) {
@@ -44,19 +31,21 @@ final class LivePull_Backup {
 		return $dir;
 	}
 
-	/** Are backups in the uploads folder (rather than a folder chosen in wp-config.php)? */
+	/** False when LIVEPULL_BACKUP_DIR points somewhere else. */
 	public static function in_web_root() {
-		return ! ( defined( 'LIVEPULL_BACKUP_DIR' ) && LIVEPULL_BACKUP_DIR && wp_normalize_path( self::dir() ) === wp_normalize_path( untrailingslashit( LIVEPULL_BACKUP_DIR ) ) );
+		return ! ( defined( 'LIVEPULL_BACKUP_DIR' )
+			&& LIVEPULL_BACKUP_DIR
+			&& wp_normalize_path( self::dir() ) === wp_normalize_path( untrailingslashit( LIVEPULL_BACKUP_DIR ) ) );
 	}
 
-	/** Deny web access (Apache, LiteSpeed, IIS); harmless where the folder isn't web-reachable. */
+	/** Deny rules for Apache, LiteSpeed and IIS. */
 	public static function protect( $dir ) {
 		$files = array(
 			'.htaccess'  => "Require all denied\nDeny from all\n",
 			'web.config' => "<?xml version=\"1.0\"?>\n<configuration><system.webServer><authorization><deny users=\"*\" /></authorization></system.webServer></configuration>\n",
 			'index.html' => '',
 		);
-		// 1.3.0/1.3.1 also wrote an index.php here; LivePull writes no PHP files any more.
+		// Left over from 1.3.0/1.3.1.
 		if ( is_file( $dir . '/index.php' ) && "<?php // Silence.\n" === @file_get_contents( $dir . '/index.php' ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			wp_delete_file( $dir . '/index.php' );
 		}
@@ -76,20 +65,28 @@ final class LivePull_Backup {
 		return function_exists( 'gzopen' ) ? $base . '.gz' : $base;
 	}
 
-	/** Backup file names. ".lpb.php" files are from 1.3.0/1.3.1: still listed and restorable. */
+	/** ".lpb.php" is from 1.3.0/1.3.1. Still restorable. */
 	const NAME_RE = '/^pre-(pull|copy)-(\d{8})-(\d{6})-([a-f0-9]{16})\.lpb(\.gz|\.php)?$/';
 
 	/** @return string|WP_Error Backup file path. */
 	public static function create( $full = false, $keep = '' ) {
 		$dir = self::dir();
 
-		// Don't fill the disk: need room for about twice the last backup (it's written, then
-		// an old one is removed), plus a margin.
+		// Need room for about two backups, as the old one goes after the new one is written.
 		$last = self::all();
 		$need = ( $last ? 2 * (int) $last[0]['size'] : 0 ) + 50 * MB_IN_BYTES;
 		$free = function_exists( 'disk_free_space' ) ? @disk_free_space( $dir ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- disabled on some hosts.
 		if ( false !== $free && $free < $need ) {
-			return new WP_Error( 'livepull_disk', sprintf( 'Not enough free disk space for a backup (%1$s free, about %2$s needed), so nothing was changed. Free up space or delete old backups in %3$s.', size_format( $free ), size_format( $need ), $dir ) );
+			return new WP_Error(
+				'livepull_disk',
+				sprintf(
+					/* translators: 1: free space, 2: space needed, 3: folder */
+					__( 'Not enough free disk space for a backup (%1$s free, about %2$s needed), so nothing was changed. Free up space or delete old backups in %3$s.', 'livepull' ),
+					size_format( $free ),
+					size_format( $need ),
+					$dir
+				)
+			);
 		}
 
 		$st = self::chunk_start( $full );
@@ -113,8 +110,19 @@ final class LivePull_Backup {
 				return 0 !== strpos( $n, 'lpulltmp_' ) && 0 !== strpos( $n, 'lpullold_' ) && 0 !== strpos( $n, 'lprst_' );
 			} ) );
 		}
-		// Pulls never create or change users, so pull backups leave out users and password hashes.
-		$tables = array( $wpdb->posts, $wpdb->postmeta, $wpdb->terms, $wpdb->termmeta, $wpdb->term_taxonomy, $wpdb->term_relationships, $wpdb->comments, $wpdb->commentmeta, $wpdb->options, LivePull_Config::table() );
+		// Pulls don't touch users, so leave them and their password hashes out.
+		$tables = array(
+			$wpdb->posts,
+			$wpdb->postmeta,
+			$wpdb->terms,
+			$wpdb->termmeta,
+			$wpdb->term_taxonomy,
+			$wpdb->term_relationships,
+			$wpdb->comments,
+			$wpdb->commentmeta,
+			$wpdb->options,
+			LivePull_Config::table(),
+		);
 		if ( function_exists( 'wc_get_attribute_taxonomies' ) ) {
 			$tables[] = $wpdb->prefix . 'woocommerce_attribute_taxonomies';
 			$tables[] = $wpdb->prefix . 'wc_product_meta_lookup';
@@ -124,7 +132,7 @@ final class LivePull_Backup {
 
 	/* ------------------------------------------------ Step by step (large databases) */
 
-	/** Start a backup that can be written a few thousand rows at a time across requests. */
+	/** Start a backup that's written in steps across several requests. */
 	public static function chunk_start( $full = true ) {
 		return array(
 			'file'   => self::dir() . '/' . self::new_name( $full ),
@@ -136,19 +144,22 @@ final class LivePull_Backup {
 		);
 	}
 
-	/**
-	 * Write until $out() says time's up. @return bool|WP_Error true when finished.
-	 * Each call appends to the file (gzip files may hold several members; every reader handles that).
-	 */
+	/** Write until $out() says time's up. Each call appends a new gzip member. */
 	public static function chunk_step( array &$st, callable $out, $prune = true ) {
 		global $wpdb;
 		$gz = '.gz' === substr( $st['file'], -3 );
 		$fh = $gz ? gzopen( $st['file'], 'ab6' ) : fopen( $st['file'], 'ab' ); // phpcs:ignore
 		if ( ! $fh ) {
-			return new WP_Error( 'livepull_backup', 'Could not write backup file in ' . dirname( $st['file'] ) );
+			return new WP_Error(
+				'livepull_backup',
+				sprintf(
+					/* translators: %s: folder */
+					__( 'Could not write backup file in %s', 'livepull' ),
+					dirname( $st['file'] )
+				)
+			);
 		}
-		// Every write is checked: a full disk or write error stops the backup with an error, so
-		// a pull never goes ahead on an incomplete backup.
+		// Check every write. A full disk must stop the pull.
 		$write = function ( $data ) use ( $fh, $gz ) {
 			$json = wp_json_encode( $data );
 			if ( false === $json ) {
@@ -205,10 +216,10 @@ final class LivePull_Backup {
 		}
 		$closed = $gz ? gzclose( $fh ) : fclose( $fh ); // phpcs:ignore
 		if ( ! $error && ! $closed ) {
-			$error = new WP_Error( 'livepull_backup_write', 'Writing the backup file failed (is the disk full?). Nothing was changed.' );
+			$error = new WP_Error( 'livepull_backup_write', __( 'Writing the backup file failed (is the disk full?). Nothing was changed.', 'livepull' ) );
 		}
 		if ( $error ) {
-			wp_delete_file( $st['file'] ); // Never leave an incomplete backup that looks restorable.
+			wp_delete_file( $st['file'] ); // Don't leave half a backup that looks restorable.
 			return $error;
 		}
 		if ( $done && $prune ) {
@@ -218,14 +229,10 @@ final class LivePull_Backup {
 	}
 
 	/**
-	 * Keep the newest backups of each kind separately: KEEP before pulls, KEEP_COPY before
-	 * full copies. Frequent (e.g. hourly scheduled) pulls then never push out the backup
-	 * taken before the last Copy everything.
+	 * Pulls and full copies are counted separately, so hourly pulls don't push out the
+	 * backup from before a copy.
 	 */
-	/**
-	 * Keep the newest backups of each kind. $keep: files that always stay (the backup being
-	 * restored, the one just written), even when several share the same second.
-	 */
+	/** $keep lists files that must stay, even if several share the same second. */
 	private static function prune( $keep = array() ) {
 		$keep = array_map( 'wp_normalize_path', array_filter( (array) $keep ) );
 		foreach ( array( 'pull' => self::KEEP, 'copy' => self::KEEP_COPY ) as $kind => $max ) {
@@ -262,7 +269,7 @@ final class LivePull_Backup {
 		return $out;
 	}
 
-	/** Resolve a backup file name safely (no paths). @return string|null */
+	/** Backup file name to path. No folders allowed. */
 	public static function find( $name ) {
 		$name = basename( (string) $name );
 		if ( ! preg_match( self::NAME_RE, $name ) ) {
@@ -275,12 +282,10 @@ final class LivePull_Backup {
 	const RESTORE = 'lprst_';
 
 	/**
-	 * Put the database back to how it was in a backup (undo a pull).
+	 * Restore a backup.
 	 *
-	 * All or nothing: the backup is loaded into temporary copies of its tables, and only when
-	 * every table has loaded are they switched in, all at the same instant. If anything fails,
-	 * the temporary copies are dropped and this site is exactly as it was.
-	 * Reads line by line, so large backups don't need much memory.
+	 * Everything loads into temporary tables first and is swapped in at the end, so a
+	 * failure leaves the site as it was.
 	 *
 	 * @return true|WP_Error
 	 */
@@ -292,7 +297,14 @@ final class LivePull_Backup {
 		$gz = '.gz' === substr( $file, -3 );
 		$fh = $gz ? gzopen( $file, 'rb' ) : fopen( $file, 'rb' ); // phpcs:ignore
 		if ( ! $fh ) {
-			return new WP_Error( 'livepull_restore', 'Could not open ' . basename( $file ) );
+			return new WP_Error(
+				'livepull_restore',
+				sprintf(
+					/* translators: %s: file name */
+					__( 'Could not open %s', 'livepull' ),
+					basename( $file )
+				)
+			);
 		}
 		$history = LivePull_History::all();
 		self::drop_restore_tables();
@@ -306,7 +318,7 @@ final class LivePull_Backup {
 			if ( false === $line ) {
 				break;
 			}
-			if ( '' === trim( $line ) || 0 === strpos( $line, '<?php' ) ) { // First line of 1.3.0/1.3.1 backups.
+			if ( '' === trim( $line ) || 0 === strpos( $line, '<?php' ) ) { // First line of a 1.3.0/1.3.1 backup.
 				continue;
 			}
 			$data = json_decode( $line, true );
@@ -324,7 +336,9 @@ final class LivePull_Backup {
 			}
 			if ( isset( $data['table'], $data['schema'] ) && is_string( $data['table'] ) && is_array( $data['schema'] ) ) {
 				$real = $data['table'];
-				if ( 0 !== strpos( $real, $wpdb->prefix ) || 0 === strpos( $real, $wpdb->prefix . self::RESTORE ) || ! preg_match( '/^[A-Za-z0-9_$]+$/', $real ) ) {
+				if ( 0 !== strpos( $real, $wpdb->prefix )
+					|| 0 === strpos( $real, $wpdb->prefix . self::RESTORE )
+					|| ! preg_match( '/^[A-Za-z0-9_$]+$/', $real ) ) {
 					$error = 'the backup names a table that doesn\'t belong to this site';
 					break;
 				}
@@ -356,7 +370,7 @@ final class LivePull_Backup {
 		}
 
 		if ( ! $error ) {
-			// Switch every restored table in at once; keep the current ones until that worked.
+			// Swap them all at once, and keep the old tables until that has worked.
 			$renames = array();
 			$olds    = array();
 			foreach ( $tables as $real => $new ) {
@@ -383,20 +397,26 @@ final class LivePull_Backup {
 		}
 		wp_cache_flush();
 		if ( $error ) {
-			return new WP_Error( 'livepull_restore', 'Restore stopped, so nothing was changed: ' . $error );
+			return new WP_Error(
+				'livepull_restore',
+				sprintf(
+					/* translators: %s: error message */
+					__( 'Restore stopped, so nothing was changed: %s', 'livepull' ),
+					$error
+				)
+			);
 		}
-		// Backups are taken at the start of a pull, so they contain that pull's lock. Nothing
-		// restored is running: clear it.
+		// The backup was taken mid-pull, so it has that pull's lock in it.
 		delete_transient( 'livepull_lock' );
 		$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", LivePull_Puller::LOCK ) );
 		wp_cache_delete( LivePull_Puller::LOCK, 'options' );
-		// The history describes this site's past, so it isn't wound back with the database.
+		// History isn't wound back with the rest.
 		update_option( LivePull_History::OPTION, $history, false );
 		LivePull_History::add( 'restore', array(), array( 'note' => basename( $file ) ) );
 		return true;
 	}
 
-	/** Temporary name for a table being restored (or for the table it replaces). */
+	/** Temporary name for a table being restored or replaced. */
 	private static function restore_name( $table, $kind = 'new' ) {
 		global $wpdb;
 		$rest = substr( $table, strlen( $wpdb->prefix ) );

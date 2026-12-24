@@ -2,20 +2,16 @@
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Finds and rewrites places where content refers to other content by database ID
- * (featured images, galleries, ACF image fields, Gutenberg image blocks, ...).
+ * Finds IDs inside content (featured images, galleries, ACF fields, blocks) and rewrites
+ * them for the other site.
  *
- * Because IDs differ between sites, the exporter sends a map of every referenced
- * remote ID to its sync ID, and the importer rewrites each reference to the local ID.
- *
- * Works on any site out of the box for core WordPress, Gutenberg, the [gallery]
- * shortcode, WooCommerce, ACF, Divi galleries and Elementor. Anything else can be
- * added with the filters documented below.
+ * Handles core, Gutenberg, WooCommerce, ACF, Divi and Elementor. See the filters below
+ * for anything else.
  */
 final class LivePull_Refs {
 
 	/**
-	 * Meta keys whose values hold IDs. Returns [ meta_key => 'post'|'term' ].
+	 * Meta keys that hold IDs, as [ meta_key => 'post'|'term' ].
 	 *
 	 * @param array  $meta        Raw meta array as returned by get_post_meta( $id ) / get_term_meta( $id ).
 	 * @param string $object_type 'post' or 'term'.
@@ -70,8 +66,7 @@ final class LivePull_Refs {
 			}
 		}
 
-		// ACF: every value "foo" has a sibling "_foo" holding its field key. Works for
-		// repeaters/flexible content too (e.g. "rows_0_image" + "_rows_0_image").
+		// ACF stores the field key for "foo" in "_foo", repeaters included.
 		if ( function_exists( 'acf_get_field' ) ) {
 			foreach ( $meta as $k => $values ) {
 				if ( '' === $k || '_' === $k[0] || ! isset( $meta[ '_' . $k ][0] ) ) {
@@ -145,7 +140,7 @@ final class LivePull_Refs {
 	}
 
 	/**
-	 * Rewrite IDs inside a meta value, keeping its shape.
+	 * Rewrite the IDs in a meta value.
 	 *
 	 * @param callable $map function( int $id ): int
 	 */
@@ -176,8 +171,7 @@ final class LivePull_Refs {
 	/* ------------------------------------------------------------- Content */
 
 	/**
-	 * Walk every ID reference inside a block of content (post_content or builder data)
-	 * and let $cb replace it. $cb receives ( 'post'|'term', int $id ) and returns the new ID.
+	 * Find every ID in some content and replace it with whatever $cb returns.
 	 *
 	 * @param string $field 'post_content', 'post_excerpt' or a meta key.
 	 */
@@ -200,8 +194,7 @@ final class LivePull_Refs {
 				$content
 			);
 
-			// Forms and templates by ID: [contact-form-7 id="12"], [wpforms id="12"],
-			// [elementor-template id="12"], [fl_builder_insert_layout id="12"].
+			// Forms and templates, e.g. [contact-form-7 id="12"].
 			$content = preg_replace_callback(
 				'/(\[(?:contact-form-7|wpforms|elementor-template|fl_builder_insert_layout)\b[^\]]*?\bid=["\']?)(\d+)/',
 				function ( $m ) use ( $cb ) {
@@ -281,20 +274,23 @@ final class LivePull_Refs {
 					// Third-party blocks (Spectra, Kadence, GenerateBlocks, Divi 5, ACF blocks…): generic rules.
 					$before = $attrs;
 					$attrs  = self::walk_structure( $attrs, $cb, $m[1], $changed );
-					// Media blocks that keep only the attachment ID as an attribute (the URL lives in
-					// the HTML, or under htmlAttributes), so the generic "id next to a url" rule misses
-					// them. Mapped only when the generic rules left the value alone (never twice).
+					// These blocks only have the attachment ID, so the "id next to a url" rule misses them.
+					// Skipped if a rule above already changed it.
 					$media = array(
 						'kadence/image'        => 'id',
 						'generateblocks/media' => 'mediaId',
 					);
-					if ( isset( $media[ $m[1] ], $attrs[ $media[ $m[1] ] ] ) && is_numeric( $attrs[ $media[ $m[1] ] ] ) && $attrs[ $media[ $m[1] ] ] === $before[ $media[ $m[1] ] ] ) {
+					if ( isset( $media[ $m[1] ], $attrs[ $media[ $m[1] ] ] )
+						&& is_numeric( $attrs[ $media[ $m[1] ] ] )
+						&& $attrs[ $media[ $m[1] ] ] === $before[ $media[ $m[1] ] ] ) {
 						$old                      = $attrs[ $media[ $m[1] ] ];
 						$new                      = (int) $cb( 'post', (int) $old );
 						$attrs[ $media[ $m[1] ] ] = is_string( $old ) ? (string) $new : $new;
 						$changed                  = $changed || (string) $new !== (string) $old;
 					}
-					return $changed ? '<!-- wp:' . $m[1] . ' ' . serialize_block_attributes( $attrs ) . ' ' . ( isset( $m[3] ) ? $m[3] : '' ) . '-->' : $m[0];
+					return $changed
+						? '<!-- wp:' . $m[1] . ' ' . serialize_block_attributes( $attrs ) . ' ' . ( isset( $m[3] ) ? $m[3] : '' ) . '-->'
+						: $m[0];
 				}
 				if ( empty( $attr_map[ $name ] ) ) {
 					return $m[0];
@@ -321,10 +317,7 @@ final class LivePull_Refs {
 		);
 	}
 
-	/**
-	 * A builder's stored data: JSON text, serialized array/objects (already unserialized), or
-	 * HTML. Returns the same shape with IDs re-pointed.
-	 */
+	/** Same for builder data: JSON, arrays or HTML. */
 	public static function walk_value( $value, callable $cb, $field = '' ) {
 		if ( is_string( $value ) ) {
 			$t = ltrim( $value );
@@ -355,18 +348,19 @@ final class LivePull_Refs {
 
 	/** Does this look like a media file URL? */
 	private static function is_media_url( $u ) {
-		return is_string( $u ) && '' !== $u && ( false !== strpos( $u, '/uploads/' ) || preg_match( '/\.(jpe?g|png|gif|webp|avif|svg|bmp|tiff?|ico|heic|mp4|m4v|mov|webm|ogv|mp3|m4a|wav|ogg|pdf|docx?|xlsx?|pptx?|zip)(\?|#|$)/i', $u ) );
+		return is_string( $u )
+			&& '' !== $u
+			&& ( false !== strpos( $u, '/uploads/' )
+				|| preg_match( '/\.(jpe?g|png|gif|webp|avif|svg|bmp|tiff?|ico|heic|mp4|m4v|mov|webm|ogv|mp3|m4a|wav|ogg|pdf|docx?|xlsx?|pptx?|zip)(\?|#|$)/i', $u ) );
 	}
 
 	/**
-	 * Generic rules for media IDs stored by page builders, applied anywhere in a structure:
-	 *  - an "id" next to a media "url"/"src" (Elementor, Spectra, Kadence, Divi 5, Bricks…)
-	 *    or next to "image": {"url"} (GenerateBlocks)
-	 *  - "fooID"/"fooId"/"foo_id" next to "foo"/"fooUrl"/"foo_url" holding a media URL (Kadence, GenerateBlocks)
-	 *  - "foo" next to "foo_src" (Beaver Builder)
-	 *  - ID lists: "ids", "gallery_ids", "galleryIds", "images_ids" (Kadence, Divi 5…)
-	 *  - SiteOrigin widget/row image keys inside panels_data
-	 * Media IDs are always attachments ('post').
+	 * Find media IDs in page builder data:
+	 * - "id" next to "url" or "src" (Elementor, Spectra, Kadence, Divi 5, Bricks)
+	 * - "fooId" or "foo_id" next to "foo" or "fooUrl" (Kadence, GenerateBlocks)
+	 * - "foo" next to "foo_src" (Beaver Builder)
+	 * - lists such as "ids" and "galleryIds"
+	 * - SiteOrigin image keys in panels_data
 	 */
 	public static function walk_structure( $node, callable $cb, $field, &$changed ) {
 		$is_obj = $node instanceof stdClass;
@@ -395,16 +389,22 @@ final class LivePull_Refs {
 			if ( $numeric ) {
 				$hit = false;
 				if ( 'id' === $k ) {
-					$img = isset( $arr['image'] ) ? ( is_array( $arr['image'] ) ? $arr['image'] : ( $arr['image'] instanceof stdClass ? get_object_vars( $arr['image'] ) : array() ) ) : array();
-					$hit = self::is_media_url( $url_of( 'url' ) ) || self::is_media_url( $url_of( 'src' ) ) || ( isset( $img['url'] ) && self::is_media_url( $img['url'] ) );
+					$img = isset( $arr['image'] )
+						? ( is_array( $arr['image'] ) ? $arr['image'] : ( $arr['image'] instanceof stdClass ? get_object_vars( $arr['image'] ) : array() ) )
+						: array();
+					$hit = self::is_media_url( $url_of( 'url' ) ) || self::is_media_url( $url_of( 'src' ) ) || ( isset( $img['url'] )
+						&& self::is_media_url( $img['url'] ) );
 				} elseif ( preg_match( '/^(.+?)(ID|Id|_id)$/', $k, $mm ) ) {
 					$base = $mm[1];
-					$hit  = self::is_media_url( $url_of( $base ) ) || self::is_media_url( $url_of( $base . 'Url' ) ) || self::is_media_url( $url_of( $base . 'URL' ) ) || self::is_media_url( $url_of( $base . '_url' ) ) || ( 'attachment' === $base && self::is_media_url( $url_of( 'url' ) ) );
+					$hit  = self::is_media_url( $url_of( $base ) ) || self::is_media_url( $url_of( $base . 'Url' ) ) || self::is_media_url( $url_of( $base . 'URL' ) ) || self::is_media_url( $url_of( $base . '_url' ) ) || ( 'attachment' === $base
+						&& self::is_media_url( $url_of( 'url' ) ) );
 				}
 				if ( ! $hit && self::is_media_url( $url_of( $k . '_src' ) ) ) {
 					$hit = true; // Beaver Builder: photo + photo_src.
 				}
-				if ( ! $hit && $siteorigin && in_array( $k, array( 'image', 'attachment_id', 'image_id', 'background_image_attachment', 'image_fallback_id', 'icon_image' ), true ) ) {
+				if ( ! $hit
+					&& $siteorigin
+					&& in_array( $k, array( 'image', 'attachment_id', 'image_id', 'background_image_attachment', 'image_fallback_id', 'icon_image' ), true ) ) {
 					$hit = true;
 				}
 				if ( ! $hit && 'template_id' === $k && '_elementor_data' === $field ) {
@@ -415,7 +415,8 @@ final class LivePull_Refs {
 					continue;
 				}
 			}
-			if ( in_array( $k, array( 'ids', 'gallery_ids', 'galleryIds', 'images_ids', 'imageIds', 'image_ids' ), true ) && ( is_array( $v ) || $v instanceof stdClass || ( is_string( $v ) && preg_match( '/^\d+(\s*,\s*\d+)*$/', $v ) ) ) ) {
+			if ( in_array( $k, array( 'ids', 'gallery_ids', 'galleryIds', 'images_ids', 'imageIds', 'image_ids' ), true )
+				&& ( is_array( $v ) || $v instanceof stdClass || ( is_string( $v ) && preg_match( '/^\d+(\s*,\s*\d+)*$/', $v ) ) ) ) {
 				$arr[ $k ] = $map( $v instanceof stdClass ? get_object_vars( $v ) : $v );
 				if ( $v instanceof stdClass ) {
 					$arr[ $k ] = (object) $arr[ $k ];

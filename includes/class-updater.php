@@ -2,19 +2,9 @@
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Updates from GitHub Releases, so LivePull updates like any other plugin
- * (Plugins screen, Dashboard → Updates, and WordPress auto-updates).
+ * Updates from GitHub releases.
  *
- * Each release on github.com/alexmciver/WP-Sync-Tool carries a livepull.zip asset,
- * built automatically by the repo's GitHub Action when the version number changes.
- *
- * By default an update is announced (LivePull, Plugins, Dashboard → Updates) and
- * installed when you click "Update now". WordPress's own "Enable auto-updates" link on the
- * Plugins screen still works if you want it hands-off for a particular site.
- *
- * wp-config options:
- *   LIVEPULL_AUTO_UPDATE      true = always install updates automatically.
- *   LIVEPULL_DISABLE_UPDATER  true = never contact GitHub.
+ * LIVEPULL_AUTO_UPDATE always installs them. LIVEPULL_DISABLE_UPDATER never checks.
  */
 final class LivePull_Updater {
 
@@ -24,9 +14,8 @@ final class LivePull_Updater {
 	const CACHE_TTL = 6 * HOUR_IN_SECONDS;
 
 	/**
-	 * Public half of the key every release is signed with (Ed25519). The private half is only
-	 * in the repository's release workflow, so a zip swapped on GitHub, or a checksum file
-	 * changed to match it, still can't pass: only a signed release installs.
+	 * Public key for release signatures (Ed25519). The private key is only in the release
+	 * workflow.
 	 */
 	const SIGNING_KEY = 'GJk5DaV16w4hlMIqonLL7nZGp5ckU9eoZSyFSSPXfUQ=';
 
@@ -77,14 +66,16 @@ final class LivePull_Updater {
 		return (string) get_option( 'livepull_update_error', '' );
 	}
 
-	/**
-	 * "Tested up to", "Requires at least" and "Requires PHP" from the release's readme.txt,
-	 * so WordPress can show whether the update is compatible (otherwise it says "Not tested").
-	 */
+	/** Version headers from the release's readme.txt. Without them WordPress says "Not tested". */
 	private static function readme_headers( $version ) {
 		$out = array( 'tested' => '', 'requires' => '', 'requires_php' => '7.4' );
-		$res = wp_remote_get( 'https://raw.githubusercontent.com/' . self::REPO . '/v' . rawurlencode( $version ) . '/readme.txt', array( 'timeout' => 10, 'headers' => array( 'User-Agent' => 'LivePull-Updater', 'Range' => 'bytes=0-2047' ) ) );
-		$txt = is_wp_error( $res ) || ! in_array( (int) wp_remote_retrieve_response_code( $res ), array( 200, 206 ), true ) ? '' : substr( (string) wp_remote_retrieve_body( $res ), 0, 2048 );
+		$res = wp_remote_get(
+			'https://raw.githubusercontent.com/' . self::REPO . '/v' . rawurlencode( $version ) . '/readme.txt',
+			array( 'timeout' => 10, 'headers' => array( 'User-Agent' => 'LivePull-Updater', 'Range' => 'bytes=0-2047' ) )
+		);
+		$txt = is_wp_error( $res ) || ! in_array( (int) wp_remote_retrieve_response_code( $res ), array( 200, 206 ), true )
+			? ''
+			: substr( (string) wp_remote_retrieve_body( $res ), 0, 2048 );
 		foreach ( array( 'tested' => 'Tested up to', 'requires' => 'Requires at least', 'requires_php' => 'Requires PHP' ) as $k => $label ) {
 			if ( preg_match( '/^' . preg_quote( $label, '/' ) . ':\s*([0-9][0-9.]*)\s*$/mi', $txt, $m ) ) {
 				$out[ $k ] = $m[1];
@@ -93,17 +84,16 @@ final class LivePull_Updater {
 		return $out;
 	}
 
-	/**
-	 * WordPress compares "Tested up to" with its full version, and WordPress.org reports the
-	 * newest minor release of the tested branch. Do the same: tested with 7.1 means 7.1.x.
-	 */
+	/** WordPress compares the full version, so "7.1" has to become the latest 7.1.x. */
 	public static function tested_for_wp( $tested, $wp ) {
 		$tested = (string) $tested;
 		if ( '' === $tested ) {
 			return '';
 		}
 		$branch = implode( '.', array_slice( explode( '.', (string) $wp ), 0, 2 ) );
-		return $branch === implode( '.', array_slice( explode( '.', $tested ), 0, 2 ) ) && version_compare( $wp, $tested, '>' ) ? (string) $wp : $tested;
+		return $branch === implode( '.', array_slice( explode( '.', $tested ), 0, 2 ) ) && version_compare( $wp, $tested, '>' )
+			? (string) $wp
+			: $tested;
 	}
 
 	private static function from_api( array &$errors ) {
@@ -145,7 +135,10 @@ final class LivePull_Updater {
 
 	/** github.com/<repo>/releases/latest redirects to …/releases/tag/vX.Y.Z. */
 	private static function from_redirect( array &$errors ) {
-		$res = wp_remote_head( 'https://github.com/' . self::REPO . '/releases/latest', array( 'timeout' => 15, 'redirection' => 0, 'headers' => array( 'User-Agent' => 'LivePull-Updater' ) ) );
+		$res = wp_remote_head(
+			'https://github.com/' . self::REPO . '/releases/latest',
+			array( 'timeout' => 15, 'redirection' => 0, 'headers' => array( 'User-Agent' => 'LivePull-Updater' ) )
+		);
 		if ( is_wp_error( $res ) ) {
 			$errors[] = 'github.com: ' . $res->get_error_message();
 			return null;
@@ -228,10 +221,7 @@ final class LivePull_Updater {
 		);
 	}
 
-	/**
-	 * Release notes for the "View details" window: just the "What's new" part (the download
-	 * guide at the top is for the GitHub page), with simple headings, bullets and bold.
-	 */
+	/** The "What's new" part of the release notes, for the details window. */
 	public static function notes_html( $md ) {
 		$md  = str_replace( "\r\n", "\n", (string) $md );
 		$pos = stripos( $md, "### What's new" );
@@ -276,7 +266,7 @@ final class LivePull_Updater {
 		if ( $wp_filesystem && $wp_filesystem->move( $source, $wanted, true ) ) {
 			return $wanted;
 		}
-		return new WP_Error( 'livepull_update_folder', 'Could not prepare the LivePull update folder.' );
+		return new WP_Error( 'livepull_update_folder', __( 'Could not prepare the LivePull update folder.', 'livepull' ) );
 	}
 
 	/** Manual by default; LIVEPULL_AUTO_UPDATE forces automatic. Otherwise WordPress's per-plugin toggle decides. */
@@ -288,22 +278,22 @@ final class LivePull_Updater {
 	}
 
 	/**
-	 * Only ever install livepull.zip from a release of this repository, over HTTPS.
-	 * (GitHub then redirects the download to its file servers.) The planned new name of
-	 * the repository is allowed too, so updates keep working after it's renamed.
+	 * Only livepull.zip from this repo, over https. The new repo name is allowed too, ready
+	 * for a rename.
 	 */
 	public static function trusted_package( $url ) {
 		$url   = (string) $url;
 		$repos = array_map( 'preg_quote', array( self::REPO, 'alexmciver/LivePull' ) );
 		return 'https' === wp_parse_url( $url, PHP_URL_SCHEME )
 			&& 'github.com' === strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) )
-			&& (bool) preg_match( '#^/(' . implode( '|', $repos ) . ')/releases/download/v?[0-9][0-9A-Za-z.\-]*/livepull\.zip$#i', (string) wp_parse_url( $url, PHP_URL_PATH ) );
+			&& (bool) preg_match(
+				'#^/(' . implode( '|', $repos ) . ')/releases/download/v?[0-9][0-9A-Za-z.\-]*/livepull\.zip$#i',
+				(string) wp_parse_url( $url, PHP_URL_PATH )
+			);
 	}
 
 	/**
-	 * Download a LivePull update ourselves and check it against the SHA-256 checksum published
-	 * with the release. A download that doesn't match (corrupted, or swapped on the way) is
-	 * refused, and so is a release without a checksum.
+	 * Download our update and check its checksum and signature.
 	 *
 	 * @return mixed false to let WordPress download other packages; a file path or WP_Error for ours.
 	 */
@@ -312,11 +302,19 @@ final class LivePull_Updater {
 			return $reply;
 		}
 		if ( ! self::trusted_package( $package ) ) {
-			return new WP_Error( 'livepull_untrusted', 'LivePull updates are only installed from GitHub over HTTPS.' );
+			return new WP_Error( 'livepull_untrusted', __( 'LivePull updates are only installed from GitHub over HTTPS.', 'livepull' ) );
 		}
-		$sum = wp_remote_get( $package . '.sha256', array( 'timeout' => 20, 'redirection' => 5, 'headers' => array( 'User-Agent' => 'LivePull-Updater' ) ) );
-		if ( is_wp_error( $sum ) || 200 !== (int) wp_remote_retrieve_response_code( $sum ) || ! preg_match( '/^([a-f0-9]{64})\b/i', trim( wp_remote_retrieve_body( $sum ) ), $m ) ) {
-			return new WP_Error( 'livepull_checksum', 'Could not get the checksum for this LivePull release, so the update was not installed. Try again later, or download livepull.zip from GitHub and upload it.' );
+		$sum = wp_remote_get(
+			$package . '.sha256',
+			array( 'timeout' => 20, 'redirection' => 5, 'headers' => array( 'User-Agent' => 'LivePull-Updater' ) )
+		);
+		if ( is_wp_error( $sum )
+			|| 200 !== (int) wp_remote_retrieve_response_code( $sum )
+			|| ! preg_match( '/^([a-f0-9]{64})\b/i', trim( wp_remote_retrieve_body( $sum ) ), $m ) ) {
+			return new WP_Error(
+				'livepull_checksum',
+				__( 'Could not get the checksum for this LivePull release, so the update was not installed. Try again later, or download livepull.zip from GitHub and upload it.', 'livepull' )
+			);
 		}
 		if ( ! function_exists( 'download_url' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/file.php';
@@ -327,7 +325,10 @@ final class LivePull_Updater {
 		}
 		if ( ! hash_equals( strtolower( $m[1] ), (string) hash_file( 'sha256', $file ) ) ) {
 			wp_delete_file( $file );
-			return new WP_Error( 'livepull_checksum', 'The downloaded LivePull update didn\'t match its published checksum, so it was not installed.' );
+			return new WP_Error(
+				'livepull_checksum',
+				__( 'The downloaded LivePull update didn\'t match its published checksum, so it was not installed.', 'livepull' )
+			);
 		}
 		$signed = self::signed( $package, $file );
 		if ( ! is_wp_error( $signed ) ) {
@@ -341,16 +342,22 @@ final class LivePull_Updater {
 	}
 
 	/**
-	 * Check the release's signature (livepull.zip.sig) against the key built into this copy.
+	 * Check the signature against SIGNING_KEY.
 	 *
 	 * @return true|WP_Error
 	 */
 	public static function signed( $package, $file ) {
-		$fail = new WP_Error( 'livepull_signature', 'This LivePull update isn\'t signed by its developer, so it was not installed. Download livepull.zip from GitHub and upload it if you trust it.' );
+		$fail = new WP_Error(
+			'livepull_signature',
+			__( 'This LivePull update isn\'t signed by its developer, so it was not installed. Download livepull.zip from GitHub and upload it if you trust it.', 'livepull' )
+		);
 		if ( ! function_exists( 'sodium_crypto_sign_verify_detached' ) ) {
 			return $fail;
 		}
-		$res = wp_remote_get( $package . '.sig', array( 'timeout' => 20, 'redirection' => 5, 'headers' => array( 'User-Agent' => 'LivePull-Updater' ) ) );
+		$res = wp_remote_get(
+			$package . '.sig',
+			array( 'timeout' => 20, 'redirection' => 5, 'headers' => array( 'User-Agent' => 'LivePull-Updater' ) )
+		);
 		if ( is_wp_error( $res ) || 200 !== (int) wp_remote_retrieve_response_code( $res ) ) {
 			return $fail;
 		}
@@ -358,19 +365,20 @@ final class LivePull_Updater {
 	}
 
 	/**
-	 * The signature proves a zip is a genuine release, but not which one. So the version
-	 * inside the zip must be the release it was offered as, and newer than this copy:
-	 * an old signed release can't be passed off as an update.
+	 * An old release has a valid signature too, so check the version inside the zip is the one
+	 * offered and newer than this.
 	 *
 	 * @return true|WP_Error
 	 */
 	public static function version_ok( $package, $file, $installed = null ) {
-		$fail = new WP_Error( 'livepull_version', 'This LivePull download isn\'t the version it claimed to be, so it was not installed.' );
+		$fail = new WP_Error( 'livepull_version', __( 'This LivePull download isn\'t the version it claimed to be, so it was not installed.', 'livepull' ) );
 		if ( ! preg_match( '#/releases/download/v?([0-9][0-9A-Za-z.\-]*)/livepull\.zip$#', (string) $package, $m ) ) {
 			return $fail;
 		}
 		$inside = self::zip_version( $file );
-		if ( ! $inside || $inside !== $m[1] || ! version_compare( $inside, null === $installed ? LivePull_Config::VERSION : (string) $installed, '>' ) ) {
+		if ( ! $inside
+			|| $inside !== $m[1]
+			|| ! version_compare( $inside, null === $installed ? LivePull_Config::VERSION : (string) $installed, '>' ) ) {
 			return $fail;
 		}
 		return true;
@@ -396,10 +404,7 @@ final class LivePull_Updater {
 		return preg_match( '/^[ \t\/*#@]*Version:\s*([0-9][0-9A-Za-z.\-]*)/mi', substr( $php, 0, 8192 ), $m ) ? $m[1] : '';
 	}
 
-	/**
-	 * True when $sig (base64) is a valid signature of $data by SIGNING_KEY. $key (base64) is
-	 * only for tests; updates are always checked against SIGNING_KEY.
-	 */
+	/** Verify a signature. $key is only for tests. */
 	public static function signature_ok( $sig, $data, $key = null ) {
 		$sig = base64_decode( (string) $sig, true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- signature encoding.
 		$key = base64_decode( null === $key ? self::SIGNING_KEY : (string) $key, true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- key encoding.
@@ -419,7 +424,9 @@ final class LivePull_Updater {
 			return null; // Must-use install or updater disabled.
 		}
 		$r = self::release( $force );
-		return ( $r && $r['package'] && self::trusted_package( $r['package'] ) && version_compare( $r['version'], LivePull_Config::VERSION, '>' ) ) ? $r : null;
+		return ( $r && $r['package'] && self::trusted_package( $r['package'] ) && version_compare( $r['version'], LivePull_Config::VERSION, '>' ) )
+			? $r
+			: null;
 	}
 
 	/** Link that runs WordPress's normal plugin updater for LivePull. */
@@ -446,7 +453,10 @@ final class LivePull_Updater {
 	/** "Check for updates" link next to the LivePull screen title. */
 	public static function title_action() {
 		if ( has_filter( 'pre_set_site_transient_update_plugins', array( __CLASS__, 'inject' ) ) ) {
-			printf( '<a class="page-title-action" href="%s">Check for updates</a>', esc_url( wp_nonce_url( LivePull_Admin::url( array( 'livepull_check' => 1 ) ), 'livepull_check' ) ) );
+			printf(
+				'<a class="page-title-action" href="%s">Check for updates</a>',
+				esc_url( wp_nonce_url( LivePull_Admin::url( array( 'livepull_check' => 1 ) ), 'livepull_check' ) )
+			);
 		}
 	}
 

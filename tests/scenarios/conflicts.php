@@ -25,7 +25,12 @@ if ( 'change' === $phase ) {
 	wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Already here page', 'post_name' => 'already-here-page', 'post_content' => 'made on both' ) );
 	wp_insert_post( array( 'post_type' => 'attachment', 'post_status' => 'inherit', 'post_title' => 'already-here', 'post_mime_type' => 'image/jpeg', 'meta_input' => array( '_wp_attached_file' => '2020/01/already-here.jpg' ) ) );
 	$s = t_load( 'conflict' );
+	$steve = username_exists( 'conflict-steve' );
+	$steve = $steve ? $steve : wp_insert_user( array( 'user_login' => 'conflict-steve', 'user_pass' => wp_generate_password(), 'display_name' => 'Steve Client', 'role' => 'editor' ) );
+	wp_set_current_user( $steve );
 	wp_update_post( array( 'ID' => t_local( $s['p'] ), 'post_content' => 'edited on live' ) );
+	wp_set_current_user( 0 );
+	t_save( 'conflict-when', array( 'at' => time() ) );
 }
 
 if ( 'verify_preview' === $phase ) {
@@ -54,6 +59,19 @@ if ( 'verify_change' === $phase ) {
 	$p = t_local( $s['p'] );
 	t_eq( get_post_field( 'post_content', $p ), 'edited locally', 'edited on both sides: local version kept' );
 	t_ok( isset( LivePull_Puller::conflicts()[ 'post:' . $s['p'] ] ), 'reported as a conflict' );
+	$c = LivePull_Puller::conflicts()[ 'post:' . $s['p'] ];
+	t_eq( isset( $c['by'] ) ? $c['by'] : '', 'Steve Client', 'the conflict says who changed it on live' );
+	t_ok( ! empty( $c['at'] ) && abs( $c['at'] - t_load( 'conflict-when' )['at'] ) < 120, 'and when' );
+	$want = 'Last changed on live by Steve Client on ' . wp_date( 'j M Y, H:i', $c['at'] ) . '.';
+	t_eq( LivePull_Puller::who_when( $c ), $want, 'in words' );
+	require_once dirname( LIVEPULL_FILE ) . '/includes/class-admin.php';
+	ob_start();
+	LivePull_Admin::conflicts_table( LivePull_Puller::conflicts() );
+	t_ok( false !== strpos( ob_get_clean(), $want ), 'shown in the Conflicts list' );
+	$who = '';
+	LivePull_Puller::compare( 'post:' . $s['p'], $who );
+	t_eq( $who, $want, 'and on the comparison screen' );
+	t_eq( LivePull_Puller::who_when( array( 'label' => 'x', 'reason' => 'y' ) ), '', 'conflicts from before 1.6.2, or an older live, show nothing extra' );
 	t_eq( get_post_field( 'post_content', t_local( $s['q'] ) ), 'edited locally only', 'local-only edit untouched' );
 	$r = LivePull_Puller::take( 'post:' . $s['p'] );
 	t_ok( ! is_wp_error( $r ), 'resolving with live\'s version succeeds' );
@@ -77,6 +95,7 @@ if ( 'verify_full' === $phase ) {
 	t_eq( count( $locals ), 1, 'Copy everything keeps posts that only exist here' );
 	t_ok( isset( LivePull_Importer::locally_changed()[ 'post:' . $s['q'] ] ), 'kept edits still count as local changes, so later pulls protect them' );
 	t_ok( isset( LivePull_Puller::conflicts()[ 'post:' . $s['q'] ] ), 'an item live also changed is listed as a conflict' );
+	t_ok( ! empty( LivePull_Puller::conflicts()[ 'post:' . $s['q'] ]['at'] ), 'with when live changed it' );
 	$r = LivePull_Puller::take( 'post:' . $s['q'] );
 	t_ok( ! is_wp_error( $r ) && 'edited on live before the copy' === get_post_field( 'post_content', t_local( $s['q'] ) ), 'and "Use live version" still works on it' );
 }

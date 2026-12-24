@@ -1,9 +1,7 @@
 <?php
 defined( 'ABSPATH' ) || exit;
 
-// LivePull's job is moving content between databases, so it reads and writes tables directly
-// (always through $wpdb with prepared values). Results are never cached on purpose: each read
-// must see the database as it is right now.
+// Direct queries on purpose, and nothing here should be cached.
 // phpcs:disable WordPress.DB.DirectDatabaseQuery
 
 /**
@@ -149,7 +147,9 @@ class LivePull_CLI {
 			'url_replace' => $flag( 'url-replace', true ),
 			'force'       => $flag( 'force' ),
 			'exclude'     => isset( $assoc['exclude'] ) ? array_map( 'trim', explode( ',', $assoc['exclude'] ) ) : array(), // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.PostNotIn_exclude -- LivePull's own pull option, not a get_posts() query.
-			'include_held' => isset( $assoc['include-held'] ) ? ( 'all' === $assoc['include-held'] ? array_keys( LivePull_Puller::held() ) : array_map( 'trim', explode( ',', $assoc['include-held'] ) ) ) : array(),
+			'include_held' => isset( $assoc['include-held'] )
+				? ( 'all' === $assoc['include-held'] ? array_keys( LivePull_Puller::held() ) : array_map( 'trim', explode( ',', $assoc['include-held'] ) ) )
+				: array(),
 			'source'      => 'cli',
 			'only_by'     => isset( $assoc['by'] ) ? (string) $assoc['by'] : null,
 		) );
@@ -170,7 +170,15 @@ class LivePull_CLI {
 				$shown_backup = true;
 			}
 			$r = $state['report'];
-			WP_CLI::log( sprintf( '%s · %d new, %d updated, %d deleted, %d conflicts, %d files', $state['activity'], count( $r['created'] ), count( $r['updated'] ), count( $r['deleted'] ), count( $r['conflicts'] ), $r['files'] ) );
+			WP_CLI::log( sprintf(
+				'%s · %d new, %d updated, %d deleted, %d conflicts, %d files',
+				$state['activity'],
+				count( $r['created'] ),
+				count( $r['updated'] ),
+				count( $r['deleted'] ),
+				count( $r['conflicts'] ),
+				$r['files']
+			) );
 		} while ( ! $state['done'] );
 
 		$this->print_report( $state['report'], $state['opts']['dry_run'] );
@@ -186,9 +194,17 @@ class LivePull_CLI {
 		if ( isset( $assoc['by'] ) && empty( $state['by_hit'] ) ) {
 			$seen = ! empty( $state['by_seen'] ) ? implode( ', ', array_keys( $state['by_seen'] ) ) : 'none recorded';
 			if ( $state['opts']['dry_run'] ) {
-				WP_CLI::warning( sprintf( 'Nothing on live was changed by "%s", so a pull with --by would hold everything back. People who made changes: %s.', $assoc['by'], $seen ) );
+				WP_CLI::warning( sprintf(
+					'Nothing on live was changed by "%s", so a pull with --by would hold everything back. People who made changes: %s.',
+					$assoc['by'],
+					$seen
+				) );
 			} else {
-				WP_CLI::warning( sprintf( 'Nothing on live was changed by "%s", so nothing was pulled and every change was held back. People who made changes: %s. Pull them later with `wp livepull pull --include-held=all`.', $assoc['by'], $seen ) );
+				WP_CLI::warning( sprintf(
+					'Nothing on live was changed by "%s", so nothing was pulled and every change was held back. People who made changes: %s. Pull them later with `wp livepull pull --include-held=all`.',
+					$assoc['by'],
+					$seen
+				) );
 			}
 		}
 		if ( ! empty( $state['report']['held'] ) ) {
@@ -264,13 +280,19 @@ class LivePull_CLI {
 		$want = 'all' === $assoc['update'] ? wp_list_pluck( $rows, 'file' ) : array_map( 'trim', explode( ',', (string) $assoc['update'] ) );
 		$all  = 'all' === $assoc['update'];
 		$pick = array_values( array_filter( $rows, function ( $r ) use ( $want, $all ) {
-			// "all" leaves out plugins that can't be done here and downgrades (name them to include a downgrade).
+			// "all" skips downgrades. They have to be named.
 			return in_array( $r['file'], $want, true ) && '' === $r['blocked'] && ! ( $all && $r['newer_here'] );
 		} ) );
 		if ( ! $pick ) {
 			WP_CLI::error( 'None of those plugins differ from live.' );
 		}
-		WP_CLI::confirm( sprintf( 'Install live\'s version of %d plugin(s) here? Plugins not installed here are added; the current versions are backed up first.', count( $pick ) ), $assoc );
+		WP_CLI::confirm(
+			sprintf(
+				'Install live\'s version of %d plugin(s) here? Plugins not installed here are added; the current versions are backed up first.',
+				count( $pick )
+			),
+			$assoc
+		);
 		$grant   = '';
 		$approve = function () {
 			$req = LivePull_Puller::client()->get( 'full-request', array( 'site' => home_url(), 'purpose' => 'plugins' ) );
@@ -298,7 +320,7 @@ class LivePull_CLI {
 		foreach ( $pick as $r ) {
 			$res = LivePull_Plugins::update( $r['file'], $grant, false );
 			if ( is_wp_error( $res ) && 'livepull_plugin_needs_approval' === $res->get_error_code() && '' === $grant ) {
-				$grant = $approve(); // WordPress.org didn't have live's version after all.
+				$grant = $approve(); // WordPress.org didn't have it after all.
 				$res   = LivePull_Plugins::update( $r['file'], $grant, false );
 			}
 			if ( is_wp_error( $res ) ) {
@@ -306,7 +328,13 @@ class LivePull_CLI {
 				++$failed;
 				continue;
 			}
-			WP_CLI::log( sprintf( '%s: %s → %s%s', $res['name'], '' !== $res['from'] ? $res['from'] : 'not installed', $res['to'], $res['backup'] ? ' (previous version backed up: ' . $res['backup'] . ')' : '' ) );
+			WP_CLI::log( sprintf(
+				'%s: %s → %s%s',
+				$res['name'],
+				'' !== $res['from'] ? $res['from'] : 'not installed',
+				$res['to'],
+				$res['backup'] ? ' (previous version backed up: ' . $res['backup'] . ')' : ''
+			) );
 			if ( $res['activate'] ) {
 				$turn_on[] = $res['file'];
 			}
@@ -380,7 +408,10 @@ class LivePull_CLI {
 	public function schedule( $args, $assoc ) {
 		$s = LivePull_Schedule::settings();
 		if ( isset( $assoc['every'] ) || isset( $assoc['email'] ) ) {
-			$s = LivePull_Schedule::save( isset( $assoc['every'] ) ? $assoc['every'] : $s['every'], isset( $assoc['email'] ) ? 'yes' === $assoc['email'] : $s['email'] );
+			$s = LivePull_Schedule::save(
+				isset( $assoc['every'] ) ? $assoc['every'] : $s['every'],
+				isset( $assoc['email'] ) ? 'yes' === $assoc['email'] : $s['email']
+			);
 		}
 		if ( \WP_CLI\Utils\get_flag_value( $assoc, 'run-now' ) ) {
 			$r = LivePull_Schedule::run();
@@ -482,7 +513,14 @@ class LivePull_CLI {
 			return;
 		}
 		foreach ( $all as $e ) {
-			WP_CLI::log( sprintf( '%s  %-7s %-9s %s%s', wp_date( 'Y-m-d H:i', $e['time'] ), $e['kind'], $e['source'], LivePull_History::summary( $e ), $e['note'] ? ' (' . $e['note'] . ')' : '' ) );
+			WP_CLI::log( sprintf(
+				'%s  %-7s %-9s %s%s',
+				wp_date( 'Y-m-d H:i', $e['time'] ),
+				$e['kind'],
+				$e['source'],
+				LivePull_History::summary( $e ),
+				$e['note'] ? ' (' . $e['note'] . ')' : ''
+			) );
 			if ( \WP_CLI\Utils\get_flag_value( $assoc, 'details' ) ) {
 				foreach ( array( 'created', 'updated', 'deleted', 'conflicts', 'held', 'skipped', 'errors' ) as $k ) {
 					foreach ( $e[ $k ] as $line ) {
@@ -509,11 +547,12 @@ class LivePull_CLI {
 			$rows[] = array(
 				'item'              => LivePull_Importer::display_label( $key, $c['local_id'], $c['label'] ),
 				'reason'            => str_replace( 'AND changed locally', 'and on this site', $c['reason'] ),
+				'on live'           => LivePull_Puller::who_when( $c ),
 				'take live version' => 'wp livepull take ' . $ref . ( $term ? ' --term' : '' ),
 				'keep yours'        => 'wp livepull keep ' . $ref . ( $term ? ' --term' : '' ),
 			);
 		}
-		\WP_CLI\Utils\format_items( 'table', $rows, array( 'item', 'reason', 'take live version', 'keep yours' ) );
+		\WP_CLI\Utils\format_items( 'table', $rows, array( 'item', 'reason', 'on live', 'take live version', 'keep yours' ) );
 	}
 
 	/**
@@ -614,8 +653,16 @@ class LivePull_CLI {
 			}
 		}
 		$discard = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'discard-local', false );
-		WP_CLI::confirm( $discard ? "Replace this site's WHOLE database with a copy of live, discarding your local changes? (It's backed up first.)" : "Replace this site's database with a copy of live, keeping your local changes since the last pull? (It's backed up first.)", $assoc );
-		$state = LivePull_Full::start( array( 'files' => ! \WP_CLI\Utils\get_flag_value( $assoc, 'skip-files', false ), 'keep_local' => ! $discard ) );
+		WP_CLI::confirm(
+			$discard
+				? "Replace this site's WHOLE database with a copy of live, discarding your local changes? (It's backed up first.)"
+				: "Replace this site's database with a copy of live, keeping your local changes since the last pull? (It's backed up first.)",
+			$assoc
+		);
+		$state = LivePull_Full::start( array(
+			'files'      => ! \WP_CLI\Utils\get_flag_value( $assoc, 'skip-files', false ),
+			'keep_local' => ! $discard,
+		) );
 		if ( is_wp_error( $state ) ) {
 			WP_CLI::error( $state->get_error_message() );
 		}
@@ -638,9 +685,20 @@ class LivePull_CLI {
 			WP_CLI::log( 'Previous database backed up to ' . basename( $state['backup_file'] ) );
 		}
 		if ( ! empty( $state['kept_back'] ) ) {
-			WP_CLI::log( sprintf( 'Kept %d of your local changes.%s', $state['kept_back'], $state['kept_conflicts'] ? sprintf( ' %d were also changed on live: see `wp livepull conflicts`.', $state['kept_conflicts'] ) : '' ) );
+			WP_CLI::log( sprintf(
+				'Kept %d of your local changes.%s',
+				$state['kept_back'],
+				$state['kept_conflicts']
+					? sprintf( ' %d were also changed on live: see `wp livepull conflicts`.', $state['kept_conflicts'] )
+					: ''
+			) );
 		}
-		WP_CLI::success( sprintf( 'This site is now a copy of live: %d tables, %d rows, %d files downloaded. Log in with your live username and password.', count( $state['tables'] ), $state['rows_done'], $state['files_got'] ) );
+		WP_CLI::success( sprintf(
+			'This site is now a copy of live: %d tables, %d rows, %d files downloaded. Log in with your live username and password.',
+			count( $state['tables'] ),
+			$state['rows_done'],
+			$state['files_got']
+		) );
 	}
 
 	/**
@@ -746,7 +804,11 @@ class LivePull_CLI {
 	public function prune( $args, $assoc ) {
 		global $wpdb;
 		$days = max( 1, (int) $assoc['days'] );
-		$n    = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE created_at < %s', LivePull_Config::table(), gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS ) ) );
+		$n    = $wpdb->query( $wpdb->prepare(
+			'DELETE FROM %i WHERE created_at < %s',
+			LivePull_Config::table(),
+			gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS )
+		) );
 		WP_CLI::success( "Deleted {$n} log rows older than {$days} days." );
 	}
 
@@ -778,7 +840,15 @@ class LivePull_CLI {
 			}
 		}
 		WP_CLI::log( '' );
-		$summary = sprintf( '%s%d created, %d updated, %d deleted, %d conflicts, %d media files downloaded.', $dry ? 'Dry run: ' : '', count( $r['created'] ), count( $r['updated'] ), count( $r['deleted'] ), count( $r['conflicts'] ), $r['files'] );
+		$summary = sprintf(
+			'%s%d created, %d updated, %d deleted, %d conflicts, %d media files downloaded.',
+			$dry ? 'Dry run: ' : '',
+			count( $r['created'] ),
+			count( $r['updated'] ),
+			count( $r['deleted'] ),
+			count( $r['conflicts'] ),
+			$r['files']
+		);
 		$r['errors'] ? WP_CLI::warning( $summary ) : WP_CLI::success( $summary );
 	}
 
@@ -857,7 +927,9 @@ class LivePull_CLI {
 				'when'    => wp_date( 'Y-m-d H:i', (int) $r['time'] ),
 				'from'    => $r['from'],
 				'status'  => $r['status'],
-				'summary' => 'done' === $r['status'] || 'undone' === $r['status'] ? LivePull_History::summary( self::summary_counts( $r['report'] ) ) : ( isset( $r['error'] ) ? $r['error'] : '' ),
+				'summary' => 'done' === $r['status'] || 'undone' === $r['status']
+					? LivePull_History::summary( self::summary_counts( $r['report'] ) )
+					: ( isset( $r['error'] ) ? $r['error'] : '' ),
 			);
 		}
 		if ( ! $rows ) {
@@ -868,7 +940,11 @@ class LivePull_CLI {
 			WP_CLI::log( implode( ' ', wp_list_pluck( $rows, 'id' ) ) );
 			return;
 		}
-		\WP_CLI\Utils\format_items( isset( $assoc['format'] ) ? $assoc['format'] : 'table', $rows, array( 'id', 'when', 'from', 'status', 'summary' ) );
+		\WP_CLI\Utils\format_items(
+			isset( $assoc['format'] ) ? $assoc['format'] : 'table',
+			$rows,
+			array( 'id', 'when', 'from', 'status', 'summary' )
+		);
 	}
 
 	private static function summary_counts( array $r ) {
@@ -953,7 +1029,14 @@ class LivePull_CLI {
 				WP_CLI::log( 'Nothing changed here since the last pull.' );
 			} else {
 				\WP_CLI\Utils\format_items( 'table', array_map( function ( $r ) {
-					return array( 'key' => $r['key'], 'item' => $r['label'], 'action' => $r['action'], 'live' => $r['blocked'] ? 'not pushed: ' . $r['blocked'] : ( $r['conflict'] ? 'CHANGED ON LIVE TOO' : 'ok' ) );
+					return array(
+						'key'    => $r['key'],
+						'item'   => $r['label'],
+						'action' => $r['action'],
+						'live'   => $r['blocked']
+							? 'not pushed: ' . $r['blocked']
+							: ( $r['conflict'] ? 'CHANGED ON LIVE TOO' : 'ok' ),
+					);
 				}, $plan['items'] ), array( 'key', 'item', 'action', 'live' ) );
 			}
 			if ( $plan['skipped'] ) {
@@ -965,7 +1048,9 @@ class LivePull_CLI {
 		if ( ! empty( $assoc['all'] ) ) {
 			$keys = array();
 			foreach ( $plan['items'] as $r ) {
-				if ( $r['blocked'] || ( 'delete' === $r['action'] && empty( $assoc['deletions'] ) ) || ( $r['conflict'] && ! in_array( $r['key'], $force, true ) ) ) {
+				if ( $r['blocked']
+					|| ( 'delete' === $r['action'] && empty( $assoc['deletions'] ) )
+					|| ( $r['conflict'] && ! in_array( $r['key'], $force, true ) ) ) {
 					continue;
 				}
 				$keys[] = $r['key'];
@@ -978,7 +1063,11 @@ class LivePull_CLI {
 		}
 		foreach ( $plan['items'] as $r ) {
 			if ( in_array( $r['key'], $keys, true ) && $r['conflict'] && ! in_array( $r['key'], $force, true ) ) {
-				WP_CLI::error( sprintf( '%s was changed on live too. Pull first, or add --force=%s to replace live\'s version.', $r['label'], $r['key'] ) );
+				WP_CLI::error( sprintf(
+					'%s was changed on live too. Pull first, or add --force=%s to replace live\'s version.',
+					$r['label'],
+					$r['key']
+				) );
 			}
 		}
 		WP_CLI::confirm( sprintf( 'Push %d item(s) to live? Live backs them up first, and the push can be undone there.', count( $keys ) ), $assoc );
@@ -992,11 +1081,20 @@ class LivePull_CLI {
 			WP_CLI::error( $state->get_error_message() );
 		}
 		$r = $state['report'];
-		foreach ( array( 'created' => 'New on live', 'updated' => 'Updated on live', 'deleted' => 'Removed on live', 'skipped' => 'Notes' ) as $k => $title ) {
+		foreach ( array(
+			'created' => 'New on live',
+			'updated' => 'Updated on live',
+			'deleted' => 'Removed on live',
+			'skipped' => 'Notes',
+		) as $k => $title ) {
 			if ( ! empty( $r[ $k ] ) ) {
 				WP_CLI::log( $title . ': ' . implode( '; ', array_slice( (array) $r[ $k ], 0, 20 ) ) . ( count( (array) $r[ $k ] ) > 20 ? '; …' : '' ) );
 			}
 		}
-		WP_CLI::success( sprintf( 'Pushed (push %s). To undo it, use LivePull on live, or `wp livepull push-undo %s` there.', $state['id'], $state['id'] ) );
+		WP_CLI::success( sprintf(
+			'Pushed (push %s). To undo it, use LivePull on live, or `wp livepull push-undo %s` there.',
+			$state['id'],
+			$state['id']
+		) );
 	}
 }
